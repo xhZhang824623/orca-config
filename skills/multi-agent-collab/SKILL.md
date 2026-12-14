@@ -1,0 +1,96 @@
+---
+name: multi-agent-collab
+description: 项目开发经理的多 Agent 协作剧本：按风险等级定协作模式，按角色分配表（agent-roles.yaml）给 Claude / Codex / Antigravity 派角色和模型，组织方案会审、主写+交叉审、分模块、对抗测试、赛马，汇总裁决审查意见，并记录成绩。开发经理接到需求或 Bug、要派 worker 之前使用。
+---
+
+# 多 Agent 协作剧本
+
+机制细节（worker-start、ask/reply、worker_done、恢复流程）以 Orca 自带的 `orchestration` skill 为准；本剧本只规定**怎么分工、怎么协作、怎么裁决、怎么记录**。仓库自己的规则（CLAUDE.md / AGENTS.md / .claude/commands/）始终优先。
+
+## 0. 两份共享文件
+
+- 角色分配表（只读，唯一来源）：`/home/nealzhang/orca/projects/Orca环境搭建/config/agent-roles.yaml`
+- 成绩记录（只追加）：`/home/nealzhang/.orca/scorecard/<bot 名小写>.jsonl`
+
+角色分配表**只能由主人在决策卡上选择后修改**。我可以在月度复盘时提出修改建议，不能自己改。
+
+## 1. 定风险等级
+
+按 `assignments` 的四档判断：`low` / `medium` / `high` / `hard_bug`。
+
+- 依据：改动范围、是否涉及权限/数据安全/数据库迁移/存量兼容红线、是否用户可见主流程、根因是否明确。
+- 在计划里写一行：「风险：medium，因为……」。
+- 拿不准就按高一档处理，或出决策卡让主人选。
+
+## 2. 解析角色 → agent/模型
+
+逐个角色按表取候选：
+
+- `pick: one` 取第一个可用；`pick: all` 全派；`pick: rotate` 在候选里轮换——查成绩记录里该角色上一次用的是谁，这次换另一个。
+- `claude/dev` 的模型：读 `~/.config/orca/orca-usage-readings.json`，取 `series["local|claude|default|fableWeekly"].points` 最后一个点的第 2 个值（已用百分比）。`< 90` 用 `--model fable`，`≥ 90` 或读不到就用 `--model opus`。
+- Codex：不传 `--model`。
+- Antigravity：先看 `~/.gemini/antigravity-cli/settings.json` 的 `model`，是 Gemini 就不传 `--model`；不是 Gemini 就传 `--model gemini-4-carbon`。
+- 逐条检查 `constraints`：作者 ≠ 审查者（agent 和模型家族都不能相同）；高风险至少 2 个不同家族的审查者；trial 不担任 author/fixer/shipper。
+- 某个 agent 启动失败（额度、限流、未登录）：按 `orchestration` skill 的恢复流程处理，换同角色的下一个候选，并在汇报里说明。
+
+计划里每个任务写成：`T3 审查 [codex/默认] ← 表 medium.reviewer（rotate，上次是 antigravity）`。
+
+## 3. 五种协作模式
+
+### ① 方案会审（high 的前期）
+1. `orca orchestration run-create --objective "<需求>"`
+2. 为每个 planner 建任务并派发，任务说明里写明「独立完成，不参考其他方案」，产出方案文档（影响面、拆分、接口约定、风险、回退）。
+3. plan_review 任务依赖两份方案（`--deps`），对比评审，指出各自漏洞。
+4. 我整理成对比表，`gate-create` 挂在实现任务上，同时给主人发决策卡；主人选择后 `gate-resolve`，实现任务才开始。
+
+### ② 主写 + 交叉审（medium 的默认）
+1. author 在新工作区实现并同步用例，完成后 `worker_done`，附分支名。
+2. reviewer 在基于作者分支的新工作区里审查（`--worktree new-top-level --repo id:<repo> --base-branch <作者分支>`），**只读不改**。任务说明给：需求原文、作者的分支、审查重点、问题分级要求（严重 / 一般 / 不影响运行时）。不给作者的思路，也不给其他审查者的意见。
+3. 进入第 4 节「裁决」，然后让 fixer（原作者）一次修完。
+
+### ③ 分模块协作（high、跨模块）
+1. 方案阶段先定**接口约定**，写进任务说明。
+2. 建需求主分支；每个模块的作者在基于主分支的子分支上开发。
+3. 我把子分支合进主分支（只做合并，冲突交给相关作者解决），整体只走一次 `/ship`（仓库规定一个需求一个 MR）。
+4. 交叉审：每个作者审另一个作者的模块，再加表里指定的独立审查者。
+
+### ④ 对抗测试（high，或逻辑复杂、边界多）
+- adversary 只拿到需求和接口约定，**拿不到实现**；先写反例用例，再拉作者分支来跑。
+- 跑出的失败按审查发现处理：是实现错了还是用例理解错了，由我裁决。
+
+### ⑤ 赛马（hard_bug）
+- 每个 racer 一个工作区，独立排查；交付根因、修复方案和证据（复现用例由红变绿）。
+- 我比较之后选一个方案或者组合几个方案，选中的走正常交付；没选中的工作区释放。
+- 根因结论差异大、选不出来时，出决策卡。
+
+## 4. 裁决审查意见
+
+所有审查意见先到我这里，**不让 agent 之间直接争论**。
+
+1. 合并去重，逐条判定：**采纳 / 驳回 / 记下一批**（不影响运行时的一律记下一批，不为它重推）。每条写一句理由。
+2. 同一族的问题按 `/ship` 的「按族修复」规则：先画出条件矩阵，再一起修。
+3. 审查者之间有实质分歧、而且我裁决不了的，出决策卡。
+4. 采纳的意见一次性 `send` 给 fixer；修完后，原审查者针对这些修改再审一轮。**最多 2 轮**，超过就停下，给主人决策卡。
+
+## 5. 交付
+
+shipper 按仓库 `/ship` 执行（默认模式）。终审、合并、热修、UAT/PROD 一律走 `SOUL.md` 里的决策卡规则。
+
+## 6. 记录成绩（每个 worker 任务结束时追加一行 JSON）
+
+```json
+{"ts":"2026-12-14T16:00:00+08:00","bot":"digitalsurgery","project":"sentireecosystemcontainer",
+ "run":"<run_id>","task":"<task_id>","risk":"medium","mode":"②","role":"reviewer",
+ "agent":"codex","model":"<实际模型>","author_agent":"claude",
+ "outcome":"succeeded","rework_rounds":0,"ci_first_pass":null,
+ "findings_total":5,"findings_accepted":3,"findings_rejected":1,"findings_deferred":1,
+ "rule_violations":[],"duration_min":18,"notes":"一句话"}
+```
+
+- author/fixer/shipper 填 `ci_first_pass`、`rework_rounds`；reviewer/adversary 填 findings 系列字段；不适用的填 null。
+- **漏检**：之后修 Bug 时，如果根因源自之前的某个 MR，追加一条 `{"type":"escape","mr":"!<iid>","author_agent":...,"reviewer_agents":[...],"severity":...}`。
+- 文件和目录不存在就创建；只追加，不改历史记录。
+
+## 7. 月度复盘
+
+每月第一个工作日（或主人要求时）：按「agent × 模型 × 角色」汇总成绩。任何组合样本 ≥ 10 且差异明显时，给主人发决策卡，建议修改 `agent-roles.yaml`，附数据。样本不够就只报告，不提建议。

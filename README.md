@@ -1,0 +1,11 @@
+# Orca 环境搭建 · 配置中心
+
+所有项目开发经理 bot 共用的配置。bot 从 master 检出读取：`/home/nealzhang/orca/projects/Orca环境搭建/`。
+
+| 路径 | 内容 |
+|---|---|
+| `config/agent-roles.yaml` | 角色分配表：哪个 agent/模型担任什么角色。只在主人通过决策卡选择后修改 |
+| `skills/multi-agent-collab/` | 多 Agent 协作剧本，链接到各个开发经理 bot 的 `skills/` 目录 |
+| `templates/project-manager-SOUL.md` | 开发经理 `SOUL.md` 模板，接入新项目时使用 |
+
+成绩记录不进 git：`~/.orca/scorecard/<bot>.jsonl`。

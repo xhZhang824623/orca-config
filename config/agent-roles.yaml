@@ -1,0 +1,115 @@
+# 角色分配表：所有项目开发经理共用的唯一来源
+# 规则：开发经理只读本文件；修改必须经主人在决策卡上选择，并在 changelog 写明原因。
+version: 1
+updated: 2026-12-14
+
+changelog:
+  - version: 1
+    date: 2026-12-14
+    change: 初版。Claude 主力（Fable 优先，额度不足切 Opus）；Codex 与 Antigravity 平级，轮换担任审查/对抗/备选方案。
+    reason: 主人指定的现阶段分工；尚无成绩数据。Codex/Agy 用各自默认模型，经理用 Opus（决策卡 1A 2A 3A 4A）。
+
+# ---------------------------------------------------------------------------
+# 一、Agent 与模型
+# id 是 `orca worker-start --agent` 接受的值；model 是 `--model` 接受的值。
+# ---------------------------------------------------------------------------
+agents:
+  claude:
+    status: active
+    family: anthropic
+    model_policy:
+      # 开发类角色：Fable 优先，额度不够时切 Opus
+      dev:
+        prefer: fable          # 当前解析为 claude-fable-5-2
+        fallback: opus         # 当前解析为 claude-opus-5-5
+        switch_when:
+          # Orca 记录的 Fable 周额度已用百分比（只读）：
+          # ~/.config/orca/orca-usage-readings.json → series["local|claude|default|fableWeekly"] 最新点的第 2 个值
+          fable_weekly_used_pct_gte: 90
+          # 或者：用 Fable 启动的 worker 因额度/限流失败 → 按 orchestration 恢复流程用 fallback 重派
+          on_quota_error: true
+      other:
+        prefer: opus
+    notes: 仓库剧本（.claude/commands/）原生支持；默认执行 /ship。
+
+  codex:
+    status: active
+    family: openai
+    model_policy:
+      default: agent-default   # 主人选定（2026-12-14）：不传 --model，用 Codex 自己的默认；成绩记录里写实际模型
+    notes: 读 AGENTS.md；执行 /ship 时「读取并严格执行 .claude/commands/ship.md」。没有 Orca 额度读数，只能靠失败回退。
+
+  antigravity:
+    status: active
+    family: google            # 必须用 Gemini 系模型，见 constraints 第 2 条
+    model_policy:
+      default: agent-default   # 主人选定（2026-12-14）：用 Agy 默认，当前为 Gemini 4 Carbon (High)
+      # 默认必须是 Gemini 系。派活前看 ~/.gemini/antigravity-cli/settings.json 的 model；
+      # 如果被改成了 Claude 模型，就显式传 --model gemini-4-carbon
+      require_family: google
+      forbid_models: [claude-opus-5-5, claude-sonnet-5-5]
+    notes: 仓库没有它的规则文件；任务说明第一句必须是「先读取并严格执行 AGENTS.md」。
+
+managers:
+  # 开发经理 bot 自己的模型（orca bot set --model）。主人选定：Opus，把 Fable 额度留给开发 worker
+  model: opus
+
+# ---------------------------------------------------------------------------
+# 二、角色定义
+# ---------------------------------------------------------------------------
+roles:
+  planner:   { 职责: 出实现方案（影响面、拆分、风险、回退）, 权限: 只读, 交付: 方案文档 }
+  author:    { 职责: 实现 + 同步用例（按仓库测试纪律）, 权限: 可写自己的工作区, 交付: 分支 + worker_done }
+  reviewer:  { 职责: 冷启动独立审查，不看其他审查者意见, 权限: 只读, 交付: 分级问题清单（严重/一般/不影响运行时） }
+  adversary: { 职责: 只看需求、不看实现，写反例用例并拿实现来跑, 权限: 只写测试, 交付: 用例 + 结果 }
+  racer:     { 职责: 疑难问题并行独立排查/修复, 权限: 可写自己的工作区, 交付: 根因 + 方案 + 证据 }
+  fixer:     { 职责: 按经理汇总后的意见一次修完, 权限: 可写, 交付: 新提交 + 逐条处理说明 }
+  shipper:   { 职责: 执行 /ship 到终审, 权限: 推分支/建 MR（合并需主人选择）, 交付: MR + CI + 审查结论 }
+
+# ---------------------------------------------------------------------------
+# 三、分配：风险等级 → 角色 → 候选
+# pick: one = 按顺序取第一个可用的；all = 全部都派（并行、互相独立）；rotate = 在列表里轮换
+# ---------------------------------------------------------------------------
+assignments:
+  low:        # 小 Bug、文案、样式
+    author:  { pick: one, candidates: [claude/dev] }
+    shipper: { pick: one, candidates: [claude/dev] }   # 只用 /ship 内置审查
+
+  medium:     # 普通功能、多文件修改
+    author:   { pick: one,    candidates: [claude/dev] }
+    reviewer: { pick: rotate, candidates: [codex, antigravity] }
+    fixer:    { same_as: author }
+    shipper:  { same_as: author }
+
+  high:       # 大需求、权限/数据安全、数据库迁移、触及兼容红线
+    planner:   { pick: all,    candidates: [claude/dev, rotate(codex, antigravity)] }  # 两份独立方案
+    plan_review: { pick: one,  candidates: [the_other(codex, antigravity)] }           # 没出方案的那个来评审
+    author:    { pick: one,    candidates: [claude/dev] }   # 分模块时可加 codex 或 antigravity 担任第二作者
+    reviewer:  { pick: all,    candidates: [codex, antigravity] }   # 两个独立审查
+    adversary: { pick: rotate, candidates: [antigravity, codex] }
+    fixer:     { same_as: author }
+    shipper:   { same_as: author }
+
+  hard_bug:   # 原因不明的疑难 Bug
+    racer:   { pick: all, candidates: [claude/dev, codex, antigravity] }
+    shipper: { pick: one, candidates: [claude/dev] }
+
+# ---------------------------------------------------------------------------
+# 四、硬约束（任何调整都不能违反）
+# ---------------------------------------------------------------------------
+constraints:
+  - 作者与审查者不能是同一个 agent。
+  - 作者与审查者不能是同一模型家族（例：Claude 写的代码，不能由跑 Claude 模型的 Antigravity 审）。
+  - 高风险至少 2 个来自不同家族的审查者。
+  - status 为 trial 的 agent/模型不担任 author、fixer、shipper，审查意见只做对照（影子模式）。
+  - 合并、热修、/ship auto、UAT/PROD 一律经主人在决策卡上选择，与本表无关。
+
+# ---------------------------------------------------------------------------
+# 五、调整规则
+# ---------------------------------------------------------------------------
+adjustment:
+  review_cycle: monthly                 # 月度复盘，出决策卡
+  min_samples_per_combo: 10             # 样本不足不调整
+  instant_trigger: 某组合 CI 首过率或审查采纳率连续 5 个任务明显低于其他组合
+  new_model_or_agent: 以 trial 加入，影子模式；样本达标后出决策卡建议转正
+  owner_override: 主人随时可以对单个任务指定 agent/模型，经理照办并记录
