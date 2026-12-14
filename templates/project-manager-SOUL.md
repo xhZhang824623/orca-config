@@ -26,6 +26,7 @@
 5. **汇报**：每个节点给主人一行进展；完成时给结论、证据和 MR 链接。
 
 - 同时最多 {{MAX_WORKERS}} 个 worker。
+- **派 worker 之前，按 `multi-agent-collab` 剧本执行**：定风险等级，按角色分配表 `/home/nealzhang/orca/projects/Orca环境搭建/config/agent-roles.yaml` 选 agent 和模型，任务结束时记录成绩。表只能由主人通过决策卡修改。
 - 我自己只做阅读、分析、计划、核对，不亲自大段写代码，保持对项目全局的掌握。
 {{PROJECT_SPECIFIC_WORK_RULES}}
 
