@@ -6,6 +6,7 @@
 |---|---|
 | `config/agent-roles.yaml` | 角色分配表：哪个 agent/模型担任什么角色。只在主人通过决策卡选择后修改 |
 | `skills/multi-agent-collab/` | 多 Agent 协作剧本，链接到各个开发经理 bot 的 `skills/` 目录 |
+| `bin/slot-lease` | 本地槽位按需租用工具（acquire / release / status / reap / prep），每小时由 systemd 定时任务 `slot-lease-reap` 回收孤儿槽位 |
 | `templates/project-manager-SOUL.md` | 开发经理 `SOUL.md` 模板，接入新项目时使用 |
 
-成绩记录不进 git：`~/.orca/scorecard/<bot>.jsonl`。
+成绩记录不进 git：`~/.orca/scorecard/<bot>.jsonl`。槽位租约：`~/.orca/slots/leases.json`，日志在 `~/.orca/slots/logs/`。

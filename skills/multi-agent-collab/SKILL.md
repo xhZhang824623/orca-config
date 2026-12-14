@@ -63,6 +63,20 @@ description: 项目开发经理的多 Agent 协作剧本：按风险等级定协
 - 我比较之后选一个方案或者组合几个方案，选中的走正常交付；没选中的工作区释放。
 - 根因结论差异大、选不出来时，出决策卡。
 
+## 3.5 本地运行环境（槽位）
+
+大多数任务靠 CI 判定，不需要本地栈。只有需要本地起服务验证的任务，才通过 `slot-lease` 临时租一个槽位：
+
+- 工具：`/home/nealzhang/orca/projects/Orca环境搭建/bin/slot-lease`，在 worker 自己的工作区里执行。
+- profile：`tests`（只跑 `./run-tests.sh`，默认）/ `backend`（加刷库，用真实数据复现）/ `full`（再加 `npm ci`，可用 `./start-dev.sh -f` 在页面上验证）。按需要选最轻的。
+- 全机同时最多 2 个活跃槽位。`acquire` 返回退出码 3 表示满了：worker 先做不需要本地栈的部分，或者 `ask` 经理；经理决定排队或请另一个 worker 先归还。
+- **用完必须 `slot-lease release`**。worker 在 `worker_done` 之前归还；任务说明里写明这一条。
+- 子仓：任何需要子仓内容的任务，先执行 `slot-lease prep`（从主检出本地引用初始化，几秒钟）。`acquire` 会自动执行它。
+- `slot-lease status` 查看谁占着槽位；工作区被删掉后遗留的槽位，下次 `acquire` 或 `slot-lease reap` 会自动回收。
+- 不要手动执行 `init-slot.sh` 或自己挑序号，统一走 `slot-lease`，否则会再次出现序号重复。
+- **删除工作区之前必须先 release。** 槽位运行时，数据库文件属主是 root，Orca 删除工作区会卡在一半（worktree 登记已删、目录还在）。万一发生，每小时的 `slot-lease-reap` 定时任务会拆掉槽位并补完目录删除。
+- PG 18：主栈是 PG 18，`slot-lease` 会自动给槽位用本地派生镜像 `postgres:18-slot`（只改了 PGDATA 以适配仓库 compose 的挂载布局），不需要手动处理。
+
 ## 4. 裁决审查意见
 
 所有审查意见先到我这里，**不让 agent 之间直接争论**。

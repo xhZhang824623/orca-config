@@ -1,0 +1,362 @@
+#!/usr/bin/env python3
+"""slot-lease：按需把思腾本地槽位（第二套本地环境）租给 Orca 工作区，用完归还。
+
+在 sentireecosystemcontainer 的 Orca 工作区（git worktree）里执行：
+
+  slot-lease prep                         初始化子仓（从主检出本地对象库引用，不重复下载）
+  slot-lease acquire [--profile P]        租一个槽位并起栈；P = tests（默认）| backend | full
+  slot-lease release                      归还本工作区的槽位：删容器/卷/网络/镜像标签/数据目录/标记文件
+  slot-lease status                       查看所有租约
+  slot-lease reap                         回收工作区已不存在的租约
+
+profile：
+  tests    起后端栈，不刷库、不装前端依赖（只跑 ./run-tests.sh）
+  backend  起后端栈 + 从主栈刷库（用真实数据复现后端问题）
+  full     backend + npm ci（可以 ./start-dev.sh -f 在页面上验证）
+
+规则：序号池 1–9，同时最多 CAP 个活跃租约（默认 2，环境变量 SLOT_LEASE_CAP 可覆盖）。
+只操作登记在租约表里的槽位，绝不碰主栈、GPU 服务或其他项目。
+"""
+import argparse
+import fcntl
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from contextlib import contextmanager
+from pathlib import Path
+
+MAIN = Path("/home/nealzhang/dev/sentireecosystemcontainer")
+ORCA_WS = Path("/home/nealzhang/dev/orca-rel")  # Orca workspaceDir
+STATE = Path.home() / ".orca" / "slots"
+LEASES = STATE / "leases.json"
+LOCK = STATE / ".lock"
+LOGS = STATE / "logs"
+POOL = range(1, 10)
+CAP = int(os.environ.get("SLOT_LEASE_CAP", "2"))
+PROFILE_FLAGS = {"tests": ["--no-npm", "--no-db"], "backend": ["--no-npm"], "full": []}
+CLEANUP_IMAGE = "postgres:17"  # 用来删容器写出的 root 属主文件
+
+
+def sh(cmd, cwd=None, check=False, capture=True):
+    r = subprocess.run(cmd, cwd=cwd, text=True, capture_output=capture)
+    if check and r.returncode != 0:
+        raise SystemExit(f"命令失败：{' '.join(cmd)}\n{r.stderr.strip()}")
+    return r
+
+
+def out(cmd, cwd=None):
+    return sh(cmd, cwd=cwd).stdout.strip()
+
+
+@contextmanager
+def locked():
+    STATE.mkdir(parents=True, exist_ok=True)
+    with open(LOCK, "w") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(f, fcntl.LOCK_UN)
+
+
+def load():
+    try:
+        return json.loads(LEASES.read_text())
+    except (FileNotFoundError, json.JSONDecodeError):
+        return {}
+
+
+def save(leases):
+    tmp = LEASES.with_suffix(".tmp")
+    tmp.write_text(json.dumps(leases, ensure_ascii=False, indent=1))
+    tmp.replace(LEASES)
+
+
+def current_worktree():
+    top = out(["git", "rev-parse", "--show-toplevel"])
+    if not top:
+        raise SystemExit("不在 git 检出里。请在 sentireecosystemcontainer 的 Orca 工作区里执行。")
+    common = Path(out(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"]))
+    if common.resolve() != (MAIN / ".git").resolve():
+        raise SystemExit(f"{top} 不是 {MAIN} 的 worktree。")
+    if Path(top).resolve() == MAIN.resolve():
+        raise SystemExit("拒绝：这是主检出（主栈在这里），槽位只能建在其他工作区。")
+    return str(Path(top).resolve())
+
+
+def listening_ports():
+    text = out(["ss", "-ltnH"])
+    ports = set()
+    for line in text.splitlines():
+        cols = line.split()
+        if len(cols) >= 4:
+            m = re.search(r":(\d+)$", cols[3])
+            if m:
+                ports.add(int(m.group(1)))
+    return ports
+
+
+def slot_ports(wt, idx):
+    text = out(["bash", "-c", f"source scripts/local/slot-lib.sh && slot_ports {idx}"], cwd=wt)
+    ports = {}
+    for line in text.splitlines():
+        k, _, v = line.partition("=")
+        if v.strip().isdigit():
+            ports[k.strip()] = int(v)
+    if not ports:
+        raise SystemExit("读不到槽位端口表（scripts/local/slot-lib.sh 的 slot_ports）。")
+    return ports
+
+
+def make_name(idx, wt):
+    base = re.sub(r"[^a-z0-9-]+", "-", Path(wt).name.lower()).strip("-") or "ws"
+    return f"o{idx}-{base}"[:20].rstrip("-")
+
+
+def project_ids(kind, project):
+    fmt = {"container": ["docker", "ps", "-aq"], "network": ["docker", "network", "ls", "-q"],
+           "volume": ["docker", "volume", "ls", "-q"]}[kind]
+    return out(fmt + ["--filter", f"label=com.docker.compose.project={project}"]).split()
+
+
+def force_rmtree(path):
+    p = Path(path)
+    if not p.exists():
+        return
+    shutil.rmtree(p, ignore_errors=True)
+    if p.exists():  # 容器写出的 root 属主文件
+        sh(["docker", "run", "--rm", "-v", f"{p}:/x", CLEANUP_IMAGE, "sh", "-c",
+            "rm -rf /x/* /x/.[!.]* /x/..?* 2>/dev/null; true"])
+        shutil.rmtree(p, ignore_errors=True)
+
+
+def teardown(lease):
+    name, wt = lease["name"], Path(lease["worktree"])
+    project = f"sde-{name}"
+    c, n, v = (project_ids(k, project) for k in ("container", "network", "volume"))
+    if c:
+        sh(["docker", "rm", "-f", "-v", *c])  # -v：连同匿名卷（PG18 镜像自带）一起删
+    if n:
+        sh(["docker", "network", "rm", *n])
+    v = project_ids("volume", project)
+    if v:
+        sh(["docker", "volume", "rm", *v])
+    for img in (f"sde-api:{name}", f"sde-web:{name}"):
+        sh(["docker", "rmi", img])
+    if wt.exists():
+        dp = "./data/sentire-dev"
+        env_dev = wt / "env.local_dev"
+        if env_dev.exists():
+            m = re.search(r"^DATA_PREFIX=(.*)$", env_dev.read_text(), re.M)
+            if m and m.group(1).strip():
+                dp = m.group(1).strip()
+        data = (wt / dp).resolve() if not dp.startswith("/") else Path(dp).resolve()
+        if str(data).startswith(str(wt) + "/"):
+            force_rmtree(data)
+        for f in [wt / "env.slot.local", wt / ".env"]:
+            if f.exists() and (f.name == "env.slot.local" or f"sde-{name}" in f.read_text(errors="ignore")):
+                f.unlink()
+        for d in wt.glob(".start-slot-*"):
+            force_rmtree(d)
+    return len(c), len(v)
+
+
+def live_worktrees():
+    text = out(["git", "-C", str(MAIN), "worktree", "list", "--porcelain"])
+    return {str(Path(l[len("worktree "):]).resolve()) for l in text.splitlines() if l.startswith("worktree ")}
+
+
+def reap(leases, quiet=False):
+    """租约失效 = 工作区目录不存在，或已不是主仓库的 worktree（例如 Orca 删除工作区时被
+    槽位里 root 属主的数据库文件卡住：worktree 登记已删、目录还剩一半）。"""
+    live = live_worktrees()
+    gone = [k for k, l in leases.items()
+            if not Path(l["worktree"]).exists() or str(Path(l["worktree"]).resolve()) not in live]
+    for k in gone:
+        lease = leases[k]
+        c, v = teardown(lease)
+        wt = Path(lease["worktree"])
+        finished = ""
+        if wt.exists() and not (wt / ".git").exists() and str(wt.resolve()).startswith(str(ORCA_WS) + "/"):
+            force_rmtree(wt)  # 补完 Orca 没删完的工作区目录
+            finished = "，并补完了 Orca 未完成的目录删除"
+        if not quiet:
+            print(f"回收：{lease['name']}（工作区已删除；容器 {c}、卷 {v}{finished}）")
+        del leases[k]
+    return gone
+
+
+def run_logged(cmd, wt, f, quiet):
+    p = subprocess.Popen(cmd, cwd=wt, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    for line in p.stdout:
+        f.write(line)
+        f.flush()
+        if not quiet:
+            sys.stdout.write(line)
+    return p.wait()
+
+
+def fix_pg_image(wt, f):
+    """仓库 compose 把数据卷挂在 /var/lib/postgresql/data（PG17 及以前的布局）。
+    PG18+ 官方镜像默认 PGDATA 换了位置，遇到这个挂载会拒绝启动。
+    槽位要与主栈同版（刷库才可靠），所以对 18+ 用本地派生镜像 postgres:<major>-slot，
+    只把 PGDATA 设回 /var/lib/postgresql/data。不改团队仓库。"""
+    marker = Path(wt) / "env.slot.local"
+    text = marker.read_text()
+    m = re.search(r"^SDE_PG_IMAGE=postgres:(\d+)$", text, re.M)
+    if not m or int(m.group(1)) < 18:
+        return
+    major = m.group(1)
+    derived = f"postgres:{major}-slot"
+    if sh(["docker", "image", "inspect", derived]).returncode != 0:
+        r = subprocess.run(["docker", "build", "-t", derived, "-"], text=True, capture_output=True,
+                           input=f"FROM postgres:{major}\nENV PGDATA=/var/lib/postgresql/data\n")
+        if r.returncode != 0:
+            raise SystemExit(f"构建 {derived} 失败：{r.stderr[-500:]}")
+        f.write(f"已构建派生镜像 {derived}（PGDATA=/var/lib/postgresql/data）\n")
+    marker.write_text(re.sub(r"^SDE_PG_IMAGE=.*$", f"SDE_PG_IMAGE={derived}", text, flags=re.M))
+    f.write(f"标记文件 SDE_PG_IMAGE → {derived}\n")
+    f.flush()
+
+
+def cmd_prep(_args=None):
+    wt = current_worktree()
+    status = out(["git", "submodule", "status"], cwd=wt)
+    cfg = out(["git", "config", "-f", ".gitmodules", "--get-regexp", r"submodule\..*\.path"], cwd=wt)
+    name_by_path = {}
+    for line in cfg.splitlines():
+        key, path = line.split(None, 1)
+        name_by_path[path] = key[len("submodule."):-len(".path")]
+    todo = [l.split()[1] for l in status.splitlines() if l.startswith("-")]
+    for path in todo:
+        name = name_by_path.get(path, path)
+        ref = MAIN / ".git" / "modules" / name
+        cmd = ["git", "submodule", "update", "--init"]
+        if ref.exists():
+            cmd += ["--reference", str(ref)]
+        r = sh(cmd + ["--", path], cwd=wt)
+        print(f"子仓 {path}：{'已初始化' if r.returncode == 0 else '失败 ' + r.stderr.strip()[:200]}")
+    if not todo:
+        print("子仓已全部初始化。")
+
+
+def cmd_acquire(args):
+    wt = current_worktree()
+    with locked():
+        leases = load()
+        reap(leases)
+        lease = leases.get(wt)
+        if lease is None:
+            active = len(leases)
+            if active >= CAP:
+                names = "、".join(f"{l['name']}（{Path(l['worktree']).name}）" for l in leases.values())
+                save(leases)
+                print(f"拒绝：已有 {active} 个活跃槽位（上限 {CAP}）：{names}。请排队，或请经理先归还一个。")
+                sys.exit(3)
+            used = {l["idx"] for l in leases.values()}
+            busy = listening_ports()
+            idx = next((i for i in POOL if i not in used
+                        and not (set(slot_ports(wt, i).values()) & busy)), None)
+            if idx is None:
+                save(leases)
+                raise SystemExit("拒绝：1–9 号序号都被占用或端口不空闲。")
+            lease = {"idx": idx, "name": make_name(idx, wt), "worktree": wt, "profile": args.profile,
+                     "state": "initializing", "since": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                     "owner": os.environ.get("ORCA_DISPATCH_ID") or os.environ.get("USER", "")}
+            leases[wt] = lease
+        else:
+            lease["profile"] = args.profile
+        save(leases)
+
+    print(f"槽位 {lease['name']}（序号 {lease['idx']}，profile {args.profile}）初始化中……")
+    cmd_prep()
+    LOGS.mkdir(parents=True, exist_ok=True)
+    log = LOGS / f"{lease['name']}.log"
+    base = ["scripts/local/init-slot.sh", lease["name"], "--slot-index", str(lease["idx"]),
+            *PROFILE_FLAGS[args.profile]]
+    with open(log, "w") as f:
+        # 第 1 步：只体检 + 写标记文件；第 2 步：修正 PG 镜像；第 3 步：真正起栈（init-slot 幂等，保留已有标记）
+        rc = run_logged(base + ["--no-start"], wt, f, args.quiet)
+        if rc == 0:
+            try:
+                fix_pg_image(wt, f)
+            except SystemExit as e:
+                f.write(f"{e}\n")
+                rc = 1
+        if rc == 0:
+            rc = run_logged(base, wt, f, args.quiet)
+
+    with locked():
+        leases = load()
+        if rc != 0:
+            if wt in leases:
+                teardown(leases.pop(wt))
+                save(leases)
+            raise SystemExit(f"初始化失败（退出码 {rc}），已回收。日志：{log}")
+        leases[wt]["state"] = "active"
+        save(leases)
+    ports = slot_ports(wt, lease["idx"])
+    print(f"✅ 槽位就绪：{lease['name']}（序号 {lease['idx']}）· 项目 sde-{lease['name']} · "
+          f"API http://localhost:{ports.get('DJANGO_PORT')} · 前端 http://localhost:{ports.get('SDE_WEB_PORT')}")
+    print("   用完必须执行：slot-lease release")
+
+
+def cmd_release(_args):
+    wt = current_worktree()
+    with locked():
+        leases = load()
+        lease = leases.pop(wt, None)
+        if lease is None:
+            print("本工作区没有租约。")
+            return
+        c, v = teardown(lease)
+        save(leases)
+    print(f"✅ 已归还 {lease['name']}（序号 {lease['idx']}）：删除容器 {c}、卷 {v}，数据目录和标记文件已清理。")
+
+
+def cmd_status(_args):
+    with locked():
+        leases = load()
+    if not leases:
+        print(f"没有活跃租约（上限 {CAP}）。")
+        return
+    print(f"活跃租约 {len(leases)}/{CAP}：")
+    for l in sorted(leases.values(), key=lambda x: x["idx"]):
+        running = len(out(["docker", "ps", "-q", "--filter",
+                           f"label=com.docker.compose.project=sde-{l['name']}"]).split())
+        exists = "" if Path(l["worktree"]).exists() else "（工作区已不存在，待回收）"
+        print(f"  [{l['idx']}] {l['name']} · {l['profile']} · {l['state']} · 运行容器 {running} · "
+              f"{l['since']} · {l['worktree']}{exists}")
+
+
+def cmd_reap(_args):
+    with locked():
+        leases = load()
+        gone = reap(leases)
+        save(leases)
+    if not gone:
+        print("没有需要回收的租约。")
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="slot-lease", description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("prep")
+    a = sub.add_parser("acquire")
+    a.add_argument("--profile", choices=PROFILE_FLAGS, default="tests")
+    a.add_argument("--quiet", action="store_true", help="不把 init-slot.sh 输出打到终端（仍写日志）")
+    sub.add_parser("release")
+    sub.add_parser("status")
+    sub.add_parser("reap")
+    args = ap.parse_args()
+    {"prep": cmd_prep, "acquire": cmd_acquire, "release": cmd_release,
+     "status": cmd_status, "reap": cmd_reap}[args.cmd](args)
+
+
+if __name__ == "__main__":
+    main()
