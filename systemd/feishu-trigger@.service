@@ -1,0 +1,7 @@
+[Unit]
+Description=Wake Orca bot via Feishu: %i
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /home/nealzhang/orca/projects/Orca环境搭建/bin/feishu-trigger %i

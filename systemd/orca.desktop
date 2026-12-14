@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Orca
+Comment=Start Orca at login so bots and paired devices stay reachable
+Exec=/home/nealzhang/Downloads/orca-linux.AppImage
+Terminal=false
+StartupNotify=false
+X-GNOME-Autostart-enabled=true
+X-GNOME-Autostart-Delay=15

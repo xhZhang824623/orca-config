@@ -1,0 +1,6 @@
+[Unit]
+Description=Snapshot Orca bot SOUL/MEMORY into config repo and push
+
+[Service]
+Type=oneshot
+ExecStart=/home/nealzhang/orca/projects/Orca环境搭建/bin/snapshot-bots

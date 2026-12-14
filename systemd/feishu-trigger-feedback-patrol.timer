@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily 09:00 feedback patrol (DigitalSurgery)
+
+[Timer]
+OnCalendar=*-*-* 09:00:00 Asia/Shanghai
+Persistent=false
+Unit=feishu-trigger@feedback-patrol.service
+
+[Install]
+WantedBy=timers.target
