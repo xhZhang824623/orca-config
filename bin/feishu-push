@@ -1,0 +1,80 @@
+#!/usr/bin/python3
+"""Push a progress card to Feishu as a bot, for turns that Feishu did not start.
+
+Orca posts a bot's reply to Feishu only when a Feishu message started the turn.
+Progress that arrives later (agent mail, automations, worker results) stays in Orca,
+so bots call this to reach Neal on his phone.
+
+Usage:
+  feishu-push --as assistant|ds [--to dm|patrol|<oc_chat_id>] [--title T] (--text MD | --file PATH | stdin)
+"""
+import argparse
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+CLI = "/home/nealzhang/.nvm/versions/node/v20.20.1/bin/lark-cli"
+BOTS = {
+    # lark-cli profile name, footer, chats this bot may post to
+    "assistant": {"profile": "orca-assistant", "footer": "Assistant · 进度推送",
+                  "chats": {"dm": "oc_49880fda30810a9e2affd9839fa01431"}},
+    "ds": {"profile": "orca-ds", "footer": "DigitalSurgery · 进度推送",
+           "chats": {"dm": "oc_556fd09ba63c9fcf2ce5e2d06eeaf4be",
+                     "patrol": "oc_34ef6dec37e974f82e267cd790037b47"}},
+}
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--as", dest="bot", required=True, choices=sorted(BOTS))
+    ap.add_argument("--to", default="dm", help="dm, patrol, or an oc_ chat id the bot is in")
+    ap.add_argument("--title", help="optional card header")
+    g = ap.add_mutually_exclusive_group()
+    g.add_argument("--text")
+    g.add_argument("--file")
+    ap.add_argument("--dry-run", action="store_true")
+    a = ap.parse_args()
+
+    bot = BOTS[a.bot]
+    chat = bot["chats"].get(a.to, a.to)
+    if not chat.startswith("oc_"):
+        sys.exit(f"unknown target {a.to!r}; use one of {sorted(bot['chats'])} or an oc_ chat id")
+    body = a.text if a.text is not None else (Path(a.file).read_text() if a.file else sys.stdin.read())
+    body = body.strip()
+    if not body:
+        sys.exit("empty message")
+
+    card = {
+        "schema": "2.0",
+        "config": {"update_multi": True},
+        "body": {"elements": [
+            {"tag": "markdown", "content": body},
+            {"tag": "markdown", "content": f"<font color='grey'>{bot['footer']}</font>", "text_size": "notation"},
+        ]},
+    }
+    if a.title:
+        card["header"] = {"title": {"tag": "plain_text", "content": a.title}, "template": "blue"}
+
+    cmd = [CLI, "--profile", bot["profile"], "im", "+messages-send", "--as", "bot",
+           "--chat-id", chat, "--msg-type", "interactive", "--content", json.dumps(card, ensure_ascii=False)]
+    if a.dry_run:
+        print(json.dumps(card, ensure_ascii=False, indent=1))
+        return 0
+    env = dict(os.environ, LARKSUITE_CLI_NO_UPDATE_NOTIFIER="1", LARKSUITE_CLI_NO_SKILLS_NOTIFIER="1",
+               PATH=f"{Path(CLI).parent}:/usr/local/bin:/usr/bin:/bin")
+    r = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=60)
+    try:
+        out = json.loads(r.stdout)
+    except json.JSONDecodeError:
+        out = {}
+    if r.returncode or out.get("ok") is not True:
+        print(f"push failed:\n{r.stderr or r.stdout}", file=sys.stderr)
+        return 1
+    print(f"pushed to {chat}: {out.get('data', {}).get('message_id')}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
