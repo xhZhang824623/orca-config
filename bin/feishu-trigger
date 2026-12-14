@@ -1,0 +1,99 @@
+#!/usr/bin/python3
+"""Wake an Orca bot on schedule by posting a Feishu message as Neal (lark-cli user identity).
+
+Orca bot automations can only deliver results to the bot's own Orca chat (or Slack),
+so scheduled jobs are started the way a person would start them: a message in the
+bot's Feishu DM or group. The bot then answers natively in that Feishu conversation.
+
+Usage: feishu-trigger <job> [--dry-run] [--force]
+"""
+import argparse
+import datetime as dt
+import fcntl
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+CONFIG = "/home/nealzhang/orca/projects/Orca环境搭建"
+STATE = Path.home() / ".orca" / "triggers"
+CLI = "/home/nealzhang/.nvm/versions/node/v20.20.1/bin/lark-cli"
+TZ = ZoneInfo("Asia/Shanghai")
+
+JOBS = {
+    # Assistant DM (OrcaAssistant)
+    "morning-brief": {
+        "chat_id": "oc_49880fda30810a9e2affd9839fa01431",
+        "text": f"【定时】早报：读取 {CONFIG}/automations/morning-brief.md 并按要求写今天的早报。",
+    },
+    # Patrol group, @Neal的DS开发伙伴 (DigitalSurgery)
+    "feedback-patrol": {
+        "chat_id": "oc_34ef6dec37e974f82e267cd790037b47",
+        "at": ("ou_ee68d615d7d867241f8594007ef1d1c8", "Neal的DS开发伙伴"),
+        "text": " 【定时】请按 feedback-patrol skill 执行今天的每日反馈巡检。",
+    },
+}
+
+
+def build(job):
+    if "at" in job:
+        uid, name = job["at"]
+        content = {"zh_cn": {"content": [[
+            {"tag": "at", "user_id": uid, "user_name": name},
+            {"tag": "text", "text": job["text"]},
+        ]]}}
+        return "post", content
+    return "text", {"text": job["text"]}
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("job", choices=sorted(JOBS))
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--force", action="store_true", help="send even if already sent today")
+    a = ap.parse_args()
+
+    job = JOBS[a.job]
+    today = dt.datetime.now(TZ).date().isoformat()
+    msg_type, content = build(job)
+    cmd = [CLI, "im", "+messages-send", "--chat-id", job["chat_id"], "--as", "user",
+           "--msg-type", msg_type, "--content", json.dumps(content, ensure_ascii=False)]
+    if not a.force:
+        cmd += ["--idempotency-key", f"orca-{a.job}-{today}"]
+    env = dict(os.environ, LARKSUITE_CLI_NO_UPDATE_NOTIFIER="1", LARKSUITE_CLI_NO_SKILLS_NOTIFIER="1",
+               PATH=f"{Path(CLI).parent}:/usr/local/bin:/usr/bin:/bin")
+    if a.dry_run:
+        print(" ".join(cmd[:8]), "...")
+        print(json.dumps(content, ensure_ascii=False))
+        return 0
+
+    STATE.mkdir(parents=True, exist_ok=True)
+    sent = STATE / f"{a.job}-{today}.json"
+    with (STATE / f".{a.job}.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print(f"{today} {a.job}: already running")
+            return 0
+        if sent.exists() and not a.force:
+            print(f"{today} {a.job}: already sent")
+            return 0
+        r = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=120)
+        try:
+            env_out = json.loads(r.stdout)
+        except json.JSONDecodeError:
+            env_out = {}
+        if r.returncode or env_out.get("ok") is not True:
+            print(f"{today} {a.job}: FAILED\n{r.stderr or r.stdout}", file=sys.stderr)
+            return 1
+        sent.write_text(json.dumps({"date": today, "job": a.job, "chat_id": job["chat_id"],
+                                    "message_id": env_out.get("data", {}).get("message_id")},
+                                   ensure_ascii=False) + "\n")
+        print(f"{today} {a.job}: sent to {job['chat_id']}")
+        return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
