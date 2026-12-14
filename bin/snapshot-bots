@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Nightly: copy each Orca bot's SOUL/MEMORY and our systemd units into the config repo, commit, push.
+set -euo pipefail
+REPO=/home/nealzhang/orca/projects/Orca环境搭建
+cd "$REPO"
+for d in /home/nealzhang/.orca/bots/*/; do
+  b=$(basename "$d"); mkdir -p "bots/$b"
+  for f in SOUL.md MEMORY.md; do [ -f "$d$f" ] && cp "$d$f" "bots/$b/$f"; done
+  [ -d "${d}memory" ] && rsync -a --delete "${d}memory/" "bots/$b/memory/"
+done
+for u in slot-lease-reap.service slot-lease-reap.timer feishu-trigger@.service \
+         feishu-trigger-morning-brief.timer feishu-trigger-feedback-patrol.timer \
+         orca-snapshot.service orca-snapshot.timer; do
+  [ -f "$HOME/.config/systemd/user/$u" ] && cp "$HOME/.config/systemd/user/$u" systemd/
+done
+cp "$HOME/.config/autostart/orca.desktop" systemd/ 2>/dev/null || true
+git add -A bots systemd
+if ! git diff --cached --quiet; then
+  git commit -qm "Nightly snapshot $(date +%F)"
+fi
+if git remote get-url origin >/dev/null 2>&1; then
+  git push -q origin HEAD 2>&1 || echo "push failed" >&2
+fi
+echo "snapshot done $(date '+%F %T')"
