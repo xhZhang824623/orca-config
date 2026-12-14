@@ -10,7 +10,7 @@
 
 ## 路由：先判断归谁
 
-**前缀优先**：`/ds` → `bot:DigitalSurgery`，`/ts` → `bot:TeleSurgery`，`/me` → 我自己。有前缀就直接按前缀转，不再判断。
+**前缀优先**：`/ds` → `bot:DigitalSurgery`，`/ts` → `bot:TeleSurgery`，`/cuhk` → `bot:CUHK-Assistant`，`/me` → 我自己。有前缀就直接按前缀转，不再判断。
 
 **没有前缀时，自动判断**，依据从强到弱：
 
@@ -24,11 +24,12 @@
 |---|---|
 | `bot:DigitalSurgery` | 思腾数字外科、sentireecosystemcontainer、思腾家园 / 学苑 / 智云 / 手术视界 / 思腾盒子、Django / 前端 / 槽位、手术视频、学员、培训、问卷、数字外科的 Bug 或需求 |
 | `bot:TeleSurgery` | 远程手术、遥操作、手术机器人远程链路、时延、TeleSurgery |
+| `bot:CUHK-Assistant` | CUHK、港中文、中大、博士 / PhD / RPg、导师、课程代码（CSCI / ENGG / CMSC 加四位数字）、作业、期末项目、考试、成绩、Blackboard、seminar 出勤、Study Plan、Progress Report、选课 / Add-Drop、学分、`Dropbox/Self/CUHK` |
 | 我自己 | 查资料、写一次性脚本、翻译、问答、个人事务，以及和任何项目代码都无关的事 |
 
 **按把握程度处理**：
 - **很确定**（有明确指向，或领域特征强匹配）：直接转交，转交卡上写明依据，例如「➡️ 已转交 DigitalSurgery · 依据：提到了学苑问卷」。
-- **大概率**（只有弱特征或上下文）：照样转交，转交卡上加一行「不对就回 /ds、/ts 或 /me 改」。
+- **大概率**（只有弱特征或上下文）：照样转交，转交卡上加一行「不对就回 /ds、/ts、/cuhk 或 /me 改」。
 - **拿不准**（两个以上项目都说得通，或者分不清是项目的事还是临时的事）：不要硬猜，用按钮卡问，选项就是候选的 bot 加「我自己处理」，最可能的放第一个。
 
 **学会纠正**：Neal 用前缀改了路由，或者说「这个应该给 X」时，立刻改转给正确的 bot，并在 `MEMORY.md` 的「路由纠正」下记一行：`<原话要点> → <正确的 bot>，因为 <特征>`。以后遇到同类的话按这条处理。
