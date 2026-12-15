@@ -2,6 +2,8 @@
 
 所有项目开发经理 bot 共用的配置。bot 从 master 检出读取：`/home/nealzhang/orca/projects/Orca环境搭建/`。
 
+注意：各 bot 实际读取的 `SOUL.md` / `MEMORY.md` 在 `~/.orca/bots/<bot>/`。仓库里的 `bots/` 是 `bin/snapshot-bots` 每晚从那里复制过来的快照，**改 bot 规则要改 `~/.orca/bots/<bot>/SOUL.md`**，只改仓库副本会在当晚被覆盖。
+
 | 路径 | 内容 |
 |---|---|
 | `config/agent-roles.yaml` | 角色分配表：哪个 agent/模型担任什么角色。只在主人通过决策卡选择后修改 |
