@@ -11,5 +11,6 @@
 | `bin/slot-lease` | 本地槽位按需租用工具（acquire / release / status / reap / prep），每小时由 systemd 定时任务 `slot-lease-reap` 回收孤儿槽位 |
 | `bin/feishu-push` | bot 推送飞书卡片；`--task` 开一张实时进度卡并原地更新（橙 → 绿/红），完成、中止、需要拍板时在卡下补一条提醒；systemd 定时任务 `feishu-push-reap` 每 10 分钟把过了预计时间的卡标成「已超时」 |
 | `templates/project-manager-SOUL.md` | 开发经理 `SOUL.md` 模板，接入新项目时使用 |
+| `docs/REBUILD.md` | 换主机后重建整套 Orca 环境的步骤、位置和密钥清单；新装工具、服务、定时任务或 bot 时同步更新 |
 
 成绩记录不进 git：`~/.orca/scorecard/<bot>.jsonl`。实时进度卡状态：`~/.local/state/feishu-push/tasks/`。槽位租约：`~/.orca/slots/leases.json`，日志在 `~/.orca/slots/logs/`。
