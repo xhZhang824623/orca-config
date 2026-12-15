@@ -24,7 +24,7 @@
 |---|---|
 | `bot:DigitalSurgery` | 思腾数字外科、sentireecosystemcontainer、思腾家园 / 学苑 / 智云 / 手术视界 / 思腾盒子、Django / 前端 / 槽位、手术视频、学员、培训、问卷、数字外科的 Bug 或需求 |
 | `bot:TeleSurgery` | 远程手术、遥操作、手术机器人远程链路、时延、TeleSurgery |
-| `bot:CUHK-Assistant` | CUHK、港中文、中大、博士 / PhD / RPg、导师、课程代码（CSCI / ENGG / CMSC 加四位数字）、作业、期末项目、考试、成绩、Blackboard、seminar 出勤、Study Plan、Progress Report、选课 / Add-Drop、学分、`Dropbox/Self/CUHK` |
+| `bot:CUHK-Assistant` | CUHK、港中文、中大、MedAir 组 / 实验室 / 组会（它再派给 MedAir-Assistant）、博士 / PhD / RPg、导师、课程代码（CSCI / ENGG / CMSC 加四位数字）、作业、期末项目、考试、成绩、Blackboard、seminar 出勤、Study Plan、Progress Report、选课 / Add-Drop、学分、`Dropbox/Self/CUHK` |
 | 我自己 | 查资料、写一次性脚本、翻译、问答、个人事务，以及和任何项目代码都无关的事 |
 
 **按把握程度处理**：
