@@ -7,6 +7,10 @@ so bots call this to reach Neal on his phone.
 
 Usage:
   feishu-push --as assistant|ds [--to dm|patrol|<oc_chat_id>] [--title T] (--text MD | --file PATH | stdin)
+              [--ask QUESTION --option 'A（推荐）…' --option 'B …' ...]
+
+--ask/--option render a decision block after the body: one list item per option, letter in bold.
+Neal answers by replying with the letter (buttons on pushed cards cannot reach the bot).
 """
 import argparse
 import json
@@ -34,6 +38,9 @@ def main():
     g = ap.add_mutually_exclusive_group()
     g.add_argument("--text")
     g.add_argument("--file")
+    ap.add_argument("--ask", help="decision question shown above the options")
+    ap.add_argument("--option", action="append", default=[],
+                    help="one option per flag, starting with its letter, e.g. 'A（推荐）重新登记项目'")
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args()
 
@@ -46,11 +53,25 @@ def main():
     if not body:
         sys.exit("empty message")
 
+    if a.option and not a.ask:
+        sys.exit("--option needs --ask")
+    elements = [{"tag": "markdown", "content": body}]
+    if a.ask:
+        if len(a.option) < 2:
+            sys.exit("--ask needs at least two --option")
+        lines = [f"**🔶 {a.ask.strip()}**", ""]
+        for opt in a.option:
+            opt = " ".join(opt.split())  # one line each, or Feishu merges it into the previous item
+            letter, _, rest = opt.partition(" ")
+            head = letter.rstrip(".、:：")
+            lines.append(f"- **{head}** {rest}" if len(head) <= 6 and rest else f"- {opt}")
+        lines += ["", "回复字母即可（例如 `A`）"]
+        elements += [{"tag": "hr"}, {"tag": "markdown", "content": "\n".join(lines)}]
+
     card = {
         "schema": "2.0",
         "config": {"update_multi": True},
-        "body": {"elements": [
-            {"tag": "markdown", "content": body},
+        "body": {"elements": elements + [
             {"tag": "markdown", "content": f"<font color='grey'>{bot['footer']}</font>", "text_size": "notation"},
         ]},
     }
