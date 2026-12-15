@@ -16,6 +16,7 @@ Usage:
               [--text MD]
   feishu-push --as ds --task uat-15 --step-state 2=done --step-state 3=run      # flip single steps
   feishu-push --as ds --task uat-15 --state done --text '…result…'               # finish: header turns green
+  feishu-push --as ds --task uat-15 --repost [--step-state …]                    # send it again at the bottom
   feishu-push --as ds --list-tasks                                               # open live cards of this bot
   feishu-push --reap                                                             # timer: flag overdue cards
 
@@ -512,6 +513,13 @@ def parse_default(raw, options, now):
     return letter, ts + 86400 if ts <= now else ts  # a deadline already passed today means tomorrow
 
 
+def moved_stub(t, now):
+    """What an old card shrinks to after --repost: one grey line pointing at the newer copy below."""
+    text = f"⏬ {t['title']} — moved to the latest card below · 已移到下方最新卡片 ({hm(now)})"
+    return {"schema": "2.0", "config": {"update_multi": True, "summary": {"content": f"⏬ Moved below · {t['title']}"}},
+            "body": {"elements": [md(f"<font color='grey'>{text}</font>", text_size="notation")]}}
+
+
 def publish(bot, t, now, path):
     """Edit the card if it is open, else (or if the edit fails) send a new one. Returns True on success."""
     card = render_task(bot, t, now)
@@ -608,9 +616,16 @@ def run_task(a, bot_key, bot, body):
         if a.dry_run:
             print(json.dumps(render_task(bot, t, now), ensure_ascii=False, indent=1))
             return 0
+        old_id = t.pop("message_id", None) if a.repost and not fresh else None
         if not publish(bot, t, now, path):
-            return 1
-        print(f"{'pushed' if fresh else 'updated'} live card {t['message_id']} ({t['state']})")
+            return 1  # state file still points at the old card
+        if old_id:
+            ok, err = patch(bot, old_id, moved_stub(t, now))
+            if not ok:
+                print(f"new card sent, but the old one could not be shrunk:\n{err}", file=sys.stderr)
+            print(f"reposted live card {t['message_id']} ({t['state']}); old card {old_id} now points below")
+        else:
+            print(f"{'pushed' if fresh else 'updated'} live card {t['message_id']} ({t['state']})")
         new_question = a.ask is not None and t["state"] == "decide"
         if t["state"] in PINGS and (t["state"] != before or new_question) and not a.no_ping:
             ping(bot, t, ping_text(t))
@@ -702,6 +717,9 @@ def main():
     ap.add_argument("--eta", help="live card ETA, e.g. 16:25")
     ap.add_argument("--step", action="append", default=[], help="'done|run|todo|fail|skip: text'; replaces all steps")
     ap.add_argument("--step-state", action="append", default=[], help="N=STATE, change one step (1-based)")
+    ap.add_argument("--repost", action="store_true",
+                    help="live card: send it again at the bottom of the chat and shrink the old one to a pointer"
+                         " (use when Neal asks for progress and the card has scrolled away)")
     ap.add_argument("--no-ping", action="store_true", help="live card: do not send the short notice on done/failed/decide")
     ap.add_argument("--list-tasks", action="store_true", help="list this bot's open live cards")
     ap.add_argument("--reap", action="store_true", help="mark overdue live cards of all bots (run by a timer)")
