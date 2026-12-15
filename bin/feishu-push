@@ -9,91 +9,521 @@ Usage:
   feishu-push --as assistant|ds [--to dm|patrol|<oc_chat_id>] [--title T] (--text MD | --file PATH | stdin)
               [--ask QUESTION --option 'A（推荐）…' --option 'B …' ...]
 
+  Live progress card (one card per task, edited in place on every later call):
+  feishu-push --as ds --to dm --task uat-15 --title 'UAT #15 · full pipeline' \\
+              --state running --eta 16:25 \\
+              --step 'done: UAT recheck · 14:26' --step 'run: Full pipeline on 1.0.6.33' --step 'todo: Mark 已发布UAT' \\
+              [--text MD]
+  feishu-push --as ds --task uat-15 --step-state 2=done --step-state 3=run      # flip single steps
+  feishu-push --as ds --task uat-15 --state done --text '…result…'               # finish: header turns green
+  feishu-push --as ds --list-tasks                                               # open live cards of this bot
+  feishu-push --reap                                                             # timer: flag overdue cards
+
 --ask/--option render a decision block after the body: one list item per option, letter in bold.
 Neal answers by replying with the letter (buttons on pushed cards cannot reach the bot).
+
+Live cards: --state is running (orange) | done (green) | failed (red) | decide (yellow); overdue turns red.
+Later calls with the same --task merge into what is stored: flags you omit keep their last value;
+--step replaces the whole step list, --step-state N=STATE changes one step (1-based).
+--eta takes HH:MM, 2h, 45m or 1h30m. Edits are silent on the phone, so moving to done / failed / decide
+also sends a one-line reply under the card (skip with --no-ping). A running card 15 min past its ETA,
+or 2 h without updates when it has no ETA, is flagged overdue (red tag + warning + one reply) by --reap.
+Step states: done, run, todo, fail, skip. The first call of a task (or one after it finished) sends
+a new card; later calls edit that card. State lives in ~/.local/state/feishu-push/tasks/.
 """
 import argparse
+import contextlib
+import fcntl
 import json
 import os
+import re
 import subprocess
 import sys
+import tempfile
+import time
 from pathlib import Path
 
 CLI = "/home/nealzhang/.nvm/versions/node/v20.20.1/bin/lark-cli"
 BOTS = {
-    # lark-cli profile name, footer, chats this bot may post to
-    "assistant": {"profile": "orca-assistant", "footer": "Assistant · 进度推送",
+    # lark-cli profile name, display name, chats this bot may post to
+    "assistant": {"profile": "orca-assistant", "name": "Assistant",
                   "chats": {"dm": "oc_49880fda30810a9e2affd9839fa01431"}},
-    "ds": {"profile": "orca-ds", "footer": "DigitalSurgery · 进度推送",
+    "ds": {"profile": "orca-ds", "name": "DigitalSurgery",
            "chats": {"dm": "oc_556fd09ba63c9fcf2ce5e2d06eeaf4be",
                      "patrol": "oc_34ef6dec37e974f82e267cd790037b47"}},
 }
+STATE_DIR = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "feishu-push" / "tasks"
+
+# state -> (emoji, English word, Chinese tag, header colour)
+TASK_STATES = {
+    "running": ("⏳", "Running", "进行中", "orange"),
+    "done": ("✅", "Done", "已完成", "green"),
+    "failed": ("❌", "Failed", "已中止", "red"),
+    "decide": ("🔶", "Needs you", "需要你定", "yellow"),
+}
+OVERDUE = ("⚠️", "Overdue", "已超时", "red")
+# step state -> text marker, used only if the icons cannot be made or uploaded
+STEP_MARKS = {"done": "<font color='green'>●</font>", "run": "<font color='orange'>◉</font>",
+              "todo": "<font color='grey'>○</font>", "fail": "<font color='red'>●</font>",
+              "skip": "<font color='grey'>–</font>"}
+STEP_ICONS = STEP_MARKS  # parse_step validates against these keys
+# step state -> colour of its segment in the progress bar
+BAR_COLOURS = {"done": "green", "skip": "green-200", "run": "orange-400", "fail": "red", "todo": "grey-200"}
+DRY_RUN = False
+ICON_VERSION = 1  # bump after changing draw_icons() so every bot uploads the new set
+
+def env():
+    return dict(os.environ, LARKSUITE_CLI_NO_UPDATE_NOTIFIER="1", LARKSUITE_CLI_NO_SKILLS_NOTIFIER="1",
+                PATH=f"{Path(CLI).parent}:/usr/local/bin:/usr/bin:/bin")
+
+
+def lark(cmd):
+    r = subprocess.run([CLI] + cmd, env=env(), capture_output=True, text=True, timeout=60)
+    try:
+        out = json.loads(r.stdout)
+    except json.JSONDecodeError:
+        out = {}
+    if r.returncode or out.get("ok") is not True:
+        return None, (r.stderr or r.stdout).strip()
+    return out.get("data") or {}, ""
+
+
+def send(bot, chat, card):
+    return lark(["--profile", bot["profile"], "im", "+messages-send", "--as", "bot", "--chat-id", chat,
+                 "--msg-type", "interactive", "--content", json.dumps(card, ensure_ascii=False)])
+
+
+def patch(bot, message_id, card):
+    # lark-cli reads @file relative to the working directory only, so write the body next to it
+    with tempfile.TemporaryDirectory() as d:
+        (Path(d) / "body.json").write_text(json.dumps({"content": json.dumps(card, ensure_ascii=False)}))
+        r = subprocess.run([CLI, "--profile", bot["profile"], "api", "PATCH", f"/open-apis/im/v1/messages/{message_id}",
+                            "--as", "bot", "--data", "@body.json"],
+                           cwd=d, env=env(), capture_output=True, text=True, timeout=60)
+    try:
+        ok = json.loads(r.stdout).get("ok") is True
+    except json.JSONDecodeError:
+        ok = False
+    return (ok and not r.returncode), (r.stderr or r.stdout).strip()
+
+
+def decision_block(ask, options):
+    if options and not ask:
+        sys.exit("--option needs --ask")
+    if not ask:
+        return []
+    if len(options) < 2:
+        sys.exit("--ask needs at least two --option")
+    lines = [f"**🔶 {ask.strip()}**", ""]
+    for opt in options:
+        opt = " ".join(opt.split())  # one line each, or Feishu merges it into the previous item
+        letter, _, rest = opt.partition(" ")
+        head = letter.rstrip(".、:：")
+        lines.append(f"- **{head}** {rest}" if len(head) <= 6 and rest else f"- {opt}")
+    lines += ["", "回复字母即可（例如 `A`）"]
+    return [{"tag": "hr"}, {"tag": "markdown", "content": "\n".join(lines)}]
+
+
+def footer(text):
+    return {"tag": "markdown", "content": f"<font color='grey'>{text}</font>", "text_size": "notation"}
+
+
+# ---------- live task cards ----------
+
+def parse_step(raw):
+    m = re.match(r"\s*(done|run|todo|fail|skip)\s*:\s*(.+)", raw, re.S)
+    if not m:
+        sys.exit(f"bad --step {raw!r}; write it as 'STATE: text' with STATE in {sorted(STEP_ICONS)}")
+    return {"state": m.group(1), "text": " ".join(m.group(2).split())}
+
+
+def task_file(bot_key, task):
+    if not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", task):
+        sys.exit("--task must be 1-64 chars of letters, digits, . _ -")
+    return STATE_DIR / f"{bot_key}__{task}.json"
+
+
+OPEN = ("running", "decide")      # cards that are still edited in place
+OVERDUE_GRACE = 15 * 60           # seconds past the ETA before a card counts as overdue
+STALE_NO_ETA = 2 * 3600           # running card without ETA and without updates this long
+
+
+def hm(ts):
+    return time.strftime("%H:%M", time.localtime(ts))
+
+
+def span(seconds):
+    m = max(0, int(seconds)) // 60
+    return f"{m // 60}h {m % 60:02d}m" if m >= 60 else f"{m}m"
+
+
+def parse_eta(raw, now):
+    """'16:25', '2h', '45m' or '1h30m' -> epoch seconds of the next such moment."""
+    raw = raw.strip().lstrip("~")
+    m = re.fullmatch(r"(\d{1,2}):(\d{2})", raw)
+    if m:
+        lt = time.localtime(now)
+        ts = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, int(m.group(1)), int(m.group(2)), 0, 0, 0, -1))
+        return ts + 86400 if ts < now - 3600 else ts  # an hour or more in the past means tomorrow
+    m = re.fullmatch(r"(?:(\d+)h)?\s*(?:(\d+)m(?:in)?)?", raw)
+    if m and any(m.groups()):
+        return now + int(m.group(1) or 0) * 3600 + int(m.group(2) or 0) * 60
+    sys.exit(f"bad --eta {raw!r}; use HH:MM, 2h, 45m or 1h30m")
+
+
+def overdue(t, now):
+    if t["state"] != "running":
+        return None
+    if t.get("eta_ts") and now > t["eta_ts"] + OVERDUE_GRACE:
+        return f"Past ETA {hm(t['eta_ts'])}, last update {hm(t['updated_ts'])}"
+    if not t.get("eta_ts") and now > t["updated_ts"] + STALE_NO_ETA:
+        return f"No update since {hm(t['updated_ts'])}"
+    return None
+
+
+def draw_icons(folder):
+    """Stepper icons like the mockup: green tick, orange 3/4 ring, grey ring, red cross, grey dash."""
+    from PIL import Image, ImageDraw
+    size, k = 96, 4
+    w = size * k
+    green, orange, red, grey, white = (46, 161, 33, 255), (255, 136, 0, 255), (245, 74, 69, 255), (187, 191, 196, 255), (255, 255, 255, 255)
+    pad, lw = 6 * k, 10 * k
+    ring = [pad + lw / 2, pad + lw / 2, w - pad - lw / 2, w - pad - lw / 2]
+
+    def make(name, draw):
+        im = Image.new("RGBA", (w, w), (0, 0, 0, 0))
+        draw(ImageDraw.Draw(im))
+        im.resize((size, size), Image.LANCZOS).save(folder / f"{name}.png")
+
+    def done(d):
+        d.ellipse([pad, pad, w - pad, w - pad], fill=green)
+        d.line([(w * .29, w * .52), (w * .44, w * .67), (w * .72, w * .36)], fill=white, width=11 * k, joint="curve")
+
+    def run(d):
+        d.ellipse(ring, outline=(255, 136, 0, 70), width=lw)
+        d.arc(ring, -90, 180, fill=orange, width=lw)
+
+    def fail(d):
+        d.ellipse([pad, pad, w - pad, w - pad], fill=red)
+        a, c = w * .35, w * .65
+        d.line([(a, a), (c, c)], fill=white, width=11 * k)
+        d.line([(a, c), (c, a)], fill=white, width=11 * k)
+
+    def skip(d):
+        d.ellipse(ring, outline=grey, width=lw)
+        d.line([(w * .34, w / 2), (w * .66, w / 2)], fill=grey, width=lw)
+
+    make("done", done), make("run", run), make("fail", fail), make("skip", skip)
+    make("todo", lambda d: d.ellipse(ring, outline=grey, width=lw))
+
+
+def icon_keys(bot):
+    """img_keys of the stepper icons for this bot's app; drawn and uploaded on first use, then cached."""
+    cache = STATE_DIR.parent / f"icons-{bot['profile']}.json"
+    try:
+        keys = json.loads(cache.read_text())
+        if keys.get("version") == ICON_VERSION:
+            return keys
+    except (OSError, ValueError):
+        pass
+    if DRY_RUN:
+        return {}  # a dry run never uploads; it shows the text markers instead
+    try:
+        keys = {"version": ICON_VERSION}
+        with tempfile.TemporaryDirectory() as d:
+            draw_icons(Path(d))
+            for name in STEP_MARKS:
+                r = subprocess.run([CLI, "--profile", bot["profile"], "im", "images", "create", "--as", "bot",
+                                    "--data", '{"image_type":"message"}', "--file", f"image={name}.png"],
+                                   cwd=d, env=env(), capture_output=True, text=True, timeout=60)
+                keys[name] = json.loads(r.stdout)["data"]["image_key"]
+    except Exception as e:  # no PIL, upload refused, ...: fall back to text markers
+        print(f"stepper icons unavailable, using text markers: {e}", file=sys.stderr)
+        return {}
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    cache.write_text(json.dumps(keys))
+    return keys
+
+
+def progress_bar(steps):
+    """One thin coloured segment per step (empty columns render as a ~6px bar)."""
+    return {"tag": "column_set", "flex_mode": "none", "horizontal_spacing": "4px", "margin": "2px 0px 6px 0px",
+            "columns": [{"tag": "column", "width": "weighted", "weight": 1, "padding": "3px", "elements": [],
+                         "background_style": BAR_COLOURS[x["state"]]} for x in steps]}
+
+
+def step_row(step, icons):
+    text = (f"**{step['text']}**" if step["state"] in ("run", "fail") else
+            f"<font color='grey'>{step['text']}</font>" if step["state"] in ("todo", "skip") else step["text"])
+    if step["state"] in icons:
+        return {"tag": "div", "icon": {"tag": "custom_icon", "img_key": icons[step["state"]]},
+                "text": {"tag": "lark_md", "content": text}}
+    return {"tag": "markdown", "content": f"{STEP_MARKS[step['state']]} {text}"}
+
+
+def render_task(bot, t, now):
+    late = overdue(t, now)
+    emoji, word, tag, colour = OVERDUE if late else TASK_STATES[t["state"]]
+    steps = t.get("steps") or []
+    done = sum(s["state"] in ("done", "skip") for s in steps)
+    cur = next(((i, s) for i, s in enumerate(steps, 1) if s["state"] in ("run", "fail")), None)
+
+    # first body line: where the task is, in one bold line
+    head = []
+    if t["state"] in ("running", "decide") and cur:
+        head.append(f"Step {cur[0]}/{len(steps)}")  # the step itself is bold in the list below
+    elif steps:
+        head.append(f"{done}/{len(steps)} steps")
+    if t["state"] == "running" and t.get("eta_ts") and not late:
+        head.append(f"ETA ~{hm(t['eta_ts'])}")
+    if t["state"] in ("done", "failed"):
+        head.append(f"took {span(t['updated_ts'] - t['started_ts'])} · ended {hm(t['updated_ts'])}")
+    if t["state"] == "decide":
+        head.append("waiting for your reply")
+
+    elements = []
+    if late:
+        elements.append({"tag": "markdown", "content":
+                         f"<font color='red'>**{late} — the bot may be stuck**</font>\n"
+                         f"<font color='grey'>已超时，最后更新 {hm(t['updated_ts'])}，bot 可能卡住了</font>"})
+    if head:
+        elements.append({"tag": "markdown", "content": f"**{' · '.join(head)}**"})
+    if steps:
+        icons = icon_keys(bot)
+        elements.append(progress_bar(steps))
+        elements += [step_row(x, icons) for x in steps]
+    if t.get("text"):
+        if elements:
+            elements.append({"tag": "hr"})
+        elements.append({"tag": "markdown", "content": t["text"]})
+    elements += decision_block(t.get("ask"), t.get("options") or [])
+    started = f" · started {hm(t['started_ts'])}" if t["state"] in OPEN else ""
+    elements.append(footer(f"{bot['name']} · updated {hm(t['updated_ts'])}{started}"))
+
+    summary = f"{emoji} {word}"
+    if steps:
+        summary += f" {done}/{len(steps)}"
+    summary += f" · {t['title']}"
+    if t["state"] == "running" and t.get("eta_ts") and not late:
+        summary += f" · ~{hm(t['eta_ts'])}"
+
+    return {
+        "schema": "2.0",
+        "config": {"update_multi": True, "summary": {"content": summary}},
+        "header": {
+            "title": {"tag": "plain_text", "content": f"{emoji} {word} · {t['title']}"},
+            "template": colour,
+            "text_tag_list": [{"tag": "text_tag", "text": {"tag": "plain_text", "content": tag}, "color": colour}],
+        },
+        "body": {"elements": elements, "vertical_spacing": "6px"},
+    }
+
+
+def ping(bot, t, text):
+    """Edits are silent on Neal's phone, so state changes he must notice get a short reply under the card."""
+    data, err = lark(["--profile", bot["profile"], "im", "+messages-reply", "--as", "bot",
+                      "--message-id", t["message_id"], "--text", text])
+    if data is None:
+        print(f"ping failed (card itself is updated):\n{err}", file=sys.stderr)
+
+
+PINGS = {
+    "done": "✅ Done · 已完成：{title}",
+    "failed": "❌ Failed · 已中止：{title}",
+    "decide": "🔶 Needs you · 需要你定：{title} — reply with a letter / 回复字母",
+}
+
+
+def publish(bot, t, now, path):
+    """Edit the card if it is open, else (or if the edit fails) send a new one. Returns True on success."""
+    card = render_task(bot, t, now)
+    if t.get("message_id"):
+        ok, err = patch(bot, t["message_id"], card)
+        if ok:
+            save(path, t)
+            return True
+        if '"network"' in err:
+            # Feishu unreachable: a new card now would duplicate this one once the network is back
+            print(f"edit failed (network), card unchanged; run the same command again later:\n{err}", file=sys.stderr)
+            return False
+        # cards older than 14 days, or deleted, cannot be edited: fall back to a new card
+        print(f"edit failed, sending a new card instead:\n{err}", file=sys.stderr)
+    data, err = send(bot, t["chat"], card)
+    if data is None:
+        print(f"push failed:\n{err}", file=sys.stderr)
+        return False
+    t["message_id"] = data.get("message_id")
+    save(path, t)
+    return True
+
+
+def run_task(a, bot_key, bot, body):
+    path = task_file(bot_key, a.task)
+    with locked(path):
+        old = json.loads(path.read_text()) if path.exists() else None
+        fresh = old is None or old.get("state") not in OPEN
+        t = {} if fresh else dict(old)
+        now = time.time()
+
+        if fresh and not a.title:
+            sys.exit(f"--task {a.task}: first call needs --title")
+        if a.title:
+            t["title"] = " ".join(a.title.split())
+        before = t.get("state")
+        t["state"] = a.state or ("running" if fresh else t["state"])
+        if a.eta is not None:
+            t["eta_ts"] = parse_eta(a.eta, now) if a.eta.strip() else None
+        if a.step:
+            t["steps"] = [parse_step(s) for s in a.step]
+        for ss in a.step_state:
+            m = re.fullmatch(r"(\d+)=(done|run|todo|fail|skip)", ss.strip())
+            steps = t.get("steps") or []
+            if not m or not 1 <= int(m.group(1)) <= len(steps):
+                sys.exit(f"bad --step-state {ss!r}; use N=STATE with N in 1..{len(steps)}")
+            steps[int(m.group(1)) - 1]["state"] = m.group(2)
+        if body is not None:
+            t["text"] = body
+        if a.ask is not None:
+            t["ask"], t["options"] = a.ask, a.option
+        elif t["state"] != "decide":
+            t.pop("ask", None), t.pop("options", None)
+        if fresh:
+            t["chat"] = bot["chats"].get(a.to, a.to)
+            if not t["chat"].startswith("oc_"):
+                sys.exit(f"unknown target {a.to!r}; use one of {sorted(bot['chats'])} or an oc_ chat id")
+            t["started_ts"] = now
+        t["updated_ts"] = now
+        t.pop("overdue_pinged", None)
+
+        if a.dry_run:
+            print(json.dumps(render_task(bot, t, now), ensure_ascii=False, indent=1))
+            return 0
+        if not publish(bot, t, now, path):
+            return 1
+        print(f"{'pushed' if fresh else 'updated'} live card {t['message_id']} ({t['state']})")
+        if t["state"] in PINGS and t["state"] != before and not a.no_ping:
+            ping(bot, t, PINGS[t["state"]].format(title=t["title"]))
+        return 0
+
+
+def reap():
+    """Run by a timer: mark running cards that are past their ETA (or silent too long) as overdue, once."""
+    now = time.time()
+    for path in sorted(STATE_DIR.glob("*__*.json")):
+        bot_key = path.stem.split("__", 1)[0]
+        if bot_key not in BOTS:
+            continue
+        with locked(path):
+            t = json.loads(path.read_text())
+            late = overdue(t, now)
+            if not late or t.get("overdue_pinged"):
+                continue
+            bot = BOTS[bot_key]
+            t["overdue_pinged"] = now
+            if publish(bot, t, now, path):
+                ping(bot, t, f"⚠️ Overdue · 已超时：{t['title']} — {late}")
+                print(f"overdue: {path.stem}")
+    return 0
+
+
+@contextlib.contextmanager
+def locked(path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path.with_suffix(".lock"), "w") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        yield
+
+
+def save(path, t):
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(t, ensure_ascii=False, indent=1))
+    tmp.replace(path)
+
+
+def list_tasks(bot_key):
+    now = time.time()
+    rows = []
+    for p in sorted(STATE_DIR.glob(f"{bot_key}__*.json")):
+        t = json.loads(p.read_text())
+        if t.get("state") in OPEN:
+            steps = t.get("steps") or []
+            done = sum(s["state"] in ("done", "skip") for s in steps)
+            eta = hm(t["eta_ts"]) if t.get("eta_ts") else "-"
+            flag = "\tOVERDUE" if overdue(t, now) else ""
+            rows.append(f"{p.stem.split('__', 1)[1]}\t{t['state']}\t{t['title']}\t{done}/{len(steps)}\tETA {eta}"
+                        f"\tupdated {hm(t['updated_ts'])}{flag}")
+    print("\n".join(rows) if rows else "no open live cards")
+    return 0
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--as", dest="bot", required=True, choices=sorted(BOTS))
+    ap.add_argument("--as", dest="bot", choices=sorted(BOTS))
     ap.add_argument("--to", default="dm", help="dm, patrol, or an oc_ chat id the bot is in")
-    ap.add_argument("--title", help="optional card header")
+    ap.add_argument("--title", help="card header (required on the first call of a --task)")
     g = ap.add_mutually_exclusive_group()
     g.add_argument("--text")
     g.add_argument("--file")
     ap.add_argument("--ask", help="decision question shown above the options")
     ap.add_argument("--option", action="append", default=[],
                     help="one option per flag, starting with its letter, e.g. 'A（推荐）重新登记项目'")
+    ap.add_argument("--task", help="live card key, e.g. uat-15; later calls with the same key edit the card")
+    ap.add_argument("--state", choices=sorted(TASK_STATES), help="live card state")
+    ap.add_argument("--eta", help="live card ETA, e.g. 16:25")
+    ap.add_argument("--step", action="append", default=[], help="'done|run|todo|fail|skip: text'; replaces all steps")
+    ap.add_argument("--step-state", action="append", default=[], help="N=STATE, change one step (1-based)")
+    ap.add_argument("--no-ping", action="store_true", help="live card: do not send the short notice on done/failed/decide")
+    ap.add_argument("--list-tasks", action="store_true", help="list this bot's open live cards")
+    ap.add_argument("--reap", action="store_true", help="mark overdue live cards of all bots (run by a timer)")
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args()
+    global DRY_RUN
+    DRY_RUN = a.dry_run
 
+    if a.reap:
+        return reap()
+    if not a.bot:
+        ap.error("--as is required")
     bot = BOTS[a.bot]
+    if a.list_tasks:
+        return list_tasks(a.bot)
+    if not a.task and (a.state or a.eta or a.step or a.step_state):
+        sys.exit("--state/--eta/--step/--step-state need --task")
+
+    if a.text is not None:
+        body = a.text
+    elif a.file:
+        body = Path(a.file).read_text()
+    elif a.task or sys.stdin.isatty():
+        body = None  # live-card updates may change only steps or state
+    else:
+        body = sys.stdin.read()
+    body = body.strip() if body is not None else None
+
+    if a.task:
+        return run_task(a, a.bot, bot, body)
+
     chat = bot["chats"].get(a.to, a.to)
     if not chat.startswith("oc_"):
         sys.exit(f"unknown target {a.to!r}; use one of {sorted(bot['chats'])} or an oc_ chat id")
-    body = a.text if a.text is not None else (Path(a.file).read_text() if a.file else sys.stdin.read())
-    body = body.strip()
     if not body:
         sys.exit("empty message")
-
-    if a.option and not a.ask:
-        sys.exit("--option needs --ask")
-    elements = [{"tag": "markdown", "content": body}]
-    if a.ask:
-        if len(a.option) < 2:
-            sys.exit("--ask needs at least two --option")
-        lines = [f"**🔶 {a.ask.strip()}**", ""]
-        for opt in a.option:
-            opt = " ".join(opt.split())  # one line each, or Feishu merges it into the previous item
-            letter, _, rest = opt.partition(" ")
-            head = letter.rstrip(".、:：")
-            lines.append(f"- **{head}** {rest}" if len(head) <= 6 and rest else f"- {opt}")
-        lines += ["", "回复字母即可（例如 `A`）"]
-        elements += [{"tag": "hr"}, {"tag": "markdown", "content": "\n".join(lines)}]
-
+    elements = [{"tag": "markdown", "content": body}] + decision_block(a.ask, a.option)
     card = {
         "schema": "2.0",
         "config": {"update_multi": True},
-        "body": {"elements": elements + [
-            {"tag": "markdown", "content": f"<font color='grey'>{bot['footer']}</font>", "text_size": "notation"},
-        ]},
+        "body": {"elements": elements + [footer(f"{bot['name']} · 进度推送")]},
     }
     if a.title:
         card["header"] = {"title": {"tag": "plain_text", "content": a.title}, "template": "blue"}
-
-    cmd = [CLI, "--profile", bot["profile"], "im", "+messages-send", "--as", "bot",
-           "--chat-id", chat, "--msg-type", "interactive", "--content", json.dumps(card, ensure_ascii=False)]
     if a.dry_run:
         print(json.dumps(card, ensure_ascii=False, indent=1))
         return 0
-    env = dict(os.environ, LARKSUITE_CLI_NO_UPDATE_NOTIFIER="1", LARKSUITE_CLI_NO_SKILLS_NOTIFIER="1",
-               PATH=f"{Path(CLI).parent}:/usr/local/bin:/usr/bin:/bin")
-    r = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=60)
-    try:
-        out = json.loads(r.stdout)
-    except json.JSONDecodeError:
-        out = {}
-    if r.returncode or out.get("ok") is not True:
-        print(f"push failed:\n{r.stderr or r.stdout}", file=sys.stderr)
+    data, err = send(bot, chat, card)
+    if data is None:
+        print(f"push failed:\n{err}", file=sys.stderr)
         return 1
-    print(f"pushed to {chat}: {out.get('data', {}).get('message_id')}")
+    print(f"pushed to {chat}: {data.get('message_id')}")
     return 0
 
 
