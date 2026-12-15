@@ -19,8 +19,19 @@ Usage:
   feishu-push --as ds --list-tasks                                               # open live cards of this bot
   feishu-push --reap                                                             # timer: flag overdue cards
 
---ask/--option render a decision block after the body: one list item per option, letter in bold.
-Neal answers by replying with the letter (buttons on pushed cards cannot reach the bot).
+Decision card (on a live card: it turns yellow and the question sits under the step it holds up):
+  feishu-push --as ds --task uat-15 --ask 'Pipeline is red from timeouts. Close #15 anyway?' \\
+              --verdict 'The fix works; the red is the network.|Confidence: high' \\
+              --fact '4 / 4|manual checks|ok' --fact '35 / 900|timed out, 0 wrong|warn' \\
+              --option 'A*|Mark released|+5 min,+low risk,undo: reopen' --option 'B|Fix the network first|-2 h+' \\
+              [--default A@18:00] [--details MD] [--zh MD]
+  feishu-push --as ds --task uat-15 --decided A [--step-state 3=done]   # Neal replied: fold it into one green line
+Options: '*' after the letter marks the recommended one; chips '+good', '-bad', plain = neutral.
+Facts are number tiles 'VALUE|label|ok|warn|bad'. --details and --zh are folded panels at the bottom.
+--default: when the time passes, --reap marks the card and pings Neal; the bot acts on it on its next turn
+(--list-tasks shows DEFAULT-DUE) and closes it with --decided X --decided-by default.
+Neal answers by replying with the letter: buttons on pushed cards cannot reach the bot (Orca only
+handles its own Stop and question buttons). Without --task, --ask sends a one-off yellow question card.
 
 Live cards: --state is running (orange) | done (green) | failed (red) | decide (yellow); overdue turns red.
 Later calls with the same --task merge into what is stored: flags you omit keep their last value;
@@ -74,12 +85,14 @@ OVERDUE = ("⚠️", "Overdue", "已超时", "red")
 # step state -> text marker, used only if the icons cannot be made or uploaded
 STEP_MARKS = {"done": "<font color='green'>●</font>", "run": "<font color='orange'>◉</font>",
               "todo": "<font color='grey'>○</font>", "fail": "<font color='red'>●</font>",
-              "skip": "<font color='grey'>–</font>"}
-STEP_ICONS = STEP_MARKS  # parse_step validates against these keys
+              "skip": "<font color='grey'>–</font>",
+              "wait": "<font color='orange'>⏸</font>"}  # wait: shown on the step a decision is holding up
+STEP_STATES = ("done", "run", "todo", "fail", "skip")  # what --step / --step-state accept
 # step state -> colour of its segment in the progress bar
-BAR_COLOURS = {"done": "green", "skip": "green-200", "run": "orange-400", "fail": "red", "todo": "grey-200"}
+BAR_COLOURS = {"done": "green", "skip": "green-200", "run": "orange-400", "fail": "red", "todo": "grey-200",
+               "wait": "yellow-400"}
 DRY_RUN = False
-ICON_VERSION = 1  # bump after changing draw_icons() so every bot uploads the new set
+ICON_VERSION = 2  # bump after changing draw_icons() so every bot uploads the new set
 
 def env():
     return dict(os.environ, LARKSUITE_CLI_NO_UPDATE_NOTIFIER="1", LARKSUITE_CLI_NO_SKILLS_NOTIFIER="1",
@@ -117,21 +130,113 @@ def patch(bot, message_id, card):
     return (ok and not r.returncode), (r.stderr or r.stdout).strip()
 
 
-def decision_block(ask, options):
-    if options and not ask:
+REC_MARK = r"\*|★|（推荐）|\(推荐\)|\(recommended\)"
+
+
+def parse_option(raw):
+    """'A*|Mark released|+5 min,+low risk,undo: reopen' or the older 'A（推荐）Mark released'.
+    Chips: +text is good (green), -text is bad (red), anything else neutral."""
+    raw = " ".join(raw.split())  # one line each
+    parts = [p.strip() for p in raw.split("|")]
+    head = parts[0] if len(parts) > 1 else raw
+    m = re.match(rf"([A-Za-z0-9]{{1,3}})\s*({REC_MARK})?\s*[.、:：·]?\s*(.*)", head)
+    if not m:
+        sys.exit(f"bad --option {raw!r}; start it with a letter, e.g. 'A*|text|+5 min,-needs IT'")
+    letter, rec, rest = m.group(1).upper(), bool(m.group(2)), m.group(3)
+    text = parts[1] if len(parts) > 1 else rest
+    chips = [c.strip() for c in parts[2].split(",") if c.strip()] if len(parts) > 2 else []
+    if not text:
+        sys.exit(f"bad --option {raw!r}: no text after the letter")
+    return {"letter": letter, "rec": rec, "text": text, "chips": chips}
+
+
+def parse_fact(raw):
+    """'4/4|manual checks|ok' -> a number tile; tone ok (green), warn (orange), bad (red) or none."""
+    parts = [p.strip() for p in raw.split("|")]
+    if len(parts) < 2 or not parts[0]:
+        sys.exit(f"bad --fact {raw!r}; write it as 'VALUE|label|ok|warn|bad', e.g. '4/4|manual checks|ok'")
+    tone = parts[2] if len(parts) > 2 else ""
+    if tone not in ("", "ok", "warn", "bad"):
+        sys.exit(f"bad --fact tone {tone!r}; use ok, warn or bad")
+    return {"value": parts[0], "label": parts[1], "tone": tone}
+
+
+def md(content, **kw):
+    return {"tag": "markdown", "content": content, **kw}
+
+
+def boxed(elements, bg, padding="8px 10px"):
+    """A tinted panel: one full-width column with a background colour."""
+    return {"tag": "column_set", "flex_mode": "none", "margin": "2px 0px",
+            "columns": [{"tag": "column", "width": "weighted", "weight": 1, "background_style": bg,
+                         "padding": padding, "vertical_spacing": "6px", "elements": elements}]}
+
+
+CHIP_COLOURS = {"+": "green", "-": "red"}
+TONE_COLOURS = {"ok": "green", "warn": "orange", "bad": "red"}
+
+
+def chip(c):
+    colour = CHIP_COLOURS.get(c[0], "neutral")
+    return f"<text_tag color='{colour}'>{c[1:].strip() if c[0] in CHIP_COLOURS else c}</text_tag>"
+
+
+def decision_elements(t, now):
+    """The question block: question, the bot's view, number tiles, one panel per option, how to answer."""
+    opts = t.get("options") or []
+    if opts and not t.get("ask"):
         sys.exit("--option needs --ask")
-    if not ask:
+    if not t.get("ask"):
         return []
-    if len(options) < 2:
-        sys.exit("--ask needs at least two --option")
-    lines = [f"**🔶 {ask.strip()}**", ""]
-    for opt in options:
-        opt = " ".join(opt.split())  # one line each, or Feishu merges it into the previous item
-        letter, _, rest = opt.partition(" ")
-        head = letter.rstrip(".、:：")
-        lines.append(f"- **{head}** {rest}" if len(head) <= 6 and rest else f"- {opt}")
-    lines += ["", "回复字母即可（例如 `A`）"]
-    return [{"tag": "hr"}, {"tag": "markdown", "content": "\n".join(lines)}]
+    if len(opts) == 1:
+        sys.exit("--ask needs at least two --option (or none for an open question)")
+    els = [md(f"**⏸ {t['ask']}**")]
+    if t.get("verdict"):
+        main, _, sub = t["verdict"].partition("|")
+        els.append(boxed([md(f"**{main.strip()}**" + (f"\n<font color='grey'>{sub.strip()}</font>" if sub.strip() else ""))],
+                         "blue-50", "6px 10px"))
+    if t.get("facts"):
+        els.append({"tag": "column_set", "flex_mode": "none", "horizontal_spacing": "6px", "columns": [
+            {"tag": "column", "width": "weighted", "weight": 1, "background_style": "bg-white", "padding": "6px 8px",
+             "elements": [md((f"<font color='{TONE_COLOURS[f['tone']]}'>**{f['value']}**</font>" if f["tone"]
+                              else f"**{f['value']}**") + f"\n<font color='grey'>{f['label']}</font>",
+                             text_size="normal")]}
+            for f in t["facts"]]})
+    for o in opts:
+        line = f"**{o['letter']}{' ★' if o['rec'] else ''}** · {o['text']}"
+        if o["chips"]:
+            line += "\n" + " ".join(chip(c) for c in o["chips"])
+        els.append(boxed([md(line)], "blue-50" if o["rec"] else "bg-white", "6px 10px"))
+    how = f"↩ Reply {' / '.join(o['letter'] for o in opts)} under this card" if opts else "↩ Reply under this card"
+    if t.get("default_ts"):
+        if now >= t["default_ts"]:
+            how = (f"<font color='orange'>**⏰ No reply by {hm(t['default_ts'])} — going with {t['default_letter']}.**</font>"
+                   f" Reply now to change it.")
+        else:
+            how += f" · no reply by {hm(t['default_ts'])} → {t['default_letter']}"
+    els.append(md(f"<font color='grey'>{how}</font>" if not how.startswith("<font") else how))
+    return [boxed(els, "yellow-50")]
+
+
+def decided_element(d):
+    by = f" · {d['by']}, {hm(d['at'])}" if d.get("by") else f" · {hm(d['at'])}"
+    return boxed([md(f"<font color='green'>**✓ Decided: {d['letter']}**</font> — {d['text']}"
+                     f"<font color='grey'>{by}</font>")], "green-50", "6px 10px")
+
+
+def folds(t):
+    """Collapsed panels at the bottom: evidence / logs, and the Chinese version."""
+    out = []
+    for key, title in (("details", "Evidence & logs"), ("zh", "中文")):
+        if t.get(key):
+            out.append({"tag": "collapsible_panel", "expanded": False,
+                        "header": {"title": {"tag": "markdown", "content": f"<font color='blue'>{title}</font>"},
+                                   "vertical_align": "center", "icon_position": "left", "icon_expanded_angle": 90,
+                                   "icon": {"tag": "standard_icon", "token": "right-small-ccm_outlined",
+                                            "color": "blue", "size": "16px 16px"}},
+                        "vertical_spacing": "6px", "padding": "2px 0px 2px 0px",
+                        "elements": [md(t[key])]})
+    return out
 
 
 def footer(text):
@@ -143,7 +248,7 @@ def footer(text):
 def parse_step(raw):
     m = re.match(r"\s*(done|run|todo|fail|skip)\s*:\s*(.+)", raw, re.S)
     if not m:
-        sys.exit(f"bad --step {raw!r}; write it as 'STATE: text' with STATE in {sorted(STEP_ICONS)}")
+        sys.exit(f"bad --step {raw!r}; write it as 'STATE: text' with STATE in {sorted(STEP_STATES)}")
     return {"state": m.group(1), "text": " ".join(m.group(2).split())}
 
 
@@ -223,7 +328,12 @@ def draw_icons(folder):
         d.ellipse(ring, outline=grey, width=lw)
         d.line([(w * .34, w / 2), (w * .66, w / 2)], fill=grey, width=lw)
 
-    make("done", done), make("run", run), make("fail", fail), make("skip", skip)
+    def wait(d):
+        d.ellipse([pad, pad, w - pad, w - pad], fill=(245, 180, 0, 255))
+        for x in (w * .39, w * .61):
+            d.line([(x, w * .32), (x, w * .68)], fill=white, width=11 * k)
+
+    make("done", done), make("run", run), make("fail", fail), make("skip", skip), make("wait", wait)
     make("todo", lambda d: d.ellipse(ring, outline=grey, width=lw))
 
 
@@ -262,69 +372,99 @@ def progress_bar(steps):
                          "background_style": BAR_COLOURS[x["state"]]} for x in steps]}
 
 
-def step_row(step, icons):
-    text = (f"**{step['text']}**" if step["state"] in ("run", "fail") else
-            f"<font color='grey'>{step['text']}</font>" if step["state"] in ("todo", "skip") else step["text"])
-    if step["state"] in icons:
-        return {"tag": "div", "icon": {"tag": "custom_icon", "img_key": icons[step["state"]]},
+def step_row(step, icons, state=None):
+    state = state or step["state"]
+    text = (f"**{step['text']}**" if state in ("run", "fail", "wait") else
+            f"<font color='grey'>{step['text']}</font>" if state in ("todo", "skip") else step["text"])
+    if state in icons:
+        return {"tag": "div", "icon": {"tag": "custom_icon", "img_key": icons[state]},
                 "text": {"tag": "lark_md", "content": text}}
-    return {"tag": "markdown", "content": f"{STEP_MARKS[step['state']]} {text}"}
+    return {"tag": "markdown", "content": f"{STEP_MARKS[state]} {text}"}
+
+
+def recommended(t):
+    return next((o["letter"] for o in t.get("options") or [] if o["rec"]), None)
 
 
 def render_task(bot, t, now):
     late = overdue(t, now)
     emoji, word, tag, colour = OVERDUE if late else TASK_STATES[t["state"]]
+    deciding = t["state"] == "decide"
     steps = t.get("steps") or []
     done = sum(s["state"] in ("done", "skip") for s in steps)
-    cur = next(((i, s) for i, s in enumerate(steps, 1) if s["state"] in ("run", "fail")), None)
+    cur = next((i for i, s in enumerate(steps, 1) if s["state"] in ("run", "fail")), None)
 
-    # first body line: where the task is, in one bold line
+    # where the task is: a bold first line, or for a decision the header subtitle
     head = []
-    if t["state"] in ("running", "decide") and cur:
-        head.append(f"Step {cur[0]}/{len(steps)}")  # the step itself is bold in the list below
+    if t["state"] in OPEN and cur:
+        head.append(f"Step {cur}/{len(steps)}" + (" paused" if deciding else ""))
     elif steps:
         head.append(f"{done}/{len(steps)} steps")
     if t["state"] == "running" and t.get("eta_ts") and not late:
         head.append(f"ETA ~{hm(t['eta_ts'])}")
     if t["state"] in ("done", "failed"):
         head.append(f"took {span(t['updated_ts'] - t['started_ts'])} · ended {hm(t['updated_ts'])}")
-    if t["state"] == "decide":
-        head.append("waiting for your reply")
+    if deciding:
+        if t.get("default_ts"):
+            head.append(f"⏰ default {t['default_letter']} due" if now >= t["default_ts"]
+                        else f"⏱ default {t['default_letter']} at {hm(t['default_ts'])}")
+        elif not t.get("ask"):
+            head.append("waiting for your reply")
 
     elements = []
     if late:
-        elements.append({"tag": "markdown", "content":
-                         f"<font color='red'>**{late} — the bot may be stuck**</font>\n"
-                         f"<font color='grey'>已超时，最后更新 {hm(t['updated_ts'])}，bot 可能卡住了</font>"})
-    if head:
-        elements.append({"tag": "markdown", "content": f"**{' · '.join(head)}**"})
+        elements.append(md(f"<font color='red'>**{late} — the bot may be stuck**</font>\n"
+                           f"<font color='grey'>已超时，最后更新 {hm(t['updated_ts'])}，bot 可能卡住了</font>"))
+    if head and not deciding:
+        elements.append(md(f"**{' · '.join(head)}**"))
+
+    block = decision_elements(t, now) if deciding else []
+    decisions = t.get("decisions") or []
+    elements += [decided_element(d) for d in decisions if not d.get("step") or d["step"] > len(steps)]
     if steps:
         icons = icon_keys(bot)
-        elements.append(progress_bar(steps))
-        elements += [step_row(x, icons) for x in steps]
+        shown = [("wait" if deciding and i == cur else s["state"]) for i, s in enumerate(steps, 1)]
+        elements.append(progress_bar([{"state": x} for x in shown]))
+        for i, s in enumerate(steps, 1):
+            elements.append(step_row(s, icons, shown[i - 1]))
+            elements += [decided_element(d) for d in decisions if d.get("step") == i]
+            if block and i == cur:
+                elements += block
+                block = []
+    elements += block  # no waiting step: the question goes after the steps (or alone)
     if t.get("text"):
         if elements:
             elements.append({"tag": "hr"})
-        elements.append({"tag": "markdown", "content": t["text"]})
-    elements += decision_block(t.get("ask"), t.get("options") or [])
+        elements.append(md(t["text"]))
+    elements += folds(t)
     started = f" · started {hm(t['started_ts'])}" if t["state"] in OPEN else ""
     elements.append(footer(f"{bot['name']} · updated {hm(t['updated_ts'])}{started}"))
 
-    summary = f"{emoji} {word}"
-    if steps:
-        summary += f" {done}/{len(steps)}"
-    summary += f" · {t['title']}"
-    if t["state"] == "running" and t.get("eta_ts") and not late:
-        summary += f" · ~{hm(t['eta_ts'])}"
+    if deciding and t.get("ask"):
+        summary = f"🔶 Needs you: {t['ask']}"
+        if recommended(t):
+            summary += f" · suggests {recommended(t)}"
+        if t.get("default_ts"):
+            summary += f" · default {hm(t['default_ts'])}"
+    else:
+        summary = f"{emoji} {word}"
+        if steps:
+            summary += f" {done}/{len(steps)}"
+        summary += f" · {t['title']}"
+        if t["state"] == "running" and t.get("eta_ts") and not late:
+            summary += f" · ~{hm(t['eta_ts'])}"
 
+    header = {
+        "title": {"tag": "plain_text", "content": f"{emoji} {word} · {t['title']}"},
+        "template": colour,
+        "text_tag_list": [{"tag": "text_tag", "text": {"tag": "plain_text", "content": tag}, "color": colour}],
+    }
+    if deciding and head:
+        header["subtitle"] = {"tag": "plain_text", "content": " · ".join(head)}
     return {
         "schema": "2.0",
         "config": {"update_multi": True, "summary": {"content": summary}},
-        "header": {
-            "title": {"tag": "plain_text", "content": f"{emoji} {word} · {t['title']}"},
-            "template": colour,
-            "text_tag_list": [{"tag": "text_tag", "text": {"tag": "plain_text", "content": tag}, "color": colour}],
-        },
+        "header": header,
         "body": {"elements": elements, "vertical_spacing": "6px"},
     }
 
@@ -342,6 +482,34 @@ PINGS = {
     "failed": "❌ Failed · 已中止：{title}",
     "decide": "🔶 Needs you · 需要你定：{title} — reply with a letter / 回复字母",
 }
+
+
+def ping_text(t):
+    if t["state"] != "decide" or not t.get("ask"):
+        return PINGS[t["state"]].format(title=t["title"])
+    letters = "/".join(o["letter"] for o in t.get("options") or [])
+    text = f"🔶 Needs you · 需要你定：{t['ask']}"
+    if recommended(t):
+        text += f" — suggests {recommended(t)}"
+    if letters:
+        text += f", reply {letters}"
+    if t.get("default_ts"):
+        text += f" (default {t['default_letter']} at {hm(t['default_ts'])})"
+    return text
+
+
+DECISION_KEYS = ("ask", "options", "verdict", "facts", "default_letter", "default_ts", "default_pinged")
+
+
+def parse_default(raw, options, now):
+    m = re.fullmatch(r"\s*([A-Za-z0-9]{1,3})\s*@\s*(\S+)\s*", raw)
+    if not m:
+        sys.exit(f"bad --default {raw!r}; write it as LETTER@TIME, e.g. A@18:00 or A@2h")
+    letter = m.group(1).upper()
+    if letter not in [o["letter"] for o in options]:
+        sys.exit(f"--default {letter}: no such option")
+    ts = parse_eta(m.group(2), now)
+    return letter, ts + 86400 if ts <= now else ts  # a deadline already passed today means tomorrow
 
 
 def publish(bot, t, now, path):
@@ -381,7 +549,20 @@ def run_task(a, bot_key, bot, body):
         if a.title:
             t["title"] = " ".join(a.title.split())
         before = t.get("state")
-        t["state"] = a.state or ("running" if fresh else t["state"])
+        if a.decided:
+            opts = {o["letter"]: o for o in t.get("options") or []}
+            letter = a.decided.strip().upper()
+            if before != "decide" or letter not in opts:
+                sys.exit(f"--decided {letter}: task {a.task} is not waiting on a choice with that letter"
+                         f" (open options: {', '.join(opts) or 'none'})")
+            cur = next((i for i, s in enumerate(t.get("steps") or [], 1) if s["state"] in ("run", "fail")), None)
+            t.setdefault("decisions", []).append({"letter": letter, "text": opts[letter]["text"], "step": cur,
+                                                  "by": a.decided_by, "at": now})
+            if a.state == "decide":
+                sys.exit("--decided closes the question; give --state running|done|failed or leave it out")
+            t["state"] = a.state or "running"
+        else:
+            t["state"] = a.state or ("decide" if a.ask else "running" if fresh else t["state"])
         if a.eta is not None:
             t["eta_ts"] = parse_eta(a.eta, now) if a.eta.strip() else None
         if a.step:
@@ -394,10 +575,28 @@ def run_task(a, bot_key, bot, body):
             steps[int(m.group(1)) - 1]["state"] = m.group(2)
         if body is not None:
             t["text"] = body
-        if a.ask is not None:
-            t["ask"], t["options"] = a.ask, a.option
-        elif t["state"] != "decide":
-            t.pop("ask", None), t.pop("options", None)
+        if a.ask is not None:  # a new question replaces the whole previous one
+            for k in DECISION_KEYS:
+                t.pop(k, None)
+            t["ask"], t["options"] = " ".join(a.ask.split()), [parse_option(o) for o in a.option]
+        elif a.option:
+            sys.exit("--option needs --ask")
+        if a.verdict is not None:
+            t["verdict"] = a.verdict.strip()
+        if a.fact:
+            t["facts"] = [parse_fact(f) for f in a.fact]
+        if a.default is not None:
+            t["default_letter"], t["default_ts"] = parse_default(a.default, t.get("options") or [], now)
+            t.pop("default_pinged", None)
+        if t["state"] != "decide":
+            for k in DECISION_KEYS:
+                t.pop(k, None)
+        elif t.get("ask"):
+            decision_elements(t, now)  # validate before anything is sent
+        for key in ("zh", "details"):
+            val = getattr(a, key)
+            if val is not None:
+                t[key] = val.strip() if val.strip() else None
         if fresh:
             t["chat"] = bot["chats"].get(a.to, a.to)
             if not t["chat"].startswith(("oc_", "ou_")):
@@ -412,8 +611,9 @@ def run_task(a, bot_key, bot, body):
         if not publish(bot, t, now, path):
             return 1
         print(f"{'pushed' if fresh else 'updated'} live card {t['message_id']} ({t['state']})")
-        if t["state"] in PINGS and t["state"] != before and not a.no_ping:
-            ping(bot, t, PINGS[t["state"]].format(title=t["title"]))
+        new_question = a.ask is not None and t["state"] == "decide"
+        if t["state"] in PINGS and (t["state"] != before or new_question) and not a.no_ping:
+            ping(bot, t, ping_text(t))
         return 0
 
 
@@ -426,10 +626,19 @@ def reap():
             continue
         with locked(path):
             t = json.loads(path.read_text())
+            bot = BOTS[bot_key]
+            if (t.get("state") == "decide" and t.get("default_ts") and now >= t["default_ts"]
+                    and not t.get("default_pinged")):
+                # the bot acts on the default on its next turn; this only tells Neal and marks the card
+                t["default_pinged"] = now
+                if publish(bot, t, now, path):
+                    ping(bot, t, f"⏰ No reply by {hm(t['default_ts'])} · 未回复：{t['ask']} — going with "
+                                 f"{t['default_letter']}. Reply now to change it.")
+                    print(f"default due: {path.stem}")
+                continue
             late = overdue(t, now)
             if not late or t.get("overdue_pinged"):
                 continue
-            bot = BOTS[bot_key]
             t["overdue_pinged"] = now
             if publish(bot, t, now, path):
                 ping(bot, t, f"⚠️ Overdue · 已超时：{t['title']} — {late}")
@@ -461,6 +670,9 @@ def list_tasks(bot_key):
             done = sum(s["state"] in ("done", "skip") for s in steps)
             eta = hm(t["eta_ts"]) if t.get("eta_ts") else "-"
             flag = "\tOVERDUE" if overdue(t, now) else ""
+            if t["state"] == "decide" and t.get("default_ts"):
+                flag += (f"\tDEFAULT-DUE {t['default_letter']}" if now >= t["default_ts"]
+                         else f"\tdefault {t['default_letter']} at {hm(t['default_ts'])}")
             rows.append(f"{p.stem.split('__', 1)[1]}\t{t['state']}\t{t['title']}\t{done}/{len(steps)}\tETA {eta}"
                         f"\tupdated {hm(t['updated_ts'])}{flag}")
     print("\n".join(rows) if rows else "no open live cards")
@@ -477,7 +689,14 @@ def main():
     g.add_argument("--file")
     ap.add_argument("--ask", help="decision question shown above the options")
     ap.add_argument("--option", action="append", default=[],
-                    help="one option per flag, starting with its letter, e.g. 'A（推荐）重新登记项目'")
+                    help="one per flag: 'A*|text|+good chip,-bad chip,plain chip' (* = recommended)")
+    ap.add_argument("--verdict", help="decision: the bot's view, 'main line|small grey line'")
+    ap.add_argument("--fact", action="append", default=[], help="decision: number tile 'VALUE|label|ok|warn|bad'")
+    ap.add_argument("--default", help="decision: LETTER@TIME taken if Neal does not reply, e.g. A@18:00")
+    ap.add_argument("--decided", metavar="LETTER", help="close the open question with this choice; card resumes running")
+    ap.add_argument("--decided-by", default="Neal", help="who chose (default Neal)")
+    ap.add_argument("--zh", help="Chinese version, folded under the card")
+    ap.add_argument("--details", help="evidence / logs, folded under the card")
     ap.add_argument("--task", help="live card key, e.g. uat-15; later calls with the same key edit the card")
     ap.add_argument("--state", choices=sorted(TASK_STATES), help="live card state")
     ap.add_argument("--eta", help="live card ETA, e.g. 16:25")
@@ -498,8 +717,8 @@ def main():
     bot = BOTS[a.bot]
     if a.list_tasks:
         return list_tasks(a.bot)
-    if not a.task and (a.state or a.eta or a.step or a.step_state):
-        sys.exit("--state/--eta/--step/--step-state need --task")
+    if not a.task and (a.state or a.eta or a.step or a.step_state or a.default or a.decided):
+        sys.exit("--state/--eta/--step/--step-state/--default/--decided need --task")
 
     if a.text is not None:
         body = a.text
@@ -517,15 +736,29 @@ def main():
     chat = bot["chats"].get(a.to, a.to)
     if not chat.startswith(("oc_", "ou_")):
         sys.exit(f"unknown target {a.to!r}; use one of {sorted(bot['chats'])} or an oc_ chat id / ou_ user id")
-    if not body:
+    if not body and not a.ask:
         sys.exit("empty message")
-    elements = [{"tag": "markdown", "content": body}] + decision_block(a.ask, a.option)
+    if a.option and not a.ask:
+        sys.exit("--option needs --ask")
+    q = {"ask": " ".join(a.ask.split()) if a.ask else None, "options": [parse_option(o) for o in a.option],
+         "verdict": a.verdict, "facts": [parse_fact(f) for f in a.fact], "zh": a.zh, "details": a.details}
+    elements = decision_elements(q, time.time())
+    if body:
+        elements += ([{"tag": "hr"}] if elements else []) + [md(body)]
     card = {
         "schema": "2.0",
         "config": {"update_multi": True},
-        "body": {"elements": elements + [footer(f"{bot['name']} · 进度推送")]},
+        "body": {"elements": elements + folds(q) + [footer(f"{bot['name']} · 进度推送")],
+                 "vertical_spacing": "6px"},
     }
-    if a.title:
+    if a.ask:  # a one-off question looks like a decision card; use --task if you want to close it later
+        card["header"] = {"title": {"tag": "plain_text", "content": f"🔶 Needs you · {a.title or q['ask']}"},
+                          "template": "yellow",
+                          "text_tag_list": [{"tag": "text_tag", "text": {"tag": "plain_text", "content": "需要你定"},
+                                             "color": "yellow"}]}
+        card["config"]["summary"] = {"content": f"🔶 Needs you: {q['ask']}"
+                                     + (f" · suggests {recommended(q)}" if recommended(q) else "")}
+    elif a.title:
         card["header"] = {"title": {"tag": "plain_text", "content": a.title}, "template": "blue"}
     if a.dry_run:
         print(json.dumps(card, ensure_ascii=False, indent=1))

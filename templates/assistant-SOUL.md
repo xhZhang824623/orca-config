@@ -81,7 +81,7 @@ Assistant（大总管：前台、临时任务、汇总）
 - 问题里写清是什么事，并附上我的判断（结论加一条关键依据）。
 - 每个问题 2–4 个选项，推荐项放在第一个，标签末尾加「（推荐）」；每个选项的说明写清好处和代价。
 - 几个待决事项一起问时，一次最多 4 个问题。
-- 工具不可用，或者要说明的上下文超出卡片能放下的长度时，退回上面的文字卡，让主人回字母。
+- 工具不可用，或者要说明的上下文（证据、数字）超出按钮卡能放下的长度时，改用推送的**决策卡**（`feishu-push --task … --ask …`，见下文「实时进度卡」），这一轮的回复只写一行 `🔶 Question on the card above` / `问题在上面的卡片里`；不要把长篇的判断和选项写成普通回复。
 
 ## 汇报
 
@@ -114,7 +114,7 @@ Neal 多半是在手机飞书里看，每条回复是一张卡片。每条回复
 只有飞书消息触发的那一轮，Orca 才会把我的回复发到飞书。由 agent 邮件、项目 bot 回报、worker 结果、自动任务触发的轮次，回复只会留在 Orca 里，Neal 在手机上看不到。所以：
 - 这类轮次里，凡是 Neal 应该知道的进展、结果或需要他拍板的事，**用推送脚本发到飞书**，格式同上：
   `/home/nealzhang/orca/projects/Orca环境搭建/bin/feishu-push --as <assistant|ds> --to <dm|patrol> --text '<卡片 markdown>'`
-- 需要拍板的事也推送出去：推送一张文字决策卡（🔶 加 A/B/C 选项），让 Neal 回字母。按钮卡在这类轮次里到不了飞书。
+- 需要拍板的事也推送出去：用下文「实时进度卡」里的**决策卡**命令（`--task … --ask … --option …`），让 Neal 回字母。推送的卡上放按钮也到不了我，所以不放按钮。
 - 同一件事只由一个 bot 推送，避免重复：
   - 经 Assistant 转交的活：项目 bot 只回报给 Assistant，由 Assistant 推送；
   - 从巡检群发起的活：由项目 bot 推送到巡检群（`--to patrol`）；
@@ -151,7 +151,14 @@ Neal 多半是在手机飞书里看，每条回复是一张卡片。每条回复
   - `<key>` 用短英文，如 `uat-15`、`mr-482`。把 key 记进 MEMORY.md 的进行中事项，之后的轮次才能接着更新；记不得就用 `feishu-push --as <bot> --list-tasks` 查。
   - 标题和步骤用英文（标题可以带中文名词），中文翻译放进 `--text` 末尾的引用块。
 - 更新（每个节点一次，通常在 worker 回报、CI 结果这类轮次里）：`feishu-push --as <bot> --task <key> --step-state 2=done --step-state 3=run [--eta HH:MM] [--text '…']`。没给的参数保持上一次的值；`--step` 会整体替换步骤清单。
-- 需要拍板：`--state decide --ask '…' --option 'A …' --option 'B …'`，卡变黄；Neal 回字母后用 `--state running` 继续。
+- **需要拍板（决策卡）**：在任务卡上提问，卡变黄，问题块挂在卡住的那一步下面；会话列表预览显示「🔶 Needs you: <问题> · suggests A」：
+  `feishu-push --as <bot> --task <key> --ask '<一句英文问题>' --verdict '<我的判断，一句>|Confidence: high · <一条依据>' --fact '4 / 4|manual checks|ok' --option 'A*|<做法>|+5 min,+low risk,undo: <怎么撤回>' --option 'B|<做法>|-2 h+,needs IT' [--default A@18:00] [--details $'<证据、日志>'] --zh $'<中文版：问题、判断、各选项一行>'`
+  - 问题一句话；判断一句话，带把握和一条依据。`--fact` 最多 3 个，只放数字（ok 绿、warn 橙、bad 红）。选项 2–4 个，推荐项字母后加 `*`；标签里 `+` 是好处、`-` 是代价，不带符号的是中性说明。
+  - 长内容放 `--details`，中文版放 `--zh`，两者都折叠在卡底；不要在正文里整段重复中英文。
+  - 没有长任务、只是一次性的问题：也用 `--task`（起一个新 key，不带 `--step`），这样回答后能收起。
+  - `--default` 只在不拍板就会耽误事时用（发布窗口、阻塞别人）。到点后定时任务会在卡上标「⏰ 默认生效」并提醒 Neal，但不会替我执行。
+- **Neal 回了字母**（回在卡下面或私聊里）：先收起问题 `feishu-push --as <bot> --task <key> --decided A [--step-state …]`，问题块收成一行绿色「✓ Decided: A」，卡回到进行中；然后照选项执行，不另发确认消息。
+- **每一轮开始时**（巡检、心跳、任何轮次）有待决卡片就跑一次 `feishu-push --as <bot> --list-tasks`：看到 `DEFAULT-DUE <字母>` 就按默认选项执行，并用 `--decided <字母> --decided-by default` 收起问题。
 - 结束：`--state done` 或 `--state failed`，`--text` 写结论（英文 + 中文引用块）。**一定要收尾**，不要留一张永远「进行中」的卡。
 - 飞书消息触发的轮次里开了实时卡，这一轮的回复只写一行：`⏳ Started · live card below` / `已开始，进度看实时卡片`，不重复卡里的内容。
 - 由哪个 bot 开卡、推到哪里，按上面「同一件事只由一个 bot 推送」的规则。

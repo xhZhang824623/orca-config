@@ -9,7 +9,7 @@
 | `config/agent-roles.yaml` | 角色分配表：哪个 agent/模型担任什么角色。只在主人通过决策卡选择后修改 |
 | `skills/multi-agent-collab/` | 多 Agent 协作剧本，链接到各个开发经理 bot 的 `skills/` 目录 |
 | `bin/slot-lease` | 本地槽位按需租用工具（acquire / release / status / reap / prep），每小时由 systemd 定时任务 `slot-lease-reap` 回收孤儿槽位 |
-| `bin/feishu-push` | bot 推送飞书卡片；`--task` 开一张实时进度卡并原地更新（橙 → 绿/红），完成、中止、需要拍板时在卡下补一条提醒；systemd 定时任务 `feishu-push-reap` 每 10 分钟把过了预计时间的卡标成「已超时」 |
+| `bin/feishu-push` | bot 推送飞书卡片；`--task` 开一张实时进度卡并原地更新（橙 → 绿/红），需要拍板时 `--ask/--option/--verdict/--fact` 把卡变成黄色决策卡（问题挂在卡住的那一步下，中文和证据折叠），Neal 回字母后 `--decided` 收起；完成、中止、需要拍板时在卡下补一条提醒；`--default` 到点由定时任务标出；systemd 定时任务 `feishu-push-reap` 每 10 分钟把过了预计时间的卡标成「已超时」 |
 | `bin/lark-bot-profiles` | 从 Orca 加密保存的飞书应用密钥补建 `feishu-push` 用的 lark-cli bot profile（换机、重装后用；密钥不落盘、不进 git） |
 | `templates/project-manager-SOUL.md` | 开发经理 `SOUL.md` 模板，接入新项目时使用 |
 | `docs/REBUILD.md` | 换主机后重建整套 Orca 环境的步骤、位置和密钥清单；新装工具、服务、定时任务或 bot 时同步更新 |
