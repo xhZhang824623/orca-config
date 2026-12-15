@@ -20,12 +20,12 @@ description: 思腾家园 / 思腾学苑飞书反馈表的每日巡检、复现�
   3. Neal 在群里或私聊里批准修复条目。讨论、提问和审批答复按实际意图处理，不要一律当作新的巡检。
 - 多维表读写用本机 `lark-cli` 的**用户身份**（`--as user`，也就是 Neal 本人，和旧流程写入时的身份一致）。不要切换到 lark-channel 的任何 profile，也不要读取它们的密钥。
   - 开始前先跑 `lark-cli auth status`，确认 `identities.user.status=ready`。不是 ready 就停下，在群里报告「飞书用户授权已过期，请在开发机执行 `lark-cli auth login` 重新授权」，本轮不做任何回写。
-- 项目：Orca repo `id:e3698984-d34d-4a40-97c4-079a13fae69a`，基于 `origin/master`。**不再使用** `/home/nealzhang/dev/sentireeco/sentireecosystemcontainer`，也不碰主检出。
+- 项目：Orca repo `id:c9a8e138-f06c-4325-9181-e1e41c154ff7`，基于 `origin/master`。**不再使用** `/home/nealzhang/dev/sentireeco/sentireecosystemcontainer`，也不碰主检出。
 
 ### 工作区与分工
 
 - 巡检分析：派**一个** worker，在新工作区里完成拉取表格、适用性检查、复现和写报告：
-  `orca orchestration worker-start --worktree new-top-level --repo id:e3698984-d34d-4a40-97c4-079a13fae69a --name patrol-<YYYYMMDD> ...`
+  `orca orchestration worker-start --worktree new-top-level --repo id:c9a8e138-f06c-4325-9181-e1e41c154ff7 --name patrol-<YYYYMMDD> ...`
   agent 和模型按角色分配表的 `author` 角色选（Claude；Fable 额度到 90% 就切 Opus）。任务说明里写明：读取并执行本 skill 和 references 里的规则。
 - 复现优先在 UAT 上用 Playwright 加测试账号。需要本地栈时按 `multi-agent-collab` 剧本 3.5 节用 `slot-lease` 租槽位（profile 选 `backend` 或 `full`），用完归还。
 - 批准后的修复批次：另派一个 worker，在新工作区里 `slot-lease acquire --profile full` 租槽位。租来的检出带有 `env.slot.local`，满足 `.claude/commands/bot-fix.md` 的槽位机器闸。之后按原文「用户批准后的每日修复批次」执行，一直做到 UAT。
