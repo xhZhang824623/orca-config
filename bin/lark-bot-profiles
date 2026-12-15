@@ -1,0 +1,80 @@
+#!/usr/bin/python3
+"""Create the lark-cli bot profiles that feishu-push uses, from the app secrets Orca already stores.
+
+Orca keeps every bot's Feishu app credentials in ~/.orca/lark/apps.enc, encrypted with Electron
+safeStorage (v11: AES-128-CBC, key = PBKDF2-SHA1 of the "Chromium Safe Storage" keyring item for
+application=orca, salt "saltysalt", 1 round, IV of 16 spaces). This script decrypts it in memory
+and pipes each missing profile's secret into `lark-cli profile add --app-secret-stdin`.
+Secrets are never printed or written to disk. Existing profiles are left alone.
+
+Usage:  lark-bot-profiles [--dry-run]
+Needs: an unlocked login keyring, Orca already linked to the bots' Feishu apps, python3-dbus,
+python3-cryptography.
+"""
+import hashlib
+import json
+import os
+import subprocess
+import sys
+
+CLI = "/home/nealzhang/.nvm/versions/node/v20.20.1/bin/lark-cli"
+# profile name -> Feishu app id (keep in step with BOTS in bin/feishu-push)
+PROFILES = {
+    "orca-assistant": "cli_ab950193c7fa1bf7",  # Assistant
+    "orca-ds": "cli_ab957d04b0b81c16",         # DigitalSurgery
+    "orca-tele": "cli_abaa677b30391c2f",       # TeleSurgery
+    "orca-cuhk": "cli_abaa043eb6b91c0d",       # CUHK-Assistant, 康诺 tenant
+    "orca-medair": "cli_abaa08e62ff95c1a",     # MedAir-Assistant
+    "medair": "cli_abaa0bfc04391bce",          # CUHK-Assistant, MedAir tenant; also Neal's user login there
+}
+
+
+def orca_apps():
+    import dbus
+    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+    bus = dbus.SessionBus()
+    svc = dbus.Interface(bus.get_object("org.freedesktop.secrets", "/org/freedesktop/secrets"),
+                         "org.freedesktop.Secret.Service")
+    _, session = svc.OpenSession("plain", dbus.String("", variant_level=1))
+    unlocked, _ = svc.SearchItems({"application": "orca", "xdg:schema": "chrome_libsecret_os_crypt_password_v2"})
+    if not unlocked:
+        sys.exit("Orca's safe-storage key is not in the keyring, or the keyring is locked")
+    item = dbus.Interface(bus.get_object("org.freedesktop.secrets", unlocked[0]), "org.freedesktop.Secret.Item")
+    key = hashlib.pbkdf2_hmac("sha1", bytes(item.GetSecret(session)[2]), b"saltysalt", 1, 16)
+    blob = open(os.path.expanduser("~/.orca/lark/apps.enc"), "rb").read()
+    if blob[:3] != b"v11":
+        sys.exit("apps.enc is not in the expected v11 format")
+    dec = Cipher(algorithms.AES(key), modes.CBC(b" " * 16)).decryptor()
+    raw = dec.update(blob[3:]) + dec.finalize()
+    return json.loads(raw[: -raw[-1]])["apps"]
+
+
+def main():
+    dry = "--dry-run" in sys.argv[1:]
+    env = dict(os.environ, LARKSUITE_CLI_NO_UPDATE_NOTIFIER="1", LARKSUITE_CLI_NO_SKILLS_NOTIFIER="1")
+    have = {p["name"] for p in json.loads(subprocess.run([CLI, "profile", "list"], env=env, capture_output=True,
+                                                          text=True, check=True).stdout)}
+    missing = {name: app for name, app in PROFILES.items() if name not in have}
+    for name in PROFILES:
+        print(f"{name:16} {'exists' if name in have else 'missing'}")
+    if not missing or dry:
+        return 0
+    apps = orca_apps()
+    failed = 0
+    for name, app_id in missing.items():
+        secret = (apps.get(app_id) or {}).get("appSecret")
+        if not secret:
+            print(f"{name}: app {app_id} not in Orca's store; link that bot in Orca first", file=sys.stderr)
+            failed += 1
+            continue
+        r = subprocess.run([CLI, "profile", "add", "--name", name, "--app-id", app_id, "--app-secret-stdin"],
+                           input=secret, env=env, capture_output=True, text=True)
+        print(f"{name}: {'added' if r.returncode == 0 else 'FAILED ' + (r.stderr or r.stdout).strip()[:200]}")
+        failed += r.returncode != 0
+    if "medair" in missing:
+        print("note: `medair` is also Neal's user login; run `lark-cli auth login --profile medair` for user access")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
