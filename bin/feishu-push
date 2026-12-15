@@ -6,7 +6,7 @@ Progress that arrives later (agent mail, automations, worker results) stays in O
 so bots call this to reach Neal on his phone.
 
 Usage:
-  feishu-push --as assistant|ds [--to dm|patrol|<oc_chat_id>] [--title T] (--text MD | --file PATH | stdin)
+  feishu-push --as assistant|ds|tele [--to dm|patrol|<oc_chat_id>] [--title T] (--text MD | --file PATH | stdin)
               [--ask QUESTION --option 'A（推荐）…' --option 'B …' ...]
 
   Live progress card (one card per task, edited in place on every later call):
@@ -51,6 +51,8 @@ BOTS = {
     "ds": {"profile": "orca-ds", "name": "DigitalSurgery",
            "chats": {"dm": "oc_556fd09ba63c9fcf2ce5e2d06eeaf4be",
                      "patrol": "oc_34ef6dec37e974f82e267cd790037b47"}},
+    "tele": {"profile": "orca-tele", "name": "TeleSurgery",
+             "chats": {"dm": "oc_5c3dca549c1bb54a3b26b0b471b6054d"}},
 }
 STATE_DIR = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "feishu-push" / "tasks"
 
