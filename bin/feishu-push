@@ -55,6 +55,9 @@ BOTS = {
              "chats": {"dm": "oc_5c3dca549c1bb54a3b26b0b471b6054d"}},
     "cuhk": {"profile": "orca-cuhk", "name": "CUHK-Assistant",
              "chats": {"dm": "oc_a6164ca3721bbab08060564a74fdb56e"}},
+    # CUHK-Assistant's second app (MedAir tenant); `medair` is also Neal's user profile there
+    "cuhk-medair": {"profile": "medair", "name": "CUHK-Assistant",
+                    "chats": {"dm": "oc_f8e31becfb05abe24d7382263dc01d4f"}},
     "medair": {"profile": "orca-medair", "name": "MedAir-Assistant",
                "chats": {"dm": "oc_1b18a125ab62c8176c87d164d368638a"}},
 }
@@ -95,7 +98,8 @@ def lark(cmd):
 
 
 def send(bot, chat, card):
-    return lark(["--profile", bot["profile"], "im", "+messages-send", "--as", "bot", "--chat-id", chat,
+    target = ["--user-id", chat] if chat.startswith("ou_") else ["--chat-id", chat]  # ou_: the bot's DM with that user
+    return lark(["--profile", bot["profile"], "im", "+messages-send", "--as", "bot", *target,
                  "--msg-type", "interactive", "--content", json.dumps(card, ensure_ascii=False)])
 
 
@@ -359,6 +363,7 @@ def publish(bot, t, now, path):
         print(f"push failed:\n{err}", file=sys.stderr)
         return False
     t["message_id"] = data.get("message_id")
+    t["chat"] = data.get("chat_id") or t["chat"]
     save(path, t)
     return True
 
@@ -395,8 +400,8 @@ def run_task(a, bot_key, bot, body):
             t.pop("ask", None), t.pop("options", None)
         if fresh:
             t["chat"] = bot["chats"].get(a.to, a.to)
-            if not t["chat"].startswith("oc_"):
-                sys.exit(f"unknown target {a.to!r}; use one of {sorted(bot['chats'])} or an oc_ chat id")
+            if not t["chat"].startswith(("oc_", "ou_")):
+                sys.exit(f"unknown target {a.to!r}; use one of {sorted(bot['chats'])} or an oc_ chat id / ou_ user id")
             t["started_ts"] = now
         t["updated_ts"] = now
         t.pop("overdue_pinged", None)
@@ -465,7 +470,7 @@ def list_tasks(bot_key):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--as", dest="bot", choices=sorted(BOTS))
-    ap.add_argument("--to", default="dm", help="dm, patrol, or an oc_ chat id the bot is in")
+    ap.add_argument("--to", default="dm", help="dm, patrol, an oc_ chat id the bot is in, or an ou_ user id (DM)")
     ap.add_argument("--title", help="card header (required on the first call of a --task)")
     g = ap.add_mutually_exclusive_group()
     g.add_argument("--text")
@@ -510,8 +515,8 @@ def main():
         return run_task(a, a.bot, bot, body)
 
     chat = bot["chats"].get(a.to, a.to)
-    if not chat.startswith("oc_"):
-        sys.exit(f"unknown target {a.to!r}; use one of {sorted(bot['chats'])} or an oc_ chat id")
+    if not chat.startswith(("oc_", "ou_")):
+        sys.exit(f"unknown target {a.to!r}; use one of {sorted(bot['chats'])} or an oc_ chat id / ou_ user id")
     if not body:
         sys.exit("empty message")
     elements = [{"tag": "markdown", "content": body}] + decision_block(a.ask, a.option)
@@ -529,7 +534,7 @@ def main():
     if data is None:
         print(f"push failed:\n{err}", file=sys.stderr)
         return 1
-    print(f"pushed to {chat}: {data.get('message_id')}")
+    print(f"pushed to {data.get('chat_id') or chat}: {data.get('message_id')}")
     return 0
 
 
