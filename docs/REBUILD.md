@@ -10,9 +10,9 @@
 
 | 内容 | 位置 | 备注 |
 |---|---|---|
-| 本仓库 | `git@github.com:xhZhang824623/orca-config.git` | 已在 GitHub，直接 clone |
-| bot 的 SOUL / MEMORY / memory/ / skills/、Orca 的 bot 设置和定时任务、全部 systemd 用户单元 | `~/.orca/bots/<bot>/`、Orca 设置 | 本仓库 `bots/`、`orca/`、`systemd/installed/` 有每晚备份（`bin/backup-orca`）；换机前手动跑一次 `bin/backup-orca` 拿最新 |
-| 邮箱助手代码（卡片样式等） | `~/dev/mail-assistant` | 本仓库 `mail-assistant/`（`backup-orca` 每晚复制）；拷回 `~/dev/mail-assistant` 后按里面的 `REBUILD.md` 恢复 |
+| 本仓库（公开） | `git@github.com:xhZhang824623/orca-config.git` | 已在 GitHub，直接 clone |
+| bot 的 SOUL / MEMORY / memory/ / skills/、Orca 的 bot 设置和定时任务、全部 systemd 用户单元 | `~/.orca/bots/<bot>/`、Orca 设置 | 私有仓库 `git@github.com:xhZhang824623/orca-backup.git` 的 `bots/`、`orca/`、`systemd/` 有每晚备份（`bin/backup-orca`）；换机前手动跑一次 `bin/backup-orca` 拿最新 |
+| 邮箱助手代码（卡片样式等） | `~/dev/mail-assistant` | 私有仓库 `orca-backup` 的 `mail-assistant/`（`backup-orca` 每晚复制）；拷回 `~/dev/mail-assistant` 后按里面的 `REBUILD.md` 恢复 |
 | 成绩记录 | `~/.orca/scorecard/<bot>.jsonl` | 不进 git，手动拷 |
 | 槽位租约、日志 | `~/.orca/slots/` | 一般不用带，新机重建即可 |
 | 实时进度卡状态 | `~/.local/state/feishu-push/tasks/` | 换机前先把所有卡收尾，就不用带 |
@@ -71,10 +71,10 @@ bot 用的 6 个 profile 不用手抄密钥：Orca 链接好各 bot 的飞书应
 
 1. 在 Orca 里按原名新建 bot：`assistant`、`digitalsurgery`、`telesurgery`、`cuhk-assistant`、`medair-assistant`、`mail-assistant`、`juan-assistant`（以后新增的也加到这里）。
    - `juan-assistant` 是 Juan（家人）的个人助理：备份里**只有它的 SOUL.md**（`bin/backup-orca` 的 `PRIVATE_MEMORY`），她的记忆换机时手动拷 `~/.orca/bots/juan-assistant/`；它的飞书应用在 Juan 自己的飞书团队里，由她的账号管理。工作区 `~/Dropbox/Juan`，和 Neal 共用 `~/Dropbox/Family`，临时目录 `~/dev/scratch/juan/`。
-2. 从本仓库的 `bots/<bot>/` 里的 `SOUL.md`、`MEMORY.md`、`memory/`、`skills/`、`avatar.png` 拷进新建的 `~/.orca/bots/<bot>/`（`skills/` 里指向 orca-config 的链接原样保留）。`CLAUDE.md`、`AGENTS.md`、`bot.json` 由 Orca 生成，不要拷。
-   - 每个 bot 的模型、飞书应用（appId 和 bot 名）、通知设置见本仓库 `orca/bots.json`；模型不用手设，`model-policy.timer` 会自动设。
+2. `git clone git@github.com:xhZhang824623/orca-backup.git ~/orca/projects/orca-backup`，从它的 `bots/<bot>/` 里的 `SOUL.md`、`MEMORY.md`、`memory/`、`skills/`、`avatar.png` 拷进新建的 `~/.orca/bots/<bot>/`（`skills/` 里指向 orca-config 的链接原样保留）。`CLAUDE.md`、`AGENTS.md`、`bot.json` 由 Orca 生成，不要拷。
+   - 每个 bot 的模型、飞书应用（appId 和 bot 名）、通知设置见 orca-backup 的 `orca/bots.json`；模型不用手设，`model-policy.timer` 会自动设。
    - 定时任务（邮件摘要、CSR 日报等）见 `orca/automations.json`，逐个用 `orca automations create` 按里面的名字、时间、bot、prompt 重建。
-   - 旧机所有 systemd 用户单元在本仓库 `systemd/installed/`，开着的是哪些见 `systemd/installed/ENABLED.txt`。
+   - 旧机所有 systemd 用户单元在 orca-backup 的 `systemd/`，开着的是哪些见 `systemd/ENABLED.txt`。
 3. 给每个 bot 接飞书入口（Orca 设置里选对应的 app），给需要的 bot 接 GitHub。
 4. 链接共享 skill：`skills/multi-agent-collab/`、`skills/feedback-patrol/` 链到各开发经理 bot 的 `skills/` 目录。
 
@@ -84,7 +84,7 @@ bot 用的 6 个 profile 不用手抄密钥：Orca 链接好各 bot 的飞书应
 
 | 单元 | 作用 |
 |---|---|
-| `orca-snapshot.timer` | 每晚跑 `bin/backup-orca`：bot、Orca 设置、定时任务、systemd 单元、邮箱助手代码备份进本仓库并推送 |
+| `orca-snapshot.timer` | 每晚跑 `bin/backup-orca`：bot、Orca 设置、定时任务、systemd 单元、邮箱助手代码备份到私有仓库 `orca-backup` 并推送 |
 | `slot-lease-reap.timer` | 每小时回收孤儿槽位 |
 | `model-policy.timer` | 每 10 分钟按 Fable 额度把所有 Claude bot 切到 Fable 5.2 或 Opus 5.5（high） |
 | `feishu-push-reap.timer` | 每 10 分钟：发出免打扰时段压着的卡、叫醒到点的默认决策、把超时的实时进度卡标红；再跑 `needs-you-relay`，把没上飞书的 Orca「Needs you」问题转到飞书 |

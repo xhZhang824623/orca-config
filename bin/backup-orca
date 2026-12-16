@@ -1,15 +1,16 @@
 #!/usr/bin/python3
-"""Nightly backup of everything needed to rebuild the Orca bots on a new machine, into this (private) repo.
+"""Nightly backup of the private half of the Orca setup, into the PRIVATE repo xhZhang824623/orca-backup.
 
-Writes into the orca-config checkout at ~/orca/projects/Orca环境搭建 (master), commits, pushes:
+The public orca-config repo holds scripts, docs, templates and shared skills only. Everything personal or
+company-internal goes to orca-backup (cloned at ~/orca/projects/orca-backup), committed and pushed nightly:
   bots/<bot>/              SOUL.md, MEMORY.md, memory/, skills/ (links kept as links), avatar.png
                            juan-assistant: SOUL.md only (her memory is hers and stays on this machine)
   orca/bots.json           per bot: agent, folder, model/effort, Feishu app (id + bot name), notifications, paused
   orca/automations.json    every scheduled Orca automation (prompt, schedule, bot)
   orca/lark-profiles.json  lark-cli profile name -> appId (never the secrets)
-  systemd/installed/       every systemd user unit and drop-in on this machine, plus ENABLED.txt
+  systemd/                 every systemd user unit and drop-in on this machine, plus ENABLED.txt
   mail-assistant/          the Mail-Assistant code (~/dev/mail-assistant, its tracked files)
-Secrets (app secrets, mail auth codes, tokens) are never copied. Keep this repo private.
+Secrets (app secrets, mail auth codes, tokens) are never copied. orca-backup must stay private.
 Usage: backup-orca [--no-push]
 """
 import json
@@ -21,7 +22,8 @@ import time
 from pathlib import Path
 
 HOME = Path.home()
-DEST = HOME / "orca/projects/Orca环境搭建"
+DEST = HOME / "orca/projects/orca-backup"
+REMOTE = "git@github.com:xhZhang824623/orca-backup.git"
 BOTS_DIR = HOME / ".orca/bots"
 PROFILE_DB = HOME / ".config/orca/profiles/local-default/profile-state.db"
 SYSTEMD = HOME / ".config/systemd/user"
@@ -29,7 +31,6 @@ PRIVATE_MEMORY = {"juan-assistant"}         # SOUL only
 SKIP_UNITS = {"org.freedesktop.IBus.session.GNOME.service"}
 BOT_FIELDS = ("id", "name", "agent", "folder", "hostId", "launch", "notifications", "paused", "avatar")
 MAIL_CODE = HOME / "dev/mail-assistant"
-PATHS = ["bots", "orca", "systemd/installed", "mail-assistant"]   # what this script owns in the repo
 ORCA_PATH = f"{HOME}/.config/orca/linux-orca-cli-shim:/usr/local/bin:/usr/bin:/bin"
 
 
@@ -83,7 +84,7 @@ def orca_settings():
 
 
 def systemd_units():
-    out = DEST / "systemd/installed"
+    out = DEST / "systemd"
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir(parents=True)
     for p in sorted(SYSTEMD.iterdir()):
@@ -131,13 +132,22 @@ def lark_profiles(out):
 
 def main():
     push = "--no-push" not in sys.argv
+    if not (DEST / ".git").exists():
+        sh(["git", "clone", "-q", REMOTE, str(DEST)])
+    for old in ("lark-profiles.json",):          # layout of the first backups
+        (DEST / old).unlink(missing_ok=True)
+    readme = DEST / "README.md"
+    readme.write_text("# orca-backup (private)\n\nThe private half of the Orca setup, written nightly by "
+                      "`bin/backup-orca` in the public orca-config repo: bot memory and skills (`bots/`), Orca "
+                      "bot settings and automations (`orca/`), systemd user units (`systemd/`), Mail-Assistant "
+                      "code (`mail-assistant/`). No secrets. Restore: orca-config `docs/REBUILD.md`.\n")
     bots()
     orca_settings()
     systemd_units()
     mail_code()
-    sh(["git", "add", "-A", "--", *PATHS], cwd=DEST)
+    sh(["git", "add", "-A"], cwd=DEST)
     if subprocess.run(["git", "diff", "--cached", "--quiet"], cwd=DEST).returncode:
-        sh(["git", "commit", "-qm", f"Backup {time.strftime('%F %H:%M')}", "--", *PATHS], cwd=DEST)
+        sh(["git", "commit", "-qm", f"Backup {time.strftime('%F %H:%M')}"], cwd=DEST)
     if push:
         sh(["git", "push", "-q", "origin", "HEAD"], cwd=DEST)
     print(f"backup done {time.strftime('%F %T')}")

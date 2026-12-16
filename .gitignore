@@ -1,2 +1,7 @@
 __pycache__/
 *.pyc
+# Private: bin/backup-orca writes these to the private orca-backup repo, never here
+bots/
+orca/
+systemd/installed/
+mail-assistant/
