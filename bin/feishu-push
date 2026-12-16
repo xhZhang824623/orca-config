@@ -58,6 +58,7 @@ never read).
 import argparse
 import contextlib
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -93,7 +94,7 @@ DEFAULTS_FILE = CONFIG / "feishu-defaults.json"  # which bots may act on a defau
 QUIET = ((23, 0), (8, 30))     # no new messages from 23:00 to 08:30, unless --urgent
 EDIT_WINDOW = 14 * 86400       # Feishu refuses edits to messages older than this
 MAX_QUESTIONS = 3
-CAPS = {"title": 24, "ask": 40, "option": 40, "about": 60, "now": 60, "headline": 40, "you": 60, "step": 40}
+CAPS = {"progress": 60, "title": 24, "ask": 40, "option": 40, "about": 60, "now": 60, "headline": 40, "you": 60, "step": 40}
 
 # state -> (emoji, English word, Chinese tag, header colour)
 TASK_STATES = {
@@ -535,6 +536,41 @@ def parse_step(raw):
     if not m:
         sys.exit(f"bad --step {raw!r}; write it as 'STATE: text' with STATE in {sorted(STEP_STATES)}")
     return {"state": m.group(1), "text": plain("step", m.group(2))}
+
+
+def progress_reply(bot_key, bot, task, raw):
+    """Neal asked 「进展」: answer in a quote-reply to the live card, so the answer shows the card it is about and
+    tapping the quote jumps to it (an edited card stays where it was first sent, often far up the chat)."""
+    lines = [plain("progress", ln) for ln in str(raw).replace("\\n", "\n").splitlines() if ln.strip()]
+    if not lines or len(lines) > 3:
+        sys.exit("--progress 写 1–3 行，每行一句话（≤60 字）：现在到哪、什么时候好、要不要你做什么")
+    text = "\n".join(lines)
+    f = task_file(bot_key, task)
+    try:
+        t = json.loads(f.read_text())
+    except (OSError, ValueError):
+        sys.exit(f"没有这张实时卡：{task}（--list-tasks 看有哪些）")
+    mid, chat = t.get("message_id"), t.get("chat")
+    key = "p-" + hashlib.sha1(f"{bot_key}|{task}|{text}|{int(time.time() // 60)}".encode()).hexdigest()[:24]
+    if DRY_RUN:
+        print(f"[dry-run] reply to {mid} in {chat}:\n{text}")
+        return 0
+    if mid:
+        _, err = lark(["--profile", bot["profile"], "im", "+messages-reply", "--as", "bot", "--message-id", mid,
+                       "--text", text, "--idempotency-key", key])
+        if not err:
+            return 0
+        if '"network"' in err or not re.search(r"recall|withdr|deleted|not.?exist|not.?found|230011|231003", err, re.I):
+            print(f"引用回复失败：{err}", file=sys.stderr)
+            return 1
+    # the card is gone: plain text in the same chat
+    target = ["--user-id", chat] if chat and chat.startswith("ou_") else ["--chat-id", chat or bot["chats"]["dm"]]
+    _, err = lark(["--profile", bot["profile"], "im", "+messages-send", "--as", "bot", *target, "--text", text,
+                   "--idempotency-key", key])
+    if err:
+        print(f"发送失败：{err}", file=sys.stderr)
+        return 1
+    return 0
 
 
 def task_file(bot_key, task):
@@ -1395,6 +1431,9 @@ def main():
     ap.add_argument("--zh", help=argparse.SUPPRESS)
     ap.add_argument("--details", help="evidence / logs, folded under the card (with --ask: under the question)")
     ap.add_argument("--task", help="live card key, e.g. fix-15; later calls with the same key edit the card")
+    ap.add_argument("--progress", metavar="TEXT",
+                    help="with --task: answer 「进展」 as a quote-reply to the live card, 1-3 lines (\\n between); "
+                         "then reply NO_REPLY")
     ap.add_argument("--state", choices=sorted(TASK_STATES), help="live card state")
     ap.add_argument("--eta", help="live card ETA, e.g. 16:25")
     ap.add_argument("--step", action="append", default=[], help="'done|run|todo|fail|skip: text'; replaces all steps")
@@ -1436,6 +1475,10 @@ def main():
     bot = BOTS[a.bot]
     if a.list_tasks:
         return list_tasks(a.bot)
+    if a.progress is not None:
+        if not a.task:
+            sys.exit("--progress 需要 --task：引用哪张实时卡")
+        return progress_reply(a.bot, bot, a.task, a.progress)
     if not a.task and (a.state or a.eta or a.step or a.step_state or a.default or a.decided or a.notify):
         sys.exit("--state/--eta/--step/--step-state/--default/--decided/--notify need --task")
 
