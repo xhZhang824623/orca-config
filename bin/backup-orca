@@ -1,0 +1,144 @@
+#!/usr/bin/python3
+"""Nightly private backup of everything needed to rebuild the Orca bots on a new machine.
+
+Writes into the PRIVATE repo xhZhang824623/orca-backup (cloned at ~/orca/projects/orca-backup), commits, pushes:
+  bots/<bot>/      SOUL.md, MEMORY.md, memory/, skills/ (links kept as links), avatar.png
+                   juan-assistant: SOUL.md only (her memory is hers and stays on this machine)
+  orca/bots.json   per bot: agent, folder, model/effort, Feishu app (id + bot name), notifications, paused
+  orca/automations.json   every scheduled Orca automation (prompt, schedule, bot)
+  systemd/         all user units and drop-ins (no secrets live in them)
+  lark-profiles.json      lark-cli profile name -> appId (never the secrets)
+It also pushes ~/dev/mail-assistant (its own private repo) if it has unpushed commits.
+The public orca-config repo holds only scripts and docs; bot memory never goes there.
+Usage: backup-orca [--no-push]
+"""
+import json
+import shutil
+import sqlite3
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+HOME = Path.home()
+DEST = HOME / "orca/projects/orca-backup"
+REMOTE = "git@github.com:xhZhang824623/orca-backup.git"
+BOTS_DIR = HOME / ".orca/bots"
+PROFILE_DB = HOME / ".config/orca/profiles/local-default/profile-state.db"
+SYSTEMD = HOME / ".config/systemd/user"
+PRIVATE_MEMORY = {"juan-assistant"}         # SOUL only
+SKIP_UNITS = {"org.freedesktop.IBus.session.GNOME.service"}
+BOT_FIELDS = ("id", "name", "agent", "folder", "hostId", "launch", "notifications", "paused", "avatar")
+EXTRA_REPOS = [HOME / "dev/mail-assistant"]
+ORCA_PATH = f"{HOME}/.config/orca/linux-orca-cli-shim:/usr/local/bin:/usr/bin:/bin"
+
+
+def sh(cmd, cwd=None, check=True):
+    r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=300,
+                       env={"PATH": ORCA_PATH, "HOME": str(HOME)})
+    if check and r.returncode:
+        raise SystemExit(f"backup-orca: {' '.join(map(str, cmd))} failed: {(r.stderr or r.stdout).strip()}")
+    return r.stdout
+
+
+def copy_tree(src, dst):
+    if dst.exists() or dst.is_symlink():
+        shutil.rmtree(dst) if dst.is_dir() and not dst.is_symlink() else dst.unlink()
+    if src.exists():
+        shutil.copytree(src, dst, symlinks=True, ignore=shutil.ignore_patterns("__pycache__", ".playwright-mcp"))
+
+
+def bots():
+    out = DEST / "bots"
+    shutil.rmtree(out, ignore_errors=True)
+    for d in sorted(p for p in BOTS_DIR.iterdir() if p.is_dir()):
+        b = out / d.name
+        b.mkdir(parents=True)
+        files = ["SOUL.md"] if d.name in PRIVATE_MEMORY else ["SOUL.md", "MEMORY.md", "avatar.png"]
+        for f in files:
+            if (d / f).exists():
+                shutil.copy2(d / f, b / f)
+        if d.name not in PRIVATE_MEMORY:
+            for sub in ("memory", "skills"):
+                copy_tree(d / sub, b / sub)
+
+
+def orca_settings():
+    out = DEST / "orca"
+    out.mkdir(exist_ok=True)
+    db = sqlite3.connect(f"file:{PROFILE_DB}?mode=ro", uri=True, timeout=10)
+    raw = json.loads(db.execute("select payload from profile_state_documents where domain='bots'").fetchone()[0])
+    items = raw if isinstance(raw, list) else (raw.get("bots") or [])
+    keep = []
+    for b in items:
+        row = {k: b.get(k) for k in BOT_FIELDS}
+        row["larkApps"] = [{"appId": a.get("appId"), "botName": a.get("botName"), "region": a.get("region")}
+                           for a in b.get("larkApps") or []]
+        keep.append(row)
+    (out / "bots.json").write_text(json.dumps(keep, ensure_ascii=False, indent=1) + "\n")
+    autos = json.loads(sh(["orca", "automations", "list", "--json"]))
+    autos = autos.get("result", autos)
+    (out / "automations.json").write_text(json.dumps(autos, ensure_ascii=False, indent=1) + "\n")
+
+
+def systemd_units():
+    out = DEST / "systemd"
+    shutil.rmtree(out, ignore_errors=True)
+    out.mkdir()
+    for p in sorted(SYSTEMD.iterdir()):
+        if p.name in SKIP_UNITS or p.name.endswith(".wants"):
+            continue
+        if p.is_dir():
+            copy_tree(p, out / p.name)
+        elif p.is_file():
+            shutil.copy2(p, out / p.name)
+    (out / "ENABLED.txt").write_text(sh(["systemctl", "--user", "list-unit-files", "--state=enabled",
+                                         "--no-legend"], check=False))
+
+
+def lark_profiles():
+    cfg = HOME / ".lark-cli/config.json"
+    try:
+        c = json.loads(cfg.read_text())
+    except (OSError, ValueError):
+        return
+    rows = []
+    def walk(o):
+        if isinstance(o, dict):
+            if "appId" in o or "app_id" in o:
+                rows.append({"name": o.get("name") or o.get("profile"), "appId": o.get("appId") or o.get("app_id")})
+            for v in o.values():
+                walk(v)
+        elif isinstance(o, list):
+            for v in o:
+                walk(v)
+    walk(c)
+    (DEST / "lark-profiles.json").write_text(json.dumps(rows, ensure_ascii=False, indent=1) + "\n")
+
+
+def main():
+    push = "--no-push" not in sys.argv
+    if not (DEST / ".git").exists():
+        sh(["git", "clone", "-q", REMOTE, str(DEST)])
+    bots()
+    orca_settings()
+    systemd_units()
+    lark_profiles()
+    readme = DEST / "README.md"
+    if not readme.exists():
+        readme.write_text("# orca-backup (private)\n\nNightly backup written by `bin/backup-orca` in the public "
+                          "orca-config repo. Restore steps: orca-config `docs/REBUILD.md`.\n")
+    sh(["git", "add", "-A"], cwd=DEST)
+    if subprocess.run(["git", "diff", "--cached", "--quiet"], cwd=DEST).returncode:
+        sh(["git", "commit", "-qm", f"Backup {time.strftime('%F %H:%M')}"], cwd=DEST)
+    if push:
+        sh(["git", "push", "-q", "origin", "HEAD"], cwd=DEST)
+        for repo in EXTRA_REPOS:
+            if (repo / ".git").exists() and sh(["git", "remote"], cwd=repo, check=False).strip():
+                sh(["git", "push", "-q", "origin", "HEAD"], cwd=repo, check=False)
+    print(f"backup done {time.strftime('%F %T')}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

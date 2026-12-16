@@ -1,2 +1,4 @@
 __pycache__/
 *.pyc
+# Bot memory and settings go to the private orca-backup repo (bin/backup-orca), never here
+bots/
