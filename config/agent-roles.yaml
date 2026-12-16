@@ -1,9 +1,13 @@
 # 角色分配表：所有项目开发经理共用的唯一来源
 # 规则：开发经理只读本文件；修改必须经主人在决策卡上选择，并在 changelog 写明原因。
-version: 3
+version: 4
 updated: 2026-12-16
 
 changelog:
+  - version: 4
+    date: 2026-12-16
+    change: Antigravity 按 Gemini 剩余额度动态选模型：≥20% Carbon (High)，5–20% Neon (XHigh)，<5% 不派、轮换角色交给 Codex。由 `model-policy pick antigravity` 给出。
+    reason: 主人 2026-12-16 要求（「Agy 的自动规则也做」）；Carbon 是 Gemini 4 最强档，Neon 接近且更省额度。
   - version: 3
     date: 2026-12-16
     change: 切 Opus 的门槛从 Fable 周额度 95% 提到 98%；切回仍是低于 90%。
@@ -54,11 +58,14 @@ agents:
     status: active
     family: google            # 必须用 Gemini 系模型，见 constraints 第 2 条
     model_policy:
-      default: agent-default   # 主人选定（2026-12-14）：用 Agy 默认，当前为 Gemini 4 Carbon (High)
-      # 默认必须是 Gemini 系。派活前看 ~/.gemini/antigravity-cli/settings.json 的 model；
-      # 如果被改成了 Claude 模型，就显式传 --model gemini-4-carbon
-      require_family: google
-      forbid_models: [claude-opus-5-5, claude-sonnet-5-5]
+      # 取模型：`bin/model-policy pick antigravity`（读 `agy usage`，缓存 5 分钟）
+      # 剩余额度 = Gemini 5 小时额度和周额度里剩得少的那个
+      prefer: gemini-4-carbon-high        # 最强：Carbon 是 Gemini 4 里推理最重的，High 是它最高档
+      light: gemini-4-neon-xhigh          # 剩余 < 20%：Neon，接近 Carbon，每个任务约省 32%
+      light_when_left_below: 20
+      skip_when_left_below: 5             # 剩余 < 5%：不派 Antigravity，轮换角色给 Codex（pick 输出 "codex"）
+      on_quota_error: retry_with_light_then_skip
+      require_family: google              # 永远不用 Antigravity 里的 Claude 模型（claude-opus-5-5-*、claude-sonnet-5-5-*）
     notes: 仓库没有它的规则文件；任务说明第一句必须是「先读取并严格执行 AGENTS.md」。
 
 managers:

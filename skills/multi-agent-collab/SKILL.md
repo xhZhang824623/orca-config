@@ -29,7 +29,7 @@ description: 项目开发经理的多 Agent 协作剧本：按风险等级定协
 - `pick: one` 取第一个可用；`pick: all` 全派；`pick: rotate` 在候选里轮换——查成绩记录里该角色上一次用的是谁，这次换另一个。
 - `claude/dev` 的模型：跑 `/home/nealzhang/orca/projects/Orca环境搭建/bin/model-policy pick`，输出「模型 effort」（Fable 5.2 high；Fable 周额度用完时是 Opus 5.5 high），照着传 `--model <模型> --effort <effort>`。用 Fable 启动失败（额度、限流）就用 `--model claude-opus-5-5 --effort high` 重派。
 - Codex：不传 `--model`。
-- Antigravity：先看 `~/.gemini/antigravity-cli/settings.json` 的 `model`，是 Gemini 就不传 `--model`；不是 Gemini 就传 `--model gemini-4-carbon`。
+- Antigravity：跑 `/home/nealzhang/orca/projects/Orca环境搭建/bin/model-policy pick antigravity`，按它的 Gemini 剩余额度（5 小时和周额度取低的）给出：≥20% 是 `gemini-4-carbon-high`，5–20% 是 `gemini-4-neon-xhigh`，照着传 `--model <它>`（不传 `--effort`，强度已在 id 里）；输出 `codex` 表示额度快没了，**不派 Antigravity**：轮换类角色（审查、对抗）这次给 Codex；高风险要两个不同家族审查者时，不能用 Codex 顶两份，等 Gemini 额度重置或出决策卡问 Neal；赛马就少一路。Antigravity 永远不用 Claude 模型。用 Carbon 启动失败（额度、限流）就用 `gemini-4-neon-xhigh` 重派一次，再失败按上面「输出 codex」处理。
 - 逐条检查 `constraints`：作者 ≠ 审查者（agent 和模型家族都不能相同）；高风险至少 2 个不同家族的审查者；trial 不担任 author/fixer/shipper。
 - 某个 agent 启动失败（额度、限流、未登录）：按 `orchestration` skill 的恢复流程处理，换同角色的下一个候选，并在汇报里说明。
 

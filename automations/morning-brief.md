@@ -12,6 +12,6 @@
 4. **GitLab**：用环境变量 `GITLAB_TOKEN` 只读调用 gitlab.csrbtx.com 的 API，查 `software/sentireecosystem/sentireecosystemcontainer` 的 open MR（标题、作者、CI 状态、是否在等人审）和 master 最近一次 pipeline 的状态。
 5. **CUHK 截止日期**：只读 `/home/nealzhang/Dropbox/Self/AI-Config/NOW.md`，列出 7 天内到期的行（任务名 + 截止日期），没有就写「7 天内无」。不改这个文件。
 6. **本地环境**：`/home/nealzhang/orca/projects/Orca环境搭建/bin/slot-lease status` 显示的槽位占用。
-7. **额度**：读 `~/.config/orca/orca-usage-readings.json`，报 Claude 周额度、Fable 周额度、Antigravity 的用量。Fable 用到 98% 以上时标 ⚠️，并写明「bot 和开发已自动切到 Opus 5.5，额度 <重置时间> 重置后切回」（`bin/model-policy status` 看当前用哪个）。
+7. **额度**：读 `~/.config/orca/orca-usage-readings.json`，报 Claude 周额度、Fable 周额度、Antigravity 的用量。Fable 用到 98% 以上时标 ⚠️，并写明「bot 和开发已自动切到 Opus 5.5，额度 <重置时间> 重置后切回」（`bin/model-policy status` 看当前用哪个）。Antigravity 一行写它现在用哪个模型（同一个 `status` 里有），Gemini 额度剩不到 20% 时标 ⚠️。
 
 状态行概括今天最该先看什么，写成人话（例如「☀️ 2 件事等你定，最急：视频进度条修复要不要先标已发布」或「☀️ 没有要你定的事」）。某一项拿不到数据就写「取不到：原因」，不要编。

@@ -1,0 +1,100 @@
+# Agent 模型使用与调度策略
+
+> 唯一来源是 `config/agent-roles.yaml`（当前 v4）。本文是它的说明版；两者不一致时以 yaml 为准，改了 yaml 要同步本文。
+> 最后更新：2026-12-16
+
+## 一句话
+
+能用最好的模型就用最好的；额度快用完时自动降一档，不等报错；写代码的和审代码的永远来自不同公司。
+
+## 一、三家 Agent 和各自的模型
+
+| Agent | 干什么 | 默认模型 | 额度紧张时 | 额度来源 | 谁来切 |
+|---|---|---|---|---|---|
+| **Claude**（6 个 bot 本身） | 开发经理、前台、各助理 | Fable 5.2 · high | Opus 5.5 · high | Orca 记录的 Fable 周额度 | `model-policy apply`，systemd 定时器每 10 分钟 |
+| **Claude worker** | 写代码、修复、发布、出方案、赛马 | Fable 5.2 · high | Opus 5.5 · high | 同上 | bot 派活前跑 `model-policy pick` |
+| **Codex** | 审查、对抗测试、第二方案、赛马 | gpt-6-astra · high（`~/.codex/config.toml`） | 不切 | 读不到 | 失败时 bot 换同角色下一个候选 |
+| **Antigravity** | 和 Codex 轮流审查、对抗测试、第二方案、赛马 | Gemini 4 Carbon (High) | Neon (XHigh)；再低就不派，交给 Codex | `agy usage` 的 Gemini 额度 | bot 派活前跑 `model-policy pick antigravity` |
+
+6 个 bot：TeleSurgery、DigitalSurgery、Assistant、CUHK-Assistant、MedAir-Assistant、Mail-Assistant。
+
+## 二、动态切换规则
+
+### Claude：看 Fable 周额度「已用」
+
+| Fable 周额度已用 | 用什么 |
+|---|---|
+| < 98% | Fable 5.2 · high |
+| ≥ 98% | Opus 5.5 · high |
+| 在 90%–98% 之间 | 保持上一次的选择（防止来回切） |
+| 周额度重置、回到 < 90% | 切回 Fable 5.2 · high |
+| 用 Fable 启动的 worker 报额度/限流错误 | 用 Opus 5.5 · high 重派 |
+| 读数超过 6 小时没更新 | 保持上一次的选择 |
+
+### Antigravity：看 Gemini 额度「剩余」
+
+剩余额度取 Gemini 5 小时额度和周额度里**剩得少**的那个；某个额度的重置时间已过就当作 100%。`agy usage` 的结果缓存 5 分钟。
+
+| Gemini 剩余 | 用什么 | `pick antigravity` 输出 |
+|---|---|---|
+| ≥ 20% | Gemini 4 Carbon (High)：Gemini 4 里最强 | `gemini-4-carbon-high` |
+| 5%–20% | Gemini 4 Neon (XHigh)：接近 Carbon，每个任务约省 32% | `gemini-4-neon-xhigh` |
+| < 5% | 不派 Antigravity | `codex` |
+| 用 Carbon 启动失败（额度/限流） | 用 Neon (XHigh) 重派一次；再失败按「< 5%」处理 | — |
+
+不派 Antigravity 时：
+
+- 轮换类角色（中风险审查、对抗测试）：这次给 Codex。
+- 高风险需要两个不同家族的审查者：Codex 不能顶两份，等 Gemini 额度重置，或出决策卡问 Neal。
+- 疑难 Bug 赛马：少一路，Claude 和 Codex 继续。
+
+Antigravity 里虽然也能选 Claude 模型、Claude 额度也常常充足，但它主要审 Claude 写的代码，**永远不用 Claude 模型**。
+
+### Codex：不动态切换
+
+Codex 没有可读的额度，固定用它自己的默认（gpt-6-astra · high）。启动失败时按 `orchestration` 的恢复流程换同角色的下一个候选，并在汇报里说明。
+
+### 为什么这样选
+
+- Fable 5.2 是最强的 Claude 模型；Opus 5.5 是额度用完后的最强替补，价格是 Fable 的一半。
+- Gemini 4 三个系列：Carbon 推理最重、最强；Neon 居中、更省；Hydrogen 最快最轻，不用于审查。Carbon 最高档就是 High（没有 XHigh）。
+- 切换点设在额度用完之前（Fable 98%、Gemini 剩 5%），因为读数有延迟，等到报错再切会让正在跑的活中断。
+
+## 三、按风险分工
+
+| 风险 | 例子 | 写代码 | 审查 | 其他角色 |
+|---|---|---|---|---|
+| 低 | 小 Bug、文案、样式 | Claude | 只用 `/ship` 自带审查 | — |
+| 中 | 普通功能、多文件修改 | Claude | Codex / Antigravity 轮流 | 修复、发布同作者 |
+| 高 | 大需求、权限/数据安全、数据迁移、兼容红线 | Claude（分模块时可加第二作者） | Codex **和** Antigravity 都审 | Claude 和 Codex/Antigravity 之一各出一份方案，另一个评审方案；Codex/Antigravity 轮流写对抗用例 |
+| 疑难 Bug | 原因不明 | Claude、Codex、Antigravity 各自并行排查 | — | Claude 发布胜出的修复 |
+
+`rotate` = 查成绩记录里这个角色上次是谁，这次换另一个。
+
+## 四、硬约束（任何调整都不能违反）
+
+1. 作者和审查者不能是同一个 agent。
+2. 作者和审查者的模型不能来自同一公司（Claude 写的代码不能由跑 Claude 模型的任何 agent 审）。
+3. 高风险至少 2 个来自不同公司的审查者。
+4. 试用（trial）的 agent/模型不当作者、修复者、发布者，审查意见只做对照。
+5. 合并、热修、`/ship auto`、UAT/PROD 一律由 Neal 在决策卡上选，和本表无关。
+
+## 五、在哪里、怎么查
+
+| 东西 | 位置 / 命令 |
+|---|---|
+| 规则本身 | `config/agent-roles.yaml` |
+| 切换脚本 | `bin/model-policy`（`pick`、`pick antigravity`、`apply`、`status`） |
+| 定时器 | `systemd/model-policy.timer`（装在 `~/.config/systemd/user`，每 10 分钟跑 `apply`） |
+| 当前状态 | `bin/model-policy status`：Claude 选了什么、为什么，Antigravity 现在用什么，每个 bot 的模型 |
+| 状态文件 | `~/.orca/model-policy.json`（Claude）、`~/.orca/model-policy-agy.json`（Antigravity 额度缓存） |
+| Claude 额度读数 | `~/.config/orca/orca-usage-readings.json` → `series["local|claude|default|fableWeekly"]` |
+| Antigravity 额度 | `agy usage` |
+| 派 worker 的剧本 | `skills/multi-agent-collab/SKILL.md` 第 2 节 |
+| 早报 | 每天报 Fable 额度、Claude 当前模型、Antigravity 当前模型，紧张时标 ⚠️ |
+
+## 六、怎么改
+
+- 改门槛或模型：改 `config/agent-roles.yaml`（版本号 +1，changelog 写原因）和 `bin/model-policy` 里的常量，同步本文。
+- 不要手动 `orca bot set` 改 bot 模型：定时器 10 分钟内会改回去。
+- 月度复盘：按成绩记录出决策卡；每个组合样本不到 10 次不调整。

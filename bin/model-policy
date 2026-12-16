@@ -4,8 +4,13 @@
 Policy (config/agent-roles.yaml): Fable 5.2 at high effort; when the Fable weekly quota is used up, Opus 5.5
 at high effort; back to Fable once the quota resets. A gap between the two thresholds avoids flapping.
 
+Antigravity (reviewer/adversary, must stay on Gemini): Gemini 4 Carbon (High) while its Gemini quota is
+healthy; Neon (XHigh) when it runs low; below the floor, skip Antigravity and give the job to Codex.
+
 Usage:
   model-policy pick              # prints e.g. "claude-fable-5-2 high" (for worker-start --model/--effort)
+  model-policy pick antigravity  # prints e.g. "gemini-4-carbon-high" (worker-start --model, no --effort),
+                                 # or "codex" when the Gemini quota is too low to start an Antigravity worker
   model-policy apply [--dry-run] # orca bot set every bot to the picked model (run by model-policy.timer)
   model-policy status
 """
@@ -20,6 +25,10 @@ STATE = Path.home() / ".orca/model-policy.json"
 FABLE, OPUS, EFFORT = "claude-fable-5-2", "claude-opus-5-5", "high"
 TO_OPUS_AT, BACK_TO_FABLE_BELOW = 98, 90   # percent of the Fable weekly quota used
 STALE = 6 * 3600                           # older readings are ignored: keep the last choice
+
+AGY_CACHE = Path.home() / ".orca/model-policy-agy.json"
+AGY_BEST, AGY_LIGHT = "gemini-4-carbon-high", "gemini-4-neon-xhigh"
+AGY_LIGHT_BELOW, AGY_SKIP_BELOW = 20, 5    # percent of Gemini quota REMAINING (lower of 5-hour and weekly)
 
 
 def reading():
@@ -60,6 +69,58 @@ def pick(state):
     return last, f"Fable weekly {pct}% used, between thresholds: keeping {last}"
 
 
+def agy_usage():
+    """{"5h": (remaining %, reset epoch), "week": (...)} for Antigravity's Gemini pool; cached for 5 minutes."""
+    try:
+        c = json.loads(AGY_CACHE.read_text())
+        if time.time() - c["at"] < 300:
+            return c["usage"]
+    except (OSError, ValueError, KeyError):
+        pass
+    try:
+        out = subprocess.run(["agy", "usage"], capture_output=True, text=True, timeout=60).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    usage = {}
+    for line in out.splitlines():
+        cols = [c.strip() for c in line.split("\t")]
+        if len(cols) < 3 or not cols[0].startswith("Gemini"):
+            continue
+        key = "5h" if "Five Hour" in cols[1] else "week" if "Weekly" in cols[1] else None
+        if not key:
+            continue
+        reset = None
+        if len(cols) > 3 and cols[3]:
+            try:
+                reset = time.mktime(time.strptime(cols[3], "%Y-%m-%dT%H:%M:%SZ")) - time.timezone
+            except ValueError:
+                pass
+        usage[key] = (float(cols[2].rstrip("%")), reset)
+    if not usage:
+        return None
+    AGY_CACHE.parent.mkdir(parents=True, exist_ok=True)
+    AGY_CACHE.write_text(json.dumps({"at": time.time(), "usage": usage}))
+    return usage
+
+
+def pick_agy():
+    u = agy_usage()
+    if not u:
+        return AGY_BEST, "no Antigravity quota reading, using the default"
+    now = time.time()
+    left = []
+    for key, (pct, reset) in u.items():
+        left.append((100.0 if reset and now >= reset else pct, key, reset))
+    pct, key, reset = min(left)
+    when = time.strftime("%m-%d %H:%M", time.localtime(reset)) if reset else "?"
+    why = f"Gemini {'5-hour' if key == '5h' else 'weekly'} quota {pct:g}% left (resets {when})"
+    if pct < AGY_SKIP_BELOW:
+        return "codex", why + ": give the job to Codex"
+    if pct < AGY_LIGHT_BELOW:
+        return AGY_LIGHT, why
+    return AGY_BEST, why
+
+
 def bots():
     out = subprocess.run(["orca", "bot", "list", "--json"], capture_output=True, text=True, timeout=60)
     data = json.loads(out.stdout)
@@ -73,11 +134,15 @@ def main():
     dry = "--dry-run" in sys.argv
     state = load()
     model, why = pick(state)
+    if cmd == "pick" and len(sys.argv) > 2 and sys.argv[2] in ("antigravity", "agy"):
+        print(pick_agy()[0])
+        return 0
     if cmd == "pick":
         print(model, EFFORT)
         return 0
     if cmd == "status":
         print(f"pick: {model} {EFFORT} ({why})")
+        print("antigravity: %s (%s)" % pick_agy())
         for b, m in sorted((state.get("bots") or {}).items()):
             print(f"  {b}: {m}")
         return 0
