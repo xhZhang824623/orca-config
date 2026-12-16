@@ -6,7 +6,9 @@ Bots call this instead of worker-start directly, so no worker starts on Orca's d
   --agent antigravity  adds --model from `model-policy pick antigravity` (Carbon High / Neon XHigh); when the
                        Gemini quota is nearly gone it refuses (exit 3) and says to give the job to Codex
   --agent codex        unchanged (Codex uses its own default, gpt-6-astra high)
-An explicit --model is kept as given. Every other argument is passed through unchanged.
+A full model id given with --model (e.g. claude-opus-5-5 for a quota retry) is kept; a bare alias such as
+"opus" or "sonnet" is replaced by the policy model, because it would silently pick Orca's default effort.
+Every other argument is passed through unchanged.
 
 Usage: worker-start <worker-start arguments…>
 """
@@ -27,6 +29,24 @@ def opt(args, name):
     return None
 
 
+ALIASES = {"opus", "sonnet", "haiku", "fable", "default", "best", "opusplan"}
+
+
+def drop_opt(args, name):
+    out, skip = [], False
+    for a in args:
+        if skip:
+            skip = False
+            continue
+        if a == name:
+            skip = True
+            continue
+        if a.startswith(name + "="):
+            continue
+        out.append(a)
+    return out
+
+
 def pick(*extra):
     r = subprocess.run([POLICY, "pick", *extra], capture_output=True, text=True, timeout=120)
     if r.returncode:
@@ -41,6 +61,12 @@ def main():
         return 0
     agent = opt(args, "--agent")
     extra = []
+    given = opt(args, "--model")
+    if agent == "claude" and given and given.lower() in ALIASES:
+        print(f"worker-start: --model {given} is an alias; using the policy model instead", file=sys.stderr)
+        args = drop_opt(args, "--model")
+    elif agent == "claude" and given and opt(args, "--effort") is None:
+        extra = ["--effort", pick()[1]]
     if agent and opt(args, "--model") is None and opt(args, "--terminal") is None:
         if agent == "claude":
             model, effort = pick()
