@@ -1,0 +1,96 @@
+#!/usr/bin/python3
+"""Fetch the images and files Neal sent a bot on Feishu.
+
+Orca's Feishu connector passes only the text of a message: a picture, a screenshot inside a rich-text
+message, or an attached file never reaches the bot. This lists the recent messages Neal sent in the bot's
+chat, downloads every image and file in them (with the bot's own Feishu app) and prints the local paths,
+so the bot can open them with Read.
+
+Usage:
+  feishu-media --as <bot> [--to dm|patrol|oc_…] [--minutes 15] [--message om_…]
+Output, one line per file:  <HH:MM>  <image|file>  <path>  <the message's text, if any>
+Nothing found: prints nothing and exits 0.
+"""
+import argparse
+import importlib.machinery
+import importlib.util
+import json
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+_loader = importlib.machinery.SourceFileLoader("feishu_push", str(HERE / "feishu-push"))
+_spec = importlib.util.spec_from_loader("feishu_push", _loader)
+fp = importlib.util.module_from_spec(_spec)
+_loader.exec_module(fp)
+
+OUT = Path("/tmp/feishu-media")  # lark-cli only writes under cwd, /tmp or ~/files
+KEY = re.compile(r"\b((?:img|file)_v\d+_[A-Za-z0-9_-]+|(?:img|file)_[A-Za-z0-9-]{16,})")
+
+
+def run(profile, args):
+    r = subprocess.run([fp.CLI, "--profile", profile, *args], env=fp.env(), capture_output=True, text=True,
+                       timeout=120)
+    try:
+        out = json.loads(r.stdout)
+    except ValueError:
+        return None, (r.stderr or r.stdout).strip()
+    return (out.get("data") or {}, "") if out.get("ok") else (None, json.dumps(out.get("error"))[:300])
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--as", dest="bot", required=True, choices=sorted(fp.BOTS))
+    ap.add_argument("--to", default="dm")
+    ap.add_argument("--minutes", type=int, default=15, help="look back this far (default 15)")
+    ap.add_argument("--message", help="only this message id")
+    a = ap.parse_args()
+    bot = fp.BOTS[a.bot]
+    chat = bot["chats"].get(a.to, a.to)
+    data, err = run(bot["profile"], ["im", "+chat-messages-list", "--as", "bot", "--chat-id", chat,
+                                     "--page-size", "20"])
+    if data is None:
+        sys.exit(f"feishu-media: cannot list messages: {err}")
+    since = time.time() - a.minutes * 60
+    found = 0
+    for m in data.get("messages", []):
+        if m.get("deleted") or (m.get("sender") or {}).get("sender_type") == "app":
+            continue
+        if a.message and m.get("message_id") != a.message:
+            continue
+        try:
+            ts = time.mktime(time.strptime(m.get("create_time", ""), "%Y-%m-%d %H:%M"))
+        except ValueError:
+            ts = time.time()
+        if not a.message and ts < since - 60:
+            continue
+        content = m.get("content") or ""
+        keys = list(dict.fromkeys(KEY.findall(content)))
+        if not keys:
+            continue
+        text = " ".join(re.sub(r"!\[[^\]]*\]\([^)]*\)|\[[^\]]*\]\((?:img|file)_[^)]*\)", " ", content).split())
+        for i, key in enumerate(keys, 1):
+            kind = "image" if key.startswith("img_") else "file"
+            dest = OUT / a.bot / f"{m['message_id']}-{i}"
+            have = sorted(dest.parent.glob(dest.name + ".*")) if dest.parent.exists() else []
+            if have:
+                path = have[0]
+            else:
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                got, err = run(bot["profile"], ["im", "+messages-resources-download", "--as", "bot",
+                                                "--message-id", m["message_id"], "--file-key", key,
+                                                "--type", kind, "--output", str(dest)])
+                if got is None:
+                    print(f"{time.strftime('%H:%M', time.localtime(ts))}  {kind}  (download failed: {err})  {text}")
+                    continue
+                path = got.get("saved_path", dest)
+            found += 1
+            print(f"{time.strftime('%H:%M', time.localtime(ts))}  {kind}  {path}  {text}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
