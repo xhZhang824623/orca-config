@@ -1,0 +1,109 @@
+#!/usr/bin/python3
+"""Pick the Claude model for bots and dev workers from Orca's Fable quota reading, and apply it to every bot.
+
+Policy (config/agent-roles.yaml): Fable 5.2 at high effort; when the Fable weekly quota is used up, Opus 5.5
+at high effort; back to Fable once the quota resets. A gap between the two thresholds avoids flapping.
+
+Usage:
+  model-policy pick              # prints e.g. "claude-fable-5-2 high" (for worker-start --model/--effort)
+  model-policy apply [--dry-run] # orca bot set every bot to the picked model (run by model-policy.timer)
+  model-policy status
+"""
+import json
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+READINGS = Path.home() / ".config/orca/orca-usage-readings.json"
+STATE = Path.home() / ".orca/model-policy.json"
+FABLE, OPUS, EFFORT = "claude-fable-5-2", "claude-opus-5-5", "high"
+TO_OPUS_AT, BACK_TO_FABLE_BELOW = 95, 90   # percent of the Fable weekly quota used
+STALE = 6 * 3600                           # older readings are ignored: keep the last choice
+
+
+def reading():
+    """(percent used, reset epoch) of the Fable weekly quota, or None if unknown/stale."""
+    try:
+        series = json.loads(READINGS.read_text())["series"]["local|claude|default|fableWeekly"]
+    except (OSError, ValueError, KeyError):
+        return None
+    points = series.get("points") if isinstance(series, dict) else series
+    if not points:
+        return None
+    ts, pct, reset = (list(points[-1]) + [None, None, None])[:3]
+    now = time.time()
+    if reset and now >= reset:
+        return 0, reset          # the quota has reset since the reading
+    if now - ts > STALE:
+        return None
+    return pct, reset
+
+
+def load():
+    try:
+        return json.loads(STATE.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def pick(state):
+    r = reading()
+    last = state.get("model", FABLE)
+    if r is None:
+        return last, "no fresh reading, keeping the last choice"
+    pct, reset = r
+    if pct >= TO_OPUS_AT:
+        return OPUS, f"Fable weekly {pct}% used (resets {time.strftime('%m-%d %H:%M', time.localtime(reset)) if reset else '?'})"
+    if pct < BACK_TO_FABLE_BELOW:
+        return FABLE, f"Fable weekly {pct}% used"
+    return last, f"Fable weekly {pct}% used, between thresholds: keeping {last}"
+
+
+def bots():
+    out = subprocess.run(["orca", "bot", "list", "--json"], capture_output=True, text=True, timeout=60)
+    data = json.loads(out.stdout)
+    result = data.get("result", data) if isinstance(data, dict) else data
+    items = result.get("bots", []) if isinstance(result, dict) else result
+    return [b["name"] for b in items if b.get("agent") == "claude"]
+
+
+def main():
+    cmd = sys.argv[1] if len(sys.argv) > 1 else "status"
+    dry = "--dry-run" in sys.argv
+    state = load()
+    model, why = pick(state)
+    if cmd == "pick":
+        print(model, EFFORT)
+        return 0
+    if cmd == "status":
+        print(f"pick: {model} {EFFORT} ({why})")
+        for b, m in sorted((state.get("bots") or {}).items()):
+            print(f"  {b}: {m}")
+        return 0
+    if cmd != "apply":
+        sys.exit(__doc__)
+    done = dict(state.get("bots") or {})
+    failed = False
+    for name in bots():
+        if done.get(name) == f"{model} {EFFORT}":
+            continue
+        if dry:
+            print(f"[dry-run] {name}: -> {model} {EFFORT} ({why})")
+            continue
+        r = subprocess.run(["orca", "bot", "set", "--bot", name, "--model", model, "--effort", EFFORT],
+                           capture_output=True, text=True, timeout=60)
+        if r.returncode:
+            failed = True
+            print(f"{name}: failed: {(r.stderr or r.stdout).strip()}", file=sys.stderr)
+            continue
+        done[name] = f"{model} {EFFORT}"
+        print(f"{name}: -> {model} {EFFORT} ({why})")
+    if not dry:
+        STATE.parent.mkdir(parents=True, exist_ok=True)
+        STATE.write_text(json.dumps({"model": model, "why": why, "at": time.time(), "bots": done}, indent=1))
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

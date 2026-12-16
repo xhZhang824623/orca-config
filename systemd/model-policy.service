@@ -1,0 +1,7 @@
+[Unit]
+Description=Switch Claude bots between Fable 5.2 and Opus 5.5 by the Fable quota
+
+[Service]
+Type=oneshot
+Environment=PATH=/home/nealzhang/.config/orca/linux-orca-cli-shim:/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/python3 /home/nealzhang/orca/projects/Orca环境搭建/bin/model-policy apply

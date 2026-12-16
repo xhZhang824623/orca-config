@@ -1,0 +1,10 @@
+[Unit]
+Description=Check the Fable quota every 10 minutes and switch bot models
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=10min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -26,7 +26,7 @@ description: 思腾家园 / 思腾学苑飞书反馈表的每日巡检、复现�
 
 - 巡检分析：派**一个** worker，在新工作区里完成拉取表格、适用性检查、复现和写报告：
   `orca orchestration worker-start --worktree new-top-level --repo id:c9a8e138-f06c-4325-9181-e1e41c154ff7 --name patrol-<YYYYMMDD> ...`
-  agent 和模型按角色分配表的 `author` 角色选（Claude；Fable 额度到 90% 就切 Opus）。任务说明里写明：读取并执行本 skill 和 references 里的规则。
+  agent 和模型按角色分配表的 `author` 角色选（Claude；模型和 effort 用 `bin/model-policy pick` 取）。任务说明里写明：读取并执行本 skill 和 references 里的规则。
 - 复现优先在 UAT 上用 Playwright 加测试账号。需要本地栈时按 `multi-agent-collab` 剧本 3.5 节用 `slot-lease` 租槽位（profile 选 `backend` 或 `full`），用完归还。
 - 批准后的修复批次：另派一个 worker，在新工作区里 `slot-lease acquire --profile full` 租槽位。租来的检出带有 `env.slot.local`，满足 `.claude/commands/bot-fix.md` 的槽位机器闸。之后按原文「用户批准后的每日修复批次」执行，一直做到 UAT。
   - 审查分工按角色分配表的 medium / high 风险规则执行（作者和审查者不能是同一个模型家族）。

@@ -1,9 +1,13 @@
 # 角色分配表：所有项目开发经理共用的唯一来源
 # 规则：开发经理只读本文件；修改必须经主人在决策卡上选择，并在 changelog 写明原因。
-version: 1
-updated: 2026-12-14
+version: 2
+updated: 2026-12-16
 
 changelog:
+  - version: 2
+    date: 2026-12-16
+    change: 所有 Claude bot（开发经理和其他 bot）和 Claude worker 一律 Fable 5.2 + high；Fable 周额度用到 95% 切 Opus 5.5 + high，额度重置（低于 90%）后切回。bot 由 bin/model-policy 每 10 分钟自动切换，worker 派活时用 `model-policy pick` 取模型。
+    reason: 主人 2026-12-16 直接指定（「Tele 和 DS 的默认开发任务用 Fable 5.2 的 high，用量结束了切 Opus 5.5 的 high；其他 agent 按类似策略，尽量用好的模型」）。
   - version: 1
     date: 2026-12-14
     change: 初版。Claude 主力（Fable 优先，额度不足切 Opus）；Codex 与 Antigravity 平级，轮换担任审查/对抗/备选方案。
@@ -18,18 +22,21 @@ agents:
     status: active
     family: anthropic
     model_policy:
-      # 开发类角色：Fable 优先，额度不够时切 Opus
+      # 所有角色：Fable 5.2 优先，额度用完切 Opus 5.5，effort 都是 high
+      # 取模型：`/home/nealzhang/orca/projects/Orca环境搭建/bin/model-policy pick` → 例如 "claude-fable-5-2 high"
       dev:
-        prefer: fable          # 当前解析为 claude-fable-5-2
-        fallback: opus         # 当前解析为 claude-opus-5-5
+        prefer: claude-fable-5-2
+        fallback: claude-opus-5-5
+        effort: high
         switch_when:
-          # Orca 记录的 Fable 周额度已用百分比（只读）：
-          # ~/.config/orca/orca-usage-readings.json → series["local|claude|default|fableWeekly"] 最新点的第 2 个值
-          fable_weekly_used_pct_gte: 90
+          # Orca 记录的 Fable 周额度已用百分比：~/.config/orca/orca-usage-readings.json
+          # → series["local|claude|default|fableWeekly"] 最新点的第 2 个值
+          fable_weekly_used_pct_gte: 95
+          back_to_prefer_below: 90   # 额度重置后切回 Fable
           # 或者：用 Fable 启动的 worker 因额度/限流失败 → 按 orchestration 恢复流程用 fallback 重派
           on_quota_error: true
       other:
-        prefer: opus
+        same_as: dev
     notes: 仓库剧本（.claude/commands/）原生支持；默认执行 /ship。
 
   codex:
@@ -51,8 +58,9 @@ agents:
     notes: 仓库没有它的规则文件；任务说明第一句必须是「先读取并严格执行 AGENTS.md」。
 
 managers:
-  # 开发经理 bot 自己的模型（orca bot set --model）。主人选定：Opus，把 Fable 额度留给开发 worker
-  model: opus
+  # 所有 Claude bot 自己的模型（orca bot set --model/--effort），和 dev 同一条策略。
+  # 由 bin/model-policy apply（systemd model-policy.timer，每 10 分钟）自动切换，不要手动改。
+  model: same_as claude.dev
 
 # ---------------------------------------------------------------------------
 # 二、角色定义

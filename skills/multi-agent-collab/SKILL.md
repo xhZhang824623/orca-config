@@ -27,7 +27,7 @@ description: 项目开发经理的多 Agent 协作剧本：按风险等级定协
 逐个角色按表取候选：
 
 - `pick: one` 取第一个可用；`pick: all` 全派；`pick: rotate` 在候选里轮换——查成绩记录里该角色上一次用的是谁，这次换另一个。
-- `claude/dev` 的模型：读 `~/.config/orca/orca-usage-readings.json`，取 `series["local|claude|default|fableWeekly"].points` 最后一个点的第 2 个值（已用百分比）。`< 90` 用 `--model fable`，`≥ 90` 或读不到就用 `--model opus`。
+- `claude/dev` 的模型：跑 `/home/nealzhang/orca/projects/Orca环境搭建/bin/model-policy pick`，输出「模型 effort」（Fable 5.2 high；Fable 周额度用完时是 Opus 5.5 high），照着传 `--model <模型> --effort <effort>`。用 Fable 启动失败（额度、限流）就用 `--model claude-opus-5-5 --effort high` 重派。
 - Codex：不传 `--model`。
 - Antigravity：先看 `~/.gemini/antigravity-cli/settings.json` 的 `model`，是 Gemini 就不传 `--model`；不是 Gemini 就传 `--model gemini-4-carbon`。
 - 逐条检查 `constraints`：作者 ≠ 审查者（agent 和模型家族都不能相同）；高风险至少 2 个不同家族的审查者；trial 不担任 author/fixer/shipper。
