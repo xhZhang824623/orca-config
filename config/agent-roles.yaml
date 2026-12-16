@@ -1,9 +1,13 @@
 # 角色分配表：所有项目开发经理共用的唯一来源
 # 规则：开发经理只读本文件；修改必须经主人在决策卡上选择，并在 changelog 写明原因。
-version: 2
+version: 3
 updated: 2026-12-16
 
 changelog:
+  - version: 3
+    date: 2026-12-16
+    change: 切 Opus 的门槛从 Fable 周额度 95% 提到 98%；切回仍是低于 90%。
+    reason: 主人 2026-12-16 指定（「Fable5.2到98%再切」），尽量多用 Fable。
   - version: 2
     date: 2026-12-16
     change: 所有 Claude bot（开发经理和其他 bot）和 Claude worker 一律 Fable 5.2 + high；Fable 周额度用到 95% 切 Opus 5.5 + high，额度重置（低于 90%）后切回。bot 由 bin/model-policy 每 10 分钟自动切换，worker 派活时用 `model-policy pick` 取模型。
@@ -31,7 +35,7 @@ agents:
         switch_when:
           # Orca 记录的 Fable 周额度已用百分比：~/.config/orca/orca-usage-readings.json
           # → series["local|claude|default|fableWeekly"] 最新点的第 2 个值
-          fable_weekly_used_pct_gte: 95
+          fable_weekly_used_pct_gte: 98
           back_to_prefer_below: 90   # 额度重置后切回 Fable
           # 或者：用 Fable 启动的 worker 因额度/限流失败 → 按 orchestration 恢复流程用 fallback 重派
           on_quota_error: true

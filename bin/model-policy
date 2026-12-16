@@ -18,7 +18,7 @@ from pathlib import Path
 READINGS = Path.home() / ".config/orca/orca-usage-readings.json"
 STATE = Path.home() / ".orca/model-policy.json"
 FABLE, OPUS, EFFORT = "claude-fable-5-2", "claude-opus-5-5", "high"
-TO_OPUS_AT, BACK_TO_FABLE_BELOW = 95, 90   # percent of the Fable weekly quota used
+TO_OPUS_AT, BACK_TO_FABLE_BELOW = 98, 90   # percent of the Fable weekly quota used
 STALE = 6 * 3600                           # older readings are ignored: keep the last choice
 
 
