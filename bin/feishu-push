@@ -77,12 +77,12 @@ STATE_DIR = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state"))
 
 # state -> (emoji, English word, Chinese tag, header colour)
 TASK_STATES = {
-    "running": ("⏳", "Running", "进行中", "orange"),
-    "done": ("✅", "Done", "已完成", "green"),
-    "failed": ("❌", "Failed", "已中止", "red"),
-    "decide": ("🔶", "Needs you", "需要你定", "yellow"),
+    "running": ("⏳", "进行中", "进行中", "orange"),
+    "done": ("✅", "已完成", "已完成", "green"),
+    "failed": ("❌", "已中止", "已中止", "red"),
+    "decide": ("🔶", "需要你定", "需要你定", "yellow"),
 }
-OVERDUE = ("⚠️", "Overdue", "已超时", "red")
+OVERDUE = ("⚠️", "已超时", "已超时", "red")
 # step state -> text marker, used only if the icons cannot be made or uploaded
 STEP_MARKS = {"done": "<font color='green'>●</font>", "run": "<font color='orange'>◉</font>",
               "todo": "<font color='grey'>○</font>", "fail": "<font color='red'>●</font>",
@@ -208,27 +208,27 @@ def decision_elements(t, now):
         if o["chips"]:
             line += "\n" + " ".join(chip(c) for c in o["chips"])
         els.append(boxed([md(line)], "blue-50" if o["rec"] else "bg-white", "6px 10px"))
-    how = f"↩ Reply {' / '.join(o['letter'] for o in opts)} under this card" if opts else "↩ Reply under this card"
+    how = f"↩ 回复 {' / '.join(o['letter'] for o in opts)} 即可" if opts else "↩ 直接回复即可"
     if t.get("default_ts"):
         if now >= t["default_ts"]:
-            how = (f"<font color='orange'>**⏰ No reply by {hm(t['default_ts'])} — going with {t['default_letter']}.**</font>"
-                   f" Reply now to change it.")
+            how = (f"<font color='orange'>**⏰ {hm(t['default_ts'])} 前未回复，按 {t['default_letter']} 执行。**</font>"
+                   f"现在回复还能改。")
         else:
-            how += f" · no reply by {hm(t['default_ts'])} → {t['default_letter']}"
+            how += f" · {hm(t['default_ts'])} 未回复按 {t['default_letter']}"
     els.append(md(f"<font color='grey'>{how}</font>" if not how.startswith("<font") else how))
     return [boxed(els, "yellow-50")]
 
 
 def decided_element(d):
     by = f" · {d['by']}, {hm(d['at'])}" if d.get("by") else f" · {hm(d['at'])}"
-    return boxed([md(f"<font color='green'>**✓ Decided: {d['letter']}**</font> — {d['text']}"
+    return boxed([md(f"<font color='green'>**✓ 已定：{d['letter']}**</font> · {d['text']}"
                      f"<font color='grey'>{by}</font>")], "green-50", "6px 10px")
 
 
 def folds(t):
     """Collapsed panels at the bottom: evidence / logs, and the Chinese version."""
     out = []
-    for key, title in (("details", "Evidence & logs"), ("zh", "中文")):
+    for key, title in (("details", "证据和日志"), ("zh", "中文")):
         if t.get(key):
             out.append({"tag": "collapsible_panel", "expanded": False,
                         "header": {"title": {"tag": "markdown", "content": f"<font color='blue'>{title}</font>"},
@@ -270,7 +270,7 @@ def hm(ts):
 
 def span(seconds):
     m = max(0, int(seconds)) // 60
-    return f"{m // 60}h {m % 60:02d}m" if m >= 60 else f"{m}m"
+    return f"{m // 60} 小时 {m % 60} 分" if m >= 60 else f"{m} 分钟"
 
 
 def parse_eta(raw, now):
@@ -291,9 +291,9 @@ def overdue(t, now):
     if t["state"] != "running":
         return None
     if t.get("eta_ts") and now > t["eta_ts"] + OVERDUE_GRACE:
-        return f"Past ETA {hm(t['eta_ts'])}, last update {hm(t['updated_ts'])}"
+        return f"已过预计时间 {hm(t['eta_ts'])}，最后更新 {hm(t['updated_ts'])}"
     if not t.get("eta_ts") and now > t["updated_ts"] + STALE_NO_ETA:
-        return f"No update since {hm(t['updated_ts'])}"
+        return f"{hm(t['updated_ts'])} 之后没有更新"
     return None
 
 
@@ -398,24 +398,23 @@ def render_task(bot, t, now):
     # where the task is: a bold first line, or for a decision the header subtitle
     head = []
     if t["state"] in OPEN and cur:
-        head.append(f"Step {cur}/{len(steps)}" + (" paused" if deciding else ""))
+        head.append(f"第 {cur}/{len(steps)} 步" + ("暂停" if deciding else ""))
     elif steps:
-        head.append(f"{done}/{len(steps)} steps")
+        head.append(f"完成 {done}/{len(steps)} 步")
     if t["state"] == "running" and t.get("eta_ts") and not late:
-        head.append(f"ETA ~{hm(t['eta_ts'])}")
+        head.append(f"预计 {hm(t['eta_ts'])}")
     if t["state"] in ("done", "failed"):
-        head.append(f"took {span(t['updated_ts'] - t['started_ts'])} · ended {hm(t['updated_ts'])}")
+        head.append(f"用时 {span(t['updated_ts'] - t['started_ts'])} · {hm(t['updated_ts'])} 结束")
     if deciding:
         if t.get("default_ts"):
-            head.append(f"⏰ default {t['default_letter']} due" if now >= t["default_ts"]
-                        else f"⏱ default {t['default_letter']} at {hm(t['default_ts'])}")
+            head.append(f"⏰ 已到默认时间，按 {t['default_letter']}" if now >= t["default_ts"]
+                        else f"⏱ {hm(t['default_ts'])} 未回复按 {t['default_letter']}")
         elif not t.get("ask"):
-            head.append("waiting for your reply")
+            head.append("等你回复")
 
     elements = []
     if late:
-        elements.append(md(f"<font color='red'>**{late} — the bot may be stuck**</font>\n"
-                           f"<font color='grey'>已超时，最后更新 {hm(t['updated_ts'])}，bot 可能卡住了</font>"))
+        elements.append(md(f"<font color='red'>**{late}，bot 可能卡住了**</font>"))
     if head and not deciding:
         elements.append(md(f"**{' · '.join(head)}**"))
 
@@ -438,27 +437,26 @@ def render_task(bot, t, now):
             elements.append({"tag": "hr"})
         elements.append(md(t["text"]))
     elements += folds(t)
-    started = f" · started {hm(t['started_ts'])}" if t["state"] in OPEN else ""
-    elements.append(footer(f"{bot['name']} · updated {hm(t['updated_ts'])}{started}"))
+    started = f" · {hm(t['started_ts'])} 开始" if t["state"] in OPEN else ""
+    elements.append(footer(f"{bot['name']} · {hm(t['updated_ts'])} 更新{started}"))
 
     if deciding and t.get("ask"):
-        summary = f"🔶 Needs you: {t['ask']}"
+        summary = f"🔶 需要你定：{t['ask']}"
         if recommended(t):
-            summary += f" · suggests {recommended(t)}"
+            summary += f" · 建议 {recommended(t)}"
         if t.get("default_ts"):
-            summary += f" · default {hm(t['default_ts'])}"
+            summary += f" · {hm(t['default_ts'])} 默认"
     else:
         summary = f"{emoji} {word}"
         if steps:
             summary += f" {done}/{len(steps)}"
         summary += f" · {t['title']}"
         if t["state"] == "running" and t.get("eta_ts") and not late:
-            summary += f" · ~{hm(t['eta_ts'])}"
+            summary += f" · 预计 {hm(t['eta_ts'])}"
 
     header = {
         "title": {"tag": "plain_text", "content": f"{emoji} {word} · {t['title']}"},
         "template": colour,
-        "text_tag_list": [{"tag": "text_tag", "text": {"tag": "plain_text", "content": tag}, "color": colour}],
     }
     if deciding and head:
         header["subtitle"] = {"tag": "plain_text", "content": " · ".join(head)}
@@ -479,9 +477,9 @@ def ping(bot, t, text):
 
 
 PINGS = {
-    "done": "✅ Done · 已完成：{title}",
-    "failed": "❌ Failed · 已中止：{title}",
-    "decide": "🔶 Needs you · 需要你定：{title} — reply with a letter / 回复字母",
+    "done": "✅ 已完成：{title}",
+    "failed": "❌ 已中止：{title}",
+    "decide": "🔶 需要你定：{title}，回复字母即可",
 }
 
 
@@ -489,13 +487,13 @@ def ping_text(t):
     if t["state"] != "decide" or not t.get("ask"):
         return PINGS[t["state"]].format(title=t["title"])
     letters = "/".join(o["letter"] for o in t.get("options") or [])
-    text = f"🔶 Needs you · 需要你定：{t['ask']}"
+    text = f"🔶 需要你定：{t['ask']}"
     if recommended(t):
-        text += f" — suggests {recommended(t)}"
+        text += f"，建议 {recommended(t)}"
     if letters:
-        text += f", reply {letters}"
+        text += f"，回复 {letters}"
     if t.get("default_ts"):
-        text += f" (default {t['default_letter']} at {hm(t['default_ts'])})"
+        text += f"（{hm(t['default_ts'])} 未回复按 {t['default_letter']}）"
     return text
 
 
@@ -515,8 +513,8 @@ def parse_default(raw, options, now):
 
 def moved_stub(t, now):
     """What an old card shrinks to after --repost: one grey line pointing at the newer copy below."""
-    text = f"⏬ {t['title']} — moved to the latest card below · 已移到下方最新卡片 ({hm(now)})"
-    return {"schema": "2.0", "config": {"update_multi": True, "summary": {"content": f"⏬ Moved below · {t['title']}"}},
+    text = f"⏬ {t['title']}：已移到下方最新卡片（{hm(now)}）"
+    return {"schema": "2.0", "config": {"update_multi": True, "summary": {"content": f"⏬ 已移到下方：{t['title']}"}},
             "body": {"elements": [md(f"<font color='grey'>{text}</font>", text_size="notation")]}}
 
 
@@ -647,8 +645,8 @@ def reap():
                 # the bot acts on the default on its next turn; this only tells Neal and marks the card
                 t["default_pinged"] = now
                 if publish(bot, t, now, path):
-                    ping(bot, t, f"⏰ No reply by {hm(t['default_ts'])} · 未回复：{t['ask']} — going with "
-                                 f"{t['default_letter']}. Reply now to change it.")
+                    ping(bot, t, f"⏰ {hm(t['default_ts'])} 前未回复：{t['ask']}，按默认 {t['default_letter']} 执行；"
+                                 f"现在回复还能改。")
                     print(f"default due: {path.stem}")
                 continue
             late = overdue(t, now)
@@ -656,7 +654,7 @@ def reap():
                 continue
             t["overdue_pinged"] = now
             if publish(bot, t, now, path):
-                ping(bot, t, f"⚠️ Overdue · 已超时：{t['title']} — {late}")
+                ping(bot, t, f"⚠️ 已超时：{t['title']}，{late}")
                 print(f"overdue: {path.stem}")
     return 0
 
@@ -770,12 +768,10 @@ def main():
                  "vertical_spacing": "6px"},
     }
     if a.ask:  # a one-off question looks like a decision card; use --task if you want to close it later
-        card["header"] = {"title": {"tag": "plain_text", "content": f"🔶 Needs you · {a.title or q['ask']}"},
-                          "template": "yellow",
-                          "text_tag_list": [{"tag": "text_tag", "text": {"tag": "plain_text", "content": "需要你定"},
-                                             "color": "yellow"}]}
-        card["config"]["summary"] = {"content": f"🔶 Needs you: {q['ask']}"
-                                     + (f" · suggests {recommended(q)}" if recommended(q) else "")}
+        card["header"] = {"title": {"tag": "plain_text", "content": f"🔶 需要你定 · {a.title or q['ask']}"},
+                          "template": "yellow"}
+        card["config"]["summary"] = {"content": f"🔶 需要你定：{q['ask']}"
+                                     + (f" · 建议 {recommended(q)}" if recommended(q) else "")}
     elif a.title:
         card["header"] = {"title": {"tag": "plain_text", "content": a.title}, "template": "blue"}
     if a.dry_run:
