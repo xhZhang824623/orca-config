@@ -20,19 +20,19 @@ Usage:
   feishu-push --as ds --list-tasks                                               # open live cards of this bot
   feishu-push --reap                                                             # timer: flag overdue cards
 
-Decision card (on a live card: it turns yellow and the question sits under the step it holds up):
-  feishu-push --as ds --task uat-15 --ask 'Pipeline is red from timeouts. Close #15 anyway?' \\
-              --verdict 'The fix works; the red is the network.|Confidence: high' \\
-              --fact '4 / 4|manual checks|ok' --fact '35 / 900|timed out, 0 wrong|warn' \\
+Decision card: the question goes out as its own yellow card at the bottom of the chat (so the phone
+alert itself shows it); the progress card keeps one line pointing at it:
+  feishu-push --as ds --task uat-15 --ask 'Pipeline red from timeouts. Close #15 anyway?' \\
               --option 'A*|Mark released|+5 min,+low risk,undo: reopen' --option 'B|Fix the network first|-2 h+' \\
-              [--default A@18:00] [--details MD] [--zh MD]
-  feishu-push --as ds --task uat-15 --decided A [--step-state 3=done]   # Neal replied: fold it into one green line
+              [--verdict 'main line|small grey line'] [--fact '4 / 4|manual checks|ok'] [--default A@18:00] [--details MD]
+  Several questions on one card: repeat --ask and number the options: --option '1A*|…' --option '2B|…'
+  feishu-push --as ds --task uat-15 --decided 'A' | '1A 2B' | 都按建议   # Neal answered (a subset is fine)
+  feishu-push --pending                                                    # every bot's open questions
+A --task with --ask and no --step is a lone question: only the question card, closed once answered.
 Options: '*' after the letter marks the recommended one; chips '+good', '-bad', plain = neutral.
-Facts are number tiles 'VALUE|label|ok|warn|bad'. --details and --zh are folded panels at the bottom.
---default: when the time passes, --reap marks the card and pings Neal; the bot acts on it on its next turn
-(--list-tasks shows DEFAULT-DUE) and closes it with --decided X --decided-by default.
-Neal answers by replying with the letter: buttons on pushed cards cannot reach the bot (Orca only
-handles its own Stop and question buttons). Without --task, --ask sends a one-off yellow question card.
+--default LETTER@TIME (or 建议@TIME for several): --reap marks the card and pings when it passes; the
+bot acts on it on its next turn (--list-tasks shows DEFAULT-DUE) and closes it with --decided-by default.
+Neal answers by replying: buttons on pushed cards cannot reach the bot.
 
 Live cards: --state is running (orange) | done (green) | failed (red) | decide (yellow); overdue turns red.
 Later calls with the same --task merge into what is stored: flags you omit keep their last value;
@@ -182,16 +182,100 @@ def chip(c):
     return f"<text_tag color='{colour}'>{c[1:].strip() if c[0] in CHIP_COLOURS else c}</text_tag>"
 
 
-def decision_elements(t, now):
-    """The question block: question, the bot's view, number tiles, one panel per option, how to answer."""
-    opts = t.get("options") or []
-    if opts and not t.get("ask"):
+def questions(t):
+    """A task's questions, numbered from 1; each may carry 'picked' once answered.
+    Older state files kept a single question in ask/options."""
+    if t.get("questions"):
+        return t["questions"]
+    if t.get("ask"):
+        return [{"n": 1, "ask": t["ask"], "options": t.get("options") or []}]
+    return []
+
+
+def open_questions(t):
+    return [q for q in questions(t) if not q.get("picked")]
+
+
+def parse_questions(asks, raw_options):
+    """--ask once: options 'A*|…'. --ask several times: options carry the question number, '2A*|…'."""
+    asks = [" ".join(x.split()) for x in asks]
+    if raw_options and not asks:
         sys.exit("--option needs --ask")
-    if not t.get("ask"):
-        return []
-    if len(opts) == 1:
-        sys.exit("--ask needs at least two --option (or none for an open question)")
-    els = [md(f"**⏸ {t['ask']}**")]
+    qs = [{"n": i, "ask": x, "options": []} for i, x in enumerate(asks, 1)]
+    for raw in raw_options:
+        o = parse_option(raw)
+        if len(qs) > 1:
+            m = re.fullmatch(r"(\d)([A-Z]{1,2})", o["letter"])
+            if not m or not 1 <= int(m.group(1)) <= len(qs):
+                sys.exit(f"--option {raw!r}: with several --ask, start each option with its question number, e.g. '2A*|…'")
+            o["letter"] = m.group(2)
+            qs[int(m.group(1)) - 1]["options"].append(o)
+        else:
+            qs[0]["options"].append(o)
+    for q in qs:
+        letters = [o["letter"] for o in q["options"]]
+        if len(letters) == 1:
+            sys.exit(f"question {q['n']} has one option; give two or more (or none for an open question)")
+        if len(set(letters)) != len(letters):
+            sys.exit(f"question {q['n']}: option letters repeat")
+    return qs
+
+
+def rec_of(q):
+    return next((o["letter"] for o in q["options"] if o["rec"]), None)
+
+
+ALL_REC = ("都按建议", "按建议", "全按建议", "rec", "*")
+
+
+def parse_picks(raw, qs):
+    """'A' (one question), '1A 2B' (several; a subset is fine) or '都按建议' -> [(question, option)]."""
+    raw = raw.strip()
+    numbers = [q["n"] for q in qs]
+    if raw in ALL_REC:
+        picks = {q["n"]: rec_of(q) for q in qs}
+        if None in picks.values():
+            sys.exit("--decided 都按建议: not every open question has a recommended option")
+    elif len(numbers) == 1 and re.fullmatch(r"[A-Za-z]{1,2}", raw):
+        picks = {numbers[0]: raw.upper()}
+    else:
+        picks = {int(n): letter.upper() for n, letter in re.findall(r"(\d)\s*([A-Za-z]{1,2})", raw)}
+        if not picks or set(picks) - set(numbers):
+            sys.exit(f"--decided {raw!r}: answer open questions {numbers} as '1A 2B', or '都按建议'")
+    out = []
+    for q in qs:
+        if q["n"] in picks:
+            o = next((o for o in q["options"] if o["letter"] == picks[q["n"]]), None)
+            if not o:
+                sys.exit(f"--decided: question {q['n']} has no option {picks[q['n']]}")
+            out.append((q, o))
+    return out
+
+
+def answer_hint(qs):
+    if len(qs) == 1:
+        letters = [o["letter"] for o in qs[0]["options"]]
+        return f"回复 {' / '.join(letters)} 即可" if letters else "直接回复即可"
+    example = " ".join(f"{q['n']}{rec_of(q) or (q['options'][0]['letter'] if q['options'] else '')}" for q in qs)
+    hint = f"逐条回复，如「{example}」"
+    if all(rec_of(q) for q in qs):
+        hint += "，或回复「都按建议」"
+    return hint
+
+
+def default_label(t):
+    return "建议" if t.get("default_letter") == "*" else t.get("default_letter")
+
+
+def option_panel(o):
+    line = f"**{o['letter']}{' ★ 建议' if o['rec'] else ''}** · {o['text']}"
+    if o["chips"]:
+        line += "\n" + " ".join(chip(c) for c in o["chips"])
+    return boxed([md(line)], "blue-50" if o["rec"] else "bg-white", "6px 10px")
+
+
+def verdict_and_facts(t):
+    els = []
     if t.get("verdict"):
         main, _, sub = t["verdict"].partition("|")
         els.append(boxed([md(f"**{main.strip()}**" + (f"\n<font color='grey'>{sub.strip()}</font>" if sub.strip() else ""))],
@@ -203,26 +287,89 @@ def decision_elements(t, now):
                               else f"**{f['value']}**") + f"\n<font color='grey'>{f['label']}</font>",
                              text_size="normal")]}
             for f in t["facts"]]})
-    for o in opts:
-        line = f"**{o['letter']}{' ★' if o['rec'] else ''}** · {o['text']}"
-        if o["chips"]:
-            line += "\n" + " ".join(chip(c) for c in o["chips"])
-        els.append(boxed([md(line)], "blue-50" if o["rec"] else "bg-white", "6px 10px"))
-    how = f"↩ 回复 {' / '.join(o['letter'] for o in opts)} 即可" if opts else "↩ 直接回复即可"
+    return els
+
+
+def who(by):
+    return "超时按默认" if by == "default" else by
+
+
+def picked_line(q, multi):
+    o = next(o for o in q["options"] if o["letter"] == q["picked"])
+    head = f"{q['n']}. {q['ask']}" if multi else q["ask"]
+    return md(f"<font color='grey'>{head}</font>\n<font color='green'>**✓ {o['letter']}**</font> · {o['text']}")
+
+
+def render_decision(bot, t, now):
+    """The question card: its own message at the bottom of the chat, so the alert itself carries the question."""
+    qs, live = questions(t), bool(t.get("message_id"))
+    multi = len(qs) > 1
+    still = open_questions(t)
+    els = []
+    if t.get("text") and not live:  # no progress card: the context goes here
+        els.append(md(t["text"]))
+    els += verdict_and_facts(t)
+    for q in qs:
+        if q.get("picked"):
+            els.append(picked_line(q, multi))
+            continue
+        els.append(md(f"**{q['n']}. {q['ask']}**" if multi else f"**{q['ask']}**"))
+        els += [option_panel(o) for o in q["options"]]
+    how = f"<font color='grey'>↩ {answer_hint(still)}</font>"
     if t.get("default_ts"):
         if now >= t["default_ts"]:
-            how = (f"<font color='orange'>**⏰ {hm(t['default_ts'])} 前未回复，按 {t['default_letter']} 执行。**</font>"
+            how = (f"<font color='orange'>**⏰ {hm(t['default_ts'])} 前未回复，按{default_label(t)}执行。**</font>"
                    f"现在回复还能改。")
         else:
-            how += f" · {hm(t['default_ts'])} 未回复按 {t['default_letter']}"
-    els.append(md(f"<font color='grey'>{how}</font>" if not how.startswith("<font") else how))
-    return [boxed(els, "yellow-50")]
+            how += f"<font color='grey'> · {hm(t['default_ts'])} 未回复按{default_label(t)}</font>"
+    els.append(md(how))
+    els += folds(t)
+    where = f" · 进度在上方「{t['title']}」卡" if live else ""
+    els.append(footer(f"{bot['name']} · {hm(t['updated_ts'])}{where}"))
+
+    sub = [f"{len(still)} 件事等你定"] if len(still) > 1 else []
+    if t.get("default_ts") and now < t["default_ts"]:
+        sub.append(f"{hm(t['default_ts'])} 未回复按{default_label(t)}")
+    first = still[0]
+    summary = f"🔶 需要你定：{first['ask']}" if len(still) == 1 else f"🔶 {len(still)} 件事需要你定：{first['ask']} …"
+    if len(still) == 1 and rec_of(first):
+        summary += f" · 建议 {rec_of(first)}"
+    header = {"title": {"tag": "plain_text", "content": f"🔶 需要你定 · {t['title']}"}, "template": "yellow"}
+    if sub:
+        header["subtitle"] = {"tag": "plain_text", "content": " · ".join(sub)}
+    return {"schema": "2.0", "config": {"update_multi": True, "summary": {"content": summary}},
+            "header": header, "body": {"elements": els, "vertical_spacing": "6px"}}
+
+
+def render_closed(bot, t, qs, by, now):
+    """The question card after the last answer (or after the bot dropped the question)."""
+    multi = len(qs) > 1
+    answered = [q for q in qs if q.get("picked")]
+    els = [picked_line(q, multi) for q in answered]
+    dropped = [q for q in qs if not q.get("picked")]
+    if dropped:
+        els.append(md("<font color='grey'>" + "\n".join(f"– {q['ask']}（不用定了）" for q in dropped) + "</font>"))
+    els.append(footer(f"{bot['name']} · {who(by) if answered else '已撤回'} · {hm(now)}"))
+    title = f"✅ 已定 · {t['title']}" if answered else f"不用定了 · {t['title']}"
+    return {"schema": "2.0", "config": {"update_multi": True, "summary": {"content": title}},
+            "header": {"title": {"tag": "plain_text", "content": title}, "template": "green" if answered else "grey"},
+            "body": {"elements": els, "vertical_spacing": "6px"}}
+
+
+def waiting_line(t):
+    """On the progress card: one line pointing at the question card below."""
+    still = open_questions(t)
+    if not still:
+        return boxed([md("**⏸ 等你回复**")], "yellow-50", "6px 10px")
+    more = f"（共 {len(still)} 件）" if len(still) > 1 else ""
+    return boxed([md(f"**⏸ 等你决定：**{still[0]['ask']}{more}\n<font color='grey'>问题和选项在下方决策卡</font>")],
+                 "yellow-50", "6px 10px")
 
 
 def decided_element(d):
-    by = f" · {d['by']}, {hm(d['at'])}" if d.get("by") else f" · {hm(d['at'])}"
-    return boxed([md(f"<font color='green'>**✓ 已定：{d['letter']}**</font> · {d['text']}"
-                     f"<font color='grey'>{by}</font>")], "green-50", "6px 10px")
+    head = f"✓ {d['ask']} → {d['letter']}" if d.get("ask") else f"✓ 已定：{d['letter']}"
+    return boxed([md(f"<font color='green'>**{head}**</font> · {d['text']}"
+                     f"<font color='grey'> · {who(d['by'])}，{hm(d['at'])}</font>")], "green-50", "6px 10px")
 
 
 def folds(t):
@@ -288,7 +435,7 @@ def parse_eta(raw, now):
 
 
 def overdue(t, now):
-    if t["state"] != "running":
+    if t["state"] != "running" or not has_live_card(t):
         return None
     if t.get("eta_ts") and now > t["eta_ts"] + OVERDUE_GRACE:
         return f"已过预计时间 {hm(t['eta_ts'])}，最后更新 {hm(t['updated_ts'])}"
@@ -383,10 +530,6 @@ def step_row(step, icons, state=None):
     return {"tag": "markdown", "content": f"{STEP_MARKS[state]} {text}"}
 
 
-def recommended(t):
-    return next((o["letter"] for o in t.get("options") or [] if o["rec"]), None)
-
-
 def render_task(bot, t, now):
     late = overdue(t, now)
     emoji, word, tag, colour = OVERDUE if late else TASK_STATES[t["state"]]
@@ -407,9 +550,9 @@ def render_task(bot, t, now):
         head.append(f"用时 {span(t['updated_ts'] - t['started_ts'])} · {hm(t['updated_ts'])} 结束")
     if deciding:
         if t.get("default_ts"):
-            head.append(f"⏰ 已到默认时间，按 {t['default_letter']}" if now >= t["default_ts"]
-                        else f"⏱ {hm(t['default_ts'])} 未回复按 {t['default_letter']}")
-        elif not t.get("ask"):
+            head.append(f"⏰ 已到默认时间，按{default_label(t)}" if now >= t["default_ts"]
+                        else f"⏱ {hm(t['default_ts'])} 未回复按{default_label(t)}")
+        elif not open_questions(t):
             head.append("等你回复")
 
     elements = []
@@ -418,7 +561,7 @@ def render_task(bot, t, now):
     if head and not deciding:
         elements.append(md(f"**{' · '.join(head)}**"))
 
-    block = decision_elements(t, now) if deciding else []
+    block = [waiting_line(t)] if deciding else []
     decisions = t.get("decisions") or []
     elements += [decided_element(d) for d in decisions if not d.get("step") or d["step"] > len(steps)]
     if steps:
@@ -440,19 +583,12 @@ def render_task(bot, t, now):
     started = f" · {hm(t['started_ts'])} 开始" if t["state"] in OPEN else ""
     elements.append(footer(f"{bot['name']} · {hm(t['updated_ts'])} 更新{started}"))
 
-    if deciding and t.get("ask"):
-        summary = f"🔶 需要你定：{t['ask']}"
-        if recommended(t):
-            summary += f" · 建议 {recommended(t)}"
-        if t.get("default_ts"):
-            summary += f" · {hm(t['default_ts'])} 默认"
-    else:
-        summary = f"{emoji} {word}"
-        if steps:
-            summary += f" {done}/{len(steps)}"
-        summary += f" · {t['title']}"
-        if t["state"] == "running" and t.get("eta_ts") and not late:
-            summary += f" · 预计 {hm(t['eta_ts'])}"
+    summary = f"{emoji} {word}"
+    if steps:
+        summary += f" {done}/{len(steps)}"
+    summary += f" · {t['title']}"
+    if t["state"] == "running" and t.get("eta_ts") and not late:
+        summary += f" · 预计 {hm(t['eta_ts'])}"
 
     header = {
         "title": {"tag": "plain_text", "content": f"{emoji} {word} · {t['title']}"},
@@ -468,45 +604,36 @@ def render_task(bot, t, now):
     }
 
 
-def ping(bot, t, text):
+def ping(bot, message_id, text):
     """Edits are silent on Neal's phone, so state changes he must notice get a short reply under the card."""
+    if not message_id:
+        return
     data, err = lark(["--profile", bot["profile"], "im", "+messages-reply", "--as", "bot",
-                      "--message-id", t["message_id"], "--text", text])
+                      "--message-id", message_id, "--text", text])
     if data is None:
         print(f"ping failed (card itself is updated):\n{err}", file=sys.stderr)
 
 
-PINGS = {
+PINGS = {  # a question needs no ping: its card is a new message
     "done": "✅ 已完成：{title}",
     "failed": "❌ 已中止：{title}",
-    "decide": "🔶 需要你定：{title}，回复字母即可",
+    "decide": "🔶 需要你定：{title}，直接回复即可",
 }
 
-
-def ping_text(t):
-    if t["state"] != "decide" or not t.get("ask"):
-        return PINGS[t["state"]].format(title=t["title"])
-    letters = "/".join(o["letter"] for o in t.get("options") or [])
-    text = f"🔶 需要你定：{t['ask']}"
-    if recommended(t):
-        text += f"，建议 {recommended(t)}"
-    if letters:
-        text += f"，回复 {letters}"
-    if t.get("default_ts"):
-        text += f"（{hm(t['default_ts'])} 未回复按 {t['default_letter']}）"
-    return text
+DECISION_KEYS = ("ask", "options", "questions", "verdict", "facts", "default_letter", "default_ts", "default_pinged")
 
 
-DECISION_KEYS = ("ask", "options", "verdict", "facts", "default_letter", "default_ts", "default_pinged")
-
-
-def parse_default(raw, options, now):
-    m = re.fullmatch(r"\s*([A-Za-z0-9]{1,3})\s*@\s*(\S+)\s*", raw)
+def parse_default(raw, qs, now):
+    """LETTER@TIME for one question, or 建议@TIME / *@TIME: every open question goes with its recommendation."""
+    m = re.fullmatch(r"\s*([A-Za-z]{1,2}|\*|建议)\s*@\s*(\S+)\s*", raw)
     if not m:
-        sys.exit(f"bad --default {raw!r}; write it as LETTER@TIME, e.g. A@18:00 or A@2h")
-    letter = m.group(1).upper()
-    if letter not in [o["letter"] for o in options]:
-        sys.exit(f"--default {letter}: no such option")
+        sys.exit(f"bad --default {raw!r}; write it as A@18:00, A@2h, or 建议@18:00 for several questions")
+    letter = "*" if m.group(1) in ("*", "建议") else m.group(1).upper()
+    if letter == "*":
+        if not all(rec_of(q) for q in qs):
+            sys.exit("--default 建议@…: every open question needs a recommended option")
+    elif len(qs) != 1 or letter not in [o["letter"] for o in qs[0]["options"]]:
+        sys.exit(f"--default {letter}: use 建议@TIME with several questions, or a letter of the one question")
     ts = parse_eta(m.group(2), now)
     return letter, ts + 86400 if ts <= now else ts  # a deadline already passed today means tomorrow
 
@@ -518,8 +645,16 @@ def moved_stub(t, now):
             "body": {"elements": [md(f"<font color='grey'>{text}</font>", text_size="notation")]}}
 
 
+def has_live_card(t):
+    """Every task has a progress card, except a lone question (started with --ask and no steps): only its own card."""
+    return bool(t.get("steps") or t.get("message_id") or not t.get("solo"))
+
+
 def publish(bot, t, now, path):
-    """Edit the card if it is open, else (or if the edit fails) send a new one. Returns True on success."""
+    """Edit the progress card if it is open, else (or if the edit fails) send a new one. Returns True on success."""
+    if not has_live_card(t):
+        save(path, t)
+        return True
     card = render_task(bot, t, now)
     if t.get("message_id"):
         ok, err = patch(bot, t["message_id"], card)
@@ -542,6 +677,20 @@ def publish(bot, t, now, path):
     return True
 
 
+def send_question(bot, t, now, path, replace=None):
+    """Send the question card as a new message (this is what rings Neal's phone); shrink an older copy."""
+    data, err = send(bot, t["chat"], render_decision(bot, t, now))
+    if data is None:
+        print(f"question card failed:\n{err}", file=sys.stderr)
+        return False
+    t["ask_msg"] = data.get("message_id")
+    t["chat"] = data.get("chat_id") or t["chat"]
+    save(path, t)
+    if replace:
+        patch(bot, replace, moved_stub(t, now))
+    return True
+
+
 def run_task(a, bot_key, bot, body):
     path = task_file(bot_key, a.task)
     with locked(path):
@@ -555,22 +704,35 @@ def run_task(a, bot_key, bot, body):
         if a.title:
             t["title"] = " ".join(a.title.split())
         before = t.get("state")
+        new_qs = parse_questions(a.ask, a.option) if a.ask else None
+        if a.option and not a.ask:
+            sys.exit("--option needs --ask")
+        cur = next((i for i, s in enumerate(t.get("steps") or [], 1) if s["state"] in ("run", "fail")), None)
+
+        asked = questions(t) if before == "decide" else []
+        ask_msg = t.get("ask_msg") if before == "decide" else None
         if a.decided:
-            opts = {o["letter"]: o for o in t.get("options") or []}
-            letter = a.decided.strip().upper()
-            if before != "decide" or letter not in opts:
-                sys.exit(f"--decided {letter}: task {a.task} is not waiting on a choice with that letter"
-                         f" (open options: {', '.join(opts) or 'none'})")
-            cur = next((i for i, s in enumerate(t.get("steps") or [], 1) if s["state"] in ("run", "fail")), None)
-            t.setdefault("decisions", []).append({"letter": letter, "text": opts[letter]["text"], "step": cur,
-                                                  "by": a.decided_by, "at": now})
-            if a.state == "decide":
-                sys.exit("--decided closes the question; give --state running|done|failed or leave it out")
-            t["state"] = a.state or "running"
+            still = open_questions(t) if before == "decide" else []
+            if not still:
+                sys.exit(f"--decided: task {a.task} has no open question")
+            t["questions"] = asked  # numbered copy, also for older state files
+            for q, o in parse_picks(a.decided, still):
+                q["picked"] = o["letter"]
+                t.setdefault("decisions", []).append(
+                    {"letter": o["letter"], "text": o["text"], "ask": q["ask"] if len(asked) > 1 else None,
+                     "step": cur, "by": a.decided_by, "at": now})
+            if open_questions(t):
+                if a.state and a.state != "decide":
+                    sys.exit("--decided: questions are still open; answer them all (or ask again) before changing state")
+                t["state"] = "decide"
+            else:
+                if a.state == "decide" and not new_qs:
+                    sys.exit("--decided closes the question; give --state running|done|failed or leave it out")
+                t["state"] = a.state or "running"
         else:
-            t["state"] = a.state or ("decide" if a.ask else "running" if fresh else t["state"])
-        if a.eta is not None:
-            t["eta_ts"] = parse_eta(a.eta, now) if a.eta.strip() else None
+            t["state"] = a.state or ("decide" if new_qs else "running" if fresh else t["state"])
+        if new_qs:
+            t["state"] = "decide"
         if a.step:
             t["steps"] = [parse_step(s) for s in a.step]
         for ss in a.step_state:
@@ -579,26 +741,32 @@ def run_task(a, bot_key, bot, body):
             if not m or not 1 <= int(m.group(1)) <= len(steps):
                 sys.exit(f"bad --step-state {ss!r}; use N=STATE with N in 1..{len(steps)}")
             steps[int(m.group(1)) - 1]["state"] = m.group(2)
+        if a.eta is not None:
+            t["eta_ts"] = parse_eta(a.eta, now) if a.eta.strip() else None
         if body is not None:
             t["text"] = body
-        if a.ask is not None:  # a new question replaces the whole previous one
-            for k in DECISION_KEYS:
+        if fresh and new_qs and not t.get("steps"):
+            t["solo"] = True
+        if t["state"] == "running" and not has_live_card(t):
+            t["state"] = "done"  # a lone question, now answered: nothing left to track
+
+        # what happens to an earlier question card: closed (answered / dropped), replaced, or kept
+        closing = ask_msg if ask_msg and (t["state"] != "decide" or new_qs) else None
+        closed_qs = [dict(q) for q in questions(t)] if closing else []
+        if new_qs or t["state"] != "decide":
+            for k in DECISION_KEYS + ("ask_msg",):
                 t.pop(k, None)
-            t["ask"], t["options"] = " ".join(a.ask.split()), [parse_option(o) for o in a.option]
-        elif a.option:
-            sys.exit("--option needs --ask")
+        if new_qs:
+            t["questions"] = new_qs
         if a.verdict is not None:
             t["verdict"] = a.verdict.strip()
         if a.fact:
             t["facts"] = [parse_fact(f) for f in a.fact]
         if a.default is not None:
-            t["default_letter"], t["default_ts"] = parse_default(a.default, t.get("options") or [], now)
+            if not open_questions(t):
+                sys.exit("--default needs an open question")
+            t["default_letter"], t["default_ts"] = parse_default(a.default, open_questions(t), now)
             t.pop("default_pinged", None)
-        if t["state"] != "decide":
-            for k in DECISION_KEYS:
-                t.pop(k, None)
-        elif t.get("ask"):
-            decision_elements(t, now)  # validate before anything is sent
         for key in ("zh", "details"):
             val = getattr(a, key)
             if val is not None:
@@ -612,9 +780,13 @@ def run_task(a, bot_key, bot, body):
         t.pop("overdue_pinged", None)
 
         if a.dry_run:
-            print(json.dumps(render_task(bot, t, now), ensure_ascii=False, indent=1))
+            if has_live_card(t):
+                print(json.dumps(render_task(bot, t, now), ensure_ascii=False, indent=1))
+            if t["state"] == "decide" and questions(t):
+                print(json.dumps(render_decision(bot, t, now), ensure_ascii=False, indent=1))
             return 0
-        old_id = t.pop("message_id", None) if a.repost and not fresh else None
+
+        old_id = t.pop("message_id", None) if a.repost and not fresh and has_live_card(old) else None
         if not publish(bot, t, now, path):
             return 1  # state file still points at the old card
         if old_id:
@@ -622,16 +794,31 @@ def run_task(a, bot_key, bot, body):
             if not ok:
                 print(f"new card sent, but the old one could not be shrunk:\n{err}", file=sys.stderr)
             print(f"reposted live card {t['message_id']} ({t['state']}); old card {old_id} now points below")
-        else:
+        elif t.get("message_id"):
             print(f"{'pushed' if fresh else 'updated'} live card {t['message_id']} ({t['state']})")
-        new_question = a.ask is not None and t["state"] == "decide"
-        if t["state"] in PINGS and (t["state"] != before or new_question) and not a.no_ping:
-            ping(bot, t, ping_text(t))
+
+        if closing:
+            by = a.decided_by if a.decided else None
+            patch(bot, closing, render_closed(bot, t, closed_qs, by, now) if not new_qs or a.decided
+                  else moved_stub(t, now))
+        if t["state"] == "decide" and questions(t):
+            if new_qs or not t.get("ask_msg") or a.repost:
+                old_q = t.get("ask_msg") if a.repost else None
+                if not send_question(bot, t, now, path, replace=old_q):
+                    return 1
+                print(f"question card {t['ask_msg']} ({len(open_questions(t))} open)")
+            else:
+                patch(bot, t["ask_msg"], render_decision(bot, t, now))
+                print(f"updated question card {t['ask_msg']} ({len(open_questions(t))} open)")
+
+        quiet = a.no_ping or (t["state"] == "decide" and questions(t))
+        if t["state"] in PINGS and t["state"] != before and not quiet:
+            ping(bot, t.get("message_id"), PINGS[t["state"]].format(title=t["title"]))
         return 0
 
 
 def reap():
-    """Run by a timer: mark running cards that are past their ETA (or silent too long) as overdue, once."""
+    """Run by a timer: flag overdue progress cards, and questions whose default time has come, once each."""
     now = time.time()
     for path in sorted(STATE_DIR.glob("*__*.json")):
         bot_key = path.stem.split("__", 1)[0]
@@ -642,11 +829,13 @@ def reap():
             bot = BOTS[bot_key]
             if (t.get("state") == "decide" and t.get("default_ts") and now >= t["default_ts"]
                     and not t.get("default_pinged")):
-                # the bot acts on the default on its next turn; this only tells Neal and marks the card
+                # the bot acts on the default on its next turn; this only tells Neal and marks the cards
                 t["default_pinged"] = now
                 if publish(bot, t, now, path):
-                    ping(bot, t, f"⏰ {hm(t['default_ts'])} 前未回复：{t['ask']}，按默认 {t['default_letter']} 执行；"
-                                 f"现在回复还能改。")
+                    target = t.get("ask_msg") or t.get("message_id")
+                    if t.get("ask_msg"):
+                        patch(bot, t["ask_msg"], render_decision(bot, t, now))
+                    ping(bot, target, f"⏰ {hm(t['default_ts'])} 前未回复，按{default_label(t)}执行；现在回复还能改。")
                     print(f"default due: {path.stem}")
                 continue
             late = overdue(t, now)
@@ -654,7 +843,7 @@ def reap():
                 continue
             t["overdue_pinged"] = now
             if publish(bot, t, now, path):
-                ping(bot, t, f"⚠️ 已超时：{t['title']}，{late}")
+                ping(bot, t.get("message_id"), f"⚠️ 已超时：{t['title']}，{late}")
                 print(f"overdue: {path.stem}")
     return 0
 
@@ -683,12 +872,36 @@ def list_tasks(bot_key):
             done = sum(s["state"] in ("done", "skip") for s in steps)
             eta = hm(t["eta_ts"]) if t.get("eta_ts") else "-"
             flag = "\tOVERDUE" if overdue(t, now) else ""
+            if t["state"] == "decide":
+                flag += f"\t{len(open_questions(t))} open question(s)"
             if t["state"] == "decide" and t.get("default_ts"):
                 flag += (f"\tDEFAULT-DUE {t['default_letter']}" if now >= t["default_ts"]
                          else f"\tdefault {t['default_letter']} at {hm(t['default_ts'])}")
             rows.append(f"{p.stem.split('__', 1)[1]}\t{t['state']}\t{t['title']}\t{done}/{len(steps)}\tETA {eta}"
                         f"\tupdated {hm(t['updated_ts'])}{flag}")
     print("\n".join(rows) if rows else "no open live cards")
+    return 0
+
+
+def list_pending():
+    """Every open question of every bot, oldest first: for the Assistant's brief and 「有什么等我定的」."""
+    now = time.time()
+    rows = []
+    for p in STATE_DIR.glob("*__*.json"):
+        bot_key, task = p.stem.split("__", 1)
+        if bot_key not in BOTS:
+            continue
+        t = json.loads(p.read_text())
+        if t.get("state") != "decide":
+            continue
+        for q in open_questions(t) or [{"n": 1, "ask": "（等你回复）", "options": []}]:
+            extra = f"建议 {rec_of(q)}" if rec_of(q) else ""
+            if t.get("default_ts"):
+                extra += (" · " if extra else "") + (f"已过 {hm(t['default_ts'])}，按{default_label(t)}" if now >= t["default_ts"]
+                                                     else f"{hm(t['default_ts'])} 未回复按{default_label(t)}")
+            rows.append((t["updated_ts"], f"{BOTS[bot_key]['name']}\t{task}\t{t['title']}\t{q['ask']}\t{extra}"
+                                          f"\t等了 {span(now - t['updated_ts'])}"))
+    print("\n".join(r for _, r in sorted(rows)) if rows else "nothing waiting on Neal")
     return 0
 
 
@@ -700,13 +913,15 @@ def main():
     g = ap.add_mutually_exclusive_group()
     g.add_argument("--text")
     g.add_argument("--file")
-    ap.add_argument("--ask", help="decision question shown above the options")
+    ap.add_argument("--ask", action="append", default=[],
+                    help="a question for Neal; repeat for several (their options then start with the number: '2A*|…')")
     ap.add_argument("--option", action="append", default=[],
                     help="one per flag: 'A*|text|+good chip,-bad chip,plain chip' (* = recommended)")
     ap.add_argument("--verdict", help="decision: the bot's view, 'main line|small grey line'")
     ap.add_argument("--fact", action="append", default=[], help="decision: number tile 'VALUE|label|ok|warn|bad'")
     ap.add_argument("--default", help="decision: LETTER@TIME taken if Neal does not reply, e.g. A@18:00")
-    ap.add_argument("--decided", metavar="LETTER", help="close the open question with this choice; card resumes running")
+    ap.add_argument("--decided", metavar="ANSWER",
+                    help="Neal's answer: 'A', '1A 2B' (a subset is fine) or 都按建议; the last answer closes the question card")
     ap.add_argument("--decided-by", default="Neal", help="who chose (default Neal)")
     ap.add_argument("--zh", help="Chinese version, folded under the card")
     ap.add_argument("--details", help="evidence / logs, folded under the card")
@@ -720,6 +935,7 @@ def main():
                          " (use when Neal asks for progress and the card has scrolled away)")
     ap.add_argument("--no-ping", action="store_true", help="live card: do not send the short notice on done/failed/decide")
     ap.add_argument("--list-tasks", action="store_true", help="list this bot's open live cards")
+    ap.add_argument("--pending", action="store_true", help="list every bot's open questions to Neal")
     ap.add_argument("--reap", action="store_true", help="mark overdue live cards of all bots (run by a timer)")
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args()
@@ -728,6 +944,8 @@ def main():
 
     if a.reap:
         return reap()
+    if a.pending:
+        return list_pending()
     if not a.bot:
         ap.error("--as is required")
     bot = BOTS[a.bot]
@@ -756,24 +974,21 @@ def main():
         sys.exit("empty message")
     if a.option and not a.ask:
         sys.exit("--option needs --ask")
-    q = {"ask": " ".join(a.ask.split()) if a.ask else None, "options": [parse_option(o) for o in a.option],
-         "verdict": a.verdict, "facts": [parse_fact(f) for f in a.fact], "zh": a.zh, "details": a.details}
-    elements = decision_elements(q, time.time())
-    if body:
-        elements += ([{"tag": "hr"}] if elements else []) + [md(body)]
-    card = {
-        "schema": "2.0",
-        "config": {"update_multi": True},
-        "body": {"elements": elements + folds(q) + [footer(f"{bot['name']} · 进度推送")],
-                 "vertical_spacing": "6px"},
-    }
-    if a.ask:  # a one-off question looks like a decision card; use --task if you want to close it later
-        card["header"] = {"title": {"tag": "plain_text", "content": f"🔶 需要你定 · {a.title or q['ask']}"},
-                          "template": "yellow"}
-        card["config"]["summary"] = {"content": f"🔶 需要你定：{q['ask']}"
-                                     + (f" · 建议 {recommended(q)}" if recommended(q) else "")}
-    elif a.title:
-        card["header"] = {"title": {"tag": "plain_text", "content": a.title}, "template": "blue"}
+    if a.ask:  # a one-off question card; prefer --task so the answer can close it
+        now = time.time()
+        qs = parse_questions(a.ask, a.option)
+        q = {"title": a.title or qs[0]["ask"], "questions": qs, "verdict": a.verdict, "text": body,
+             "facts": [parse_fact(f) for f in a.fact], "details": a.details, "updated_ts": now}
+        card = render_decision(bot, q, now)
+    else:
+        card = {
+            "schema": "2.0",
+            "config": {"update_multi": True},
+            "body": {"elements": [md(body)] + folds({"details": a.details, "zh": a.zh})
+                     + [footer(f"{bot['name']} · 进度推送")], "vertical_spacing": "6px"},
+        }
+        if a.title:
+            card["header"] = {"title": {"tag": "plain_text", "content": a.title}, "template": "blue"}
     if a.dry_run:
         print(json.dumps(card, ensure_ascii=False, indent=1))
         return 0
