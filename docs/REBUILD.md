@@ -68,7 +68,8 @@ bot 用的 6 个 profile 不用手抄密钥：Orca 链接好各 bot 的飞书应
 
 ## 4. 重建 bot
 
-1. 在 Orca 里按原名新建 bot：`assistant`、`digitalsurgery`、`telesurgery`、`cuhk-assistant`、`medair-assistant`（以后新增的也加到这里）。
+1. 在 Orca 里按原名新建 bot：`assistant`、`digitalsurgery`、`telesurgery`、`cuhk-assistant`、`medair-assistant`、`mail-assistant`、`juan-assistant`（以后新增的也加到这里）。
+   - `juan-assistant` 是 Juan（家人）的个人助理：**不进 git 快照**（`bin/snapshot-bots` 的 `PRIVATE_BOTS`），换机时手动拷 `~/.orca/bots/juan-assistant/`；它的飞书应用在 Juan 自己的飞书团队里，由她的账号管理。工作区 `~/Dropbox/Juan`，和 Neal 共用 `~/Dropbox/Family`，临时目录 `~/dev/scratch/juan/`。
 2. 把旧主机的 `~/.orca/bots/<bot>/`（或仓库 `bots/<bot>/` 快照）里的 `SOUL.md`、`MEMORY.md`、`memory/` 覆盖进去。`CLAUDE.md`、`AGENTS.md`、`bot.json` 由 Orca 生成，不要拷。
 3. 给每个 bot 接飞书入口（Orca 设置里选对应的 app），给需要的 bot 接 GitHub。
 4. 链接共享 skill：`skills/multi-agent-collab/`、`skills/feedback-patrol/` 链到各开发经理 bot 的 `skills/` 目录。

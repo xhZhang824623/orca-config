@@ -11,6 +11,7 @@
 | `bin/slot-lease` | 本地槽位按需租用工具（acquire / release / status / reap / prep），每小时由 systemd 定时任务 `slot-lease-reap` 回收孤儿槽位 |
 | `bin/feishu-push` | bot 推送飞书卡片，只用中文、说人话（脚本拦英文、超长和只写编号的标题）。`--task` 开一张实时进度卡并原地更新（改卡不响铃）；需要拍板时 `--ask/--about/--now/--option` 单独发一张黄色决策卡到对话底部，卡头就是问题、每个 bot 固定编号 D12，锁屏预览带问题和选项；`--decided` 接受「A」「1A 2B」「D12 A」「都按建议」。完成默认静默，`--notify --headline --you` 发结果卡，失败自动发红色结果卡。`--pending` 给所有待定问题编号 #1 #2，`--answer '#1 A'` 在早报里代答并叫醒 bot；`--recent` 列 24 小时内的结果。免打扰 23:00–08:30 新卡压到 08:30 再发（`--urgent` 例外）。没回复默认等着，`--default` 只用于 `config/feishu-defaults.json` 里预先授权的动作，到点由定时任务叫醒 bot。`--demo` 用单独的状态目录发演示卡。systemd 定时任务 `feishu-push-reap` 每 10 分钟：发出压着的卡、叫醒到点的默认、把超时的卡标红 |
 | `config/feishu-defaults.json` | Neal 预先授权的「没回复就按默认做」的动作（只放可撤回的）；空表示 bot 一律等回复 |
+| `bin/worker-start` | bot 派 worker 的唯一入口：参数同 `orca orchestration worker-start`，按 `model-policy` 自动补 `--model`/`--effort`（不补时 Orca 会用默认的 opus + medium）；Antigravity 额度不够时拒绝并提示改派 Codex |
 | `bin/model-policy` | 按额度给 agent 选模型（全貌见 `docs/AGENT-MODELS.md`）：Claude bot 和 worker 用 Fable 5.2 high，Fable 周额度用到 98% 切 Opus 5.5 high，重置后切回；`pick antigravity` 按 Gemini 剩余额度给 Carbon (High) / Neon (XHigh) / 交给 Codex；`apply` 由 systemd `model-policy.timer` 每 10 分钟执行 |
 | `bin/lark-bot-profiles` | 从 Orca 加密保存的飞书应用密钥补建 `feishu-push` 用的 lark-cli bot profile（换机、重装后用；密钥不落盘、不进 git） |
 | `templates/project-manager-SOUL.md` | 开发经理 `SOUL.md` 模板，接入新项目时使用 |

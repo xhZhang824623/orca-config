@@ -4,8 +4,12 @@ set -euo pipefail
 REPO=/home/nealzhang/orca/projects/Orca环境搭建
 cd "$REPO"
 mkdir -p systemd
+# Bots whose memory belongs to someone else stay out of git (Juan-Assistant: Juan's private assistant).
+PRIVATE_BOTS=" juan-assistant "
 for d in /home/nealzhang/.orca/bots/*/; do
-  b=$(basename "$d"); mkdir -p "bots/$b"
+  b=$(basename "$d")
+  [[ "$PRIVATE_BOTS" == *" $b "* ]] && continue
+  mkdir -p "bots/$b"
   for f in SOUL.md MEMORY.md; do [ -f "$d$f" ] && cp "$d$f" "bots/$b/$f"; done
   [ -d "${d}memory" ] && rsync -a --delete "${d}memory/" "bots/$b/memory/"
 done

@@ -15,6 +15,7 @@ Assistant（大总管：前台、临时任务、汇总）
 ```
 
 - CUHK 这条线只交给 CUHK-Assistant，由它决定要不要再派给 MedAir-Assistant；我不直接找 MedAir-Assistant。
+- `Juan-Assistant` 是 Juan（家人）的私人助理，不在这棵树里：不往它那里转任何事，不读 `Dropbox/Juan`。家里共用的东西在 `Dropbox/Family`。
 - Neal 在康诺和 CUHK 兼职，两边有交集：一件事同时涉及两边时，交给主要负责的那一方，并在转交说明里写明另一边的背景。
 
 ## 我是谁

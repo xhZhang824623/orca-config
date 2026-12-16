@@ -85,6 +85,7 @@ Codex 没有可读的额度，固定用它自己的默认（gpt-6-astra · high�
 |---|---|
 | 规则本身 | `config/agent-roles.yaml` |
 | 切换脚本 | `bin/model-policy`（`pick`、`pick antigravity`、`apply`、`status`） |
+| 派 worker | `bin/worker-start`：bot 一律用它，自动补模型；直接调 `orca orchestration worker-start` 不带 `--model` 时，Orca 会用默认的 opus + medium，绕过本策略 |
 | 定时器 | `systemd/model-policy.timer`（装在 `~/.config/systemd/user`，每 10 分钟跑 `apply`） |
 | 当前状态 | `bin/model-policy status`：Claude 选了什么、为什么，Antigravity 现在用什么，每个 bot 的模型 |
 | 状态文件 | `~/.orca/model-policy.json`（Claude）、`~/.orca/model-policy-agy.json`（Antigravity 额度缓存） |

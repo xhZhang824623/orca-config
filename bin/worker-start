@@ -1,0 +1,67 @@
+#!/usr/bin/python3
+"""`orca orchestration worker-start` with the model filled in from the model policy (config/agent-roles.yaml).
+
+Bots call this instead of worker-start directly, so no worker starts on Orca's default ("opus", medium effort):
+  --agent claude       adds --model/--effort from `model-policy pick` (Fable 5.2 high, or Opus 5.5 high)
+  --agent antigravity  adds --model from `model-policy pick antigravity` (Carbon High / Neon XHigh); when the
+                       Gemini quota is nearly gone it refuses (exit 3) and says to give the job to Codex
+  --agent codex        unchanged (Codex uses its own default, gpt-6-astra high)
+An explicit --model is kept as given. Every other argument is passed through unchanged.
+
+Usage: worker-start <worker-start arguments…>
+"""
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+POLICY = str(Path(__file__).resolve().parent / "model-policy")
+
+
+def opt(args, name):
+    for i, a in enumerate(args):
+        if a == name and i + 1 < len(args):
+            return args[i + 1]
+        if a.startswith(name + "="):
+            return a.split("=", 1)[1]
+    return None
+
+
+def pick(*extra):
+    r = subprocess.run([POLICY, "pick", *extra], capture_output=True, text=True, timeout=120)
+    if r.returncode:
+        sys.exit(f"worker-start: model-policy failed: {(r.stderr or r.stdout).strip()}")
+    return r.stdout.split()
+
+
+def main():
+    args = sys.argv[1:]
+    if not args or args[0] in ("-h", "--help"):
+        print(__doc__)
+        return 0
+    agent = opt(args, "--agent")
+    extra = []
+    if agent and opt(args, "--model") is None and opt(args, "--terminal") is None:
+        if agent == "claude":
+            model, effort = pick()
+            extra = ["--model", model]
+            if opt(args, "--effort") is None:
+                extra += ["--effort", effort]
+        elif agent == "antigravity":
+            (model,) = pick("antigravity")
+            if model == "codex":
+                status = subprocess.run([POLICY, "status"], capture_output=True, text=True).stdout
+                why = next((ln for ln in status.splitlines() if ln.startswith("antigravity:")), "")
+                print("worker-start: Antigravity 的 Gemini 额度快用完了，这次不派它。\n"
+                      f"  {why}\n"
+                      "  审查、对抗测试：把 --agent 换成 codex 重跑；高风险需要两个不同家族的审查者时，"
+                      "等 Gemini 额度重置或出决策卡问 Neal；赛马就少这一路。", file=sys.stderr)
+                return 3
+            extra = ["--model", model]
+    cmd = ["orca", "orchestration", "worker-start", *args, *extra]
+    print("worker-start: " + " ".join(extra or ["(model unchanged)"]), file=sys.stderr)
+    os.execvp(cmd[0], cmd)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
