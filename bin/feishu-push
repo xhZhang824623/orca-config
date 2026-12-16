@@ -227,6 +227,9 @@ def parse_option(raw):
     chips = [c.strip() for c in parts[2].split(",") if c.strip()] if len(parts) > 2 else []
     if not text:
         sys.exit(f"bad --option {raw!r}: no text after the letter")
+    if re.search(r"[我你]", text):
+        sys.exit(f"--option 不写「我」「你」，写明谁来做：{text!r}\n"
+                 "Neal 点完后卡上只剩这一行，「我」分不清是 bot 还是 Neal。例：「助理去联系卖家」「Neal 自己联系」")
     return {"letter": letter, "rec": rec, "text": plain("option", text), "chips": chips}
 
 
