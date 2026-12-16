@@ -1,0 +1,4 @@
+{
+  "_doc": "Kinds of action a bot may take when Neal does not answer a question card in time (feishu-push --default A@18:00 --default-kind KIND). Without an entry here the bot waits for Neal. Add only actions that can be undone, e.g. {\"bot\": \"ds\", \"kind\": \"mark-uat\", \"what\": \"反馈表标「已发布UAT」（可改回）\"}. Neal edits this list; bots never do.",
+  "allowed": []
+}

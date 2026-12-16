@@ -81,9 +81,9 @@ bot 用的 6 个 profile 不用手抄密钥：Orca 链接好各 bot 的飞书应
 |---|---|
 | `orca-snapshot.timer` | 每晚把 `~/.orca/bots` 快照进仓库 `bots/` |
 | `slot-lease-reap.timer` | 每小时回收孤儿槽位 |
-| `feishu-push-reap.timer` | 每 10 分钟把超时的实时进度卡标红 |
+| `feishu-push-reap.timer` | 每 10 分钟：发出免打扰时段压着的卡、叫醒到点的默认决策、把超时的实时进度卡标红 |
 | `feishu-trigger-morning-brief.timer` | 每天早报 |
-| `feishu-trigger-feedback-patrol.timer` | 每天反馈巡检 |
+| `feishu-trigger-feedback-patrol.timer` | 每天 08:30 反馈巡检（结论写进 patrol/<日期>/summary.md 给早报） |
 | `feishu-trigger@.service` | 上面两个 trigger 的模板服务 |
 
 不在本仓库、但旧主机上有的（按需迁移，代码各在自己的目录）：

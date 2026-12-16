@@ -32,7 +32,8 @@ JOBS = {
     "feedback-patrol": {
         "chat_id": "oc_34ef6dec37e974f82e267cd790037b47",
         "at": ("ou_ee68d615d7d867241f8594007ef1d1c8", "Neal的DS开发伙伴"),
-        "text": " 【定时】请按 feedback-patrol skill 执行今天的每日反馈巡检。",
+        "text": " 【定时】请按 feedback-patrol skill 执行今天的每日反馈巡检。先把结论写进今天的 patrol/<日期>/summary.md；"
+                "没有新反馈、也没有要批准的条目就不在群里发卡，回复只写 NO_REPLY。",
     },
 }
 

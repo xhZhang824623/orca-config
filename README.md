@@ -9,7 +9,8 @@
 | `config/agent-roles.yaml` | 角色分配表：哪个 agent/模型担任什么角色。只在主人通过决策卡选择后修改 |
 | `skills/multi-agent-collab/` | 多 Agent 协作剧本，链接到各个开发经理 bot 的 `skills/` 目录 |
 | `bin/slot-lease` | 本地槽位按需租用工具（acquire / release / status / reap / prep），每小时由 systemd 定时任务 `slot-lease-reap` 回收孤儿槽位 |
-| `bin/feishu-push` | bot 推送飞书卡片；`--task` 开一张实时进度卡并原地更新（橙 → 绿/红），需要拍板时 `--ask/--option/--verdict/--fact` 把卡变成黄色决策卡（问题挂在卡住的那一步下，中文和证据折叠），Neal 回字母后 `--decided` 收起；问题单独发成决策卡落在对话底部，任务卡只留一行指向它；`--ask` 可写多次一起问，`--decided` 接受「A」「1A 2B」「都按建议」，`--pending` 列出所有 bot 还没回答的问题；`--repost` 把卡重发到对话底部（问进度时用），旧卡缩成一行指向新卡，这一轮 bot 回复 `NO_REPLY`，Orca 就不再往飞书发一条多余的回复；完成、中止、需要拍板时在卡下补一条提醒；`--default` 到点由定时任务标出；systemd 定时任务 `feishu-push-reap` 每 10 分钟把过了预计时间的卡标成「已超时」 |
+| `bin/feishu-push` | bot 推送飞书卡片，只用中文、说人话（脚本拦英文、超长和只写编号的标题）。`--task` 开一张实时进度卡并原地更新（改卡不响铃）；需要拍板时 `--ask/--about/--now/--option` 单独发一张黄色决策卡到对话底部，卡头就是问题、每个 bot 固定编号 D12，锁屏预览带问题和选项；`--decided` 接受「A」「1A 2B」「D12 A」「都按建议」。完成默认静默，`--notify --headline --you` 发结果卡，失败自动发红色结果卡。`--pending` 给所有待定问题编号 #1 #2，`--answer '#1 A'` 在早报里代答并叫醒 bot；`--recent` 列 24 小时内的结果。免打扰 23:00–08:30 新卡压到 08:30 再发（`--urgent` 例外）。没回复默认等着，`--default` 只用于 `config/feishu-defaults.json` 里预先授权的动作，到点由定时任务叫醒 bot。`--demo` 用单独的状态目录发演示卡。systemd 定时任务 `feishu-push-reap` 每 10 分钟：发出压着的卡、叫醒到点的默认、把超时的卡标红 |
+| `config/feishu-defaults.json` | Neal 预先授权的「没回复就按默认做」的动作（只放可撤回的）；空表示 bot 一律等回复 |
 | `bin/lark-bot-profiles` | 从 Orca 加密保存的飞书应用密钥补建 `feishu-push` 用的 lark-cli bot profile（换机、重装后用；密钥不落盘、不进 git） |
 | `templates/project-manager-SOUL.md` | 开发经理 `SOUL.md` 模板，接入新项目时使用 |
 | `docs/REBUILD.md` | 换主机后重建整套 Orca 环境的步骤、位置和密钥清单；新装工具、服务、定时任务或 bot 时同步更新 |

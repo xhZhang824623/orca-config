@@ -3,45 +3,57 @@
 
 Orca posts a bot's reply to Feishu only when a Feishu message started the turn.
 Progress that arrives later (agent mail, automations, worker results) stays in Orca,
-so bots call this to reach Neal on his phone.
+so bots call this to reach Neal on his phone. Everything on these cards is Chinese and plain:
+titles name the thing (not its number), IDs like #15 / !549 / M1-01 only in brackets.
 
 Usage:
   feishu-push --as assistant|ds|tele|cuhk|medair [--to dm|patrol|<oc_chat_id>] [--title T] (--text MD | --file PATH | stdin)
-              [--ask QUESTION --option 'A（推荐）…' --option 'B …' ...]
 
-  Live progress card (one card per task, edited in place on every later call):
-  feishu-push --as ds --to dm --task uat-15 --title 'UAT #15 · full pipeline' \\
-              --state running --eta 16:25 \\
-              --step 'done: UAT recheck · 14:26' --step 'run: Full pipeline on 1.0.6.33' --step 'todo: Mark 已发布UAT' \\
-              [--text MD]
-  feishu-push --as ds --task uat-15 --step-state 2=done --step-state 3=run      # flip single steps
-  feishu-push --as ds --task uat-15 --state done --text '…result…'               # finish: header turns green
-  feishu-push --as ds --task uat-15 --repost [--step-state …]                    # send it again at the bottom
-  feishu-push --as ds --list-tasks                                               # open live cards of this bot
-  feishu-push --reap                                                             # timer: flag overdue cards
+  Live progress card (one card per task, edited in place on every later call; edits never ring):
+  feishu-push --as ds --to dm --task fix-15 --title '视频进度条修复' --state running --eta 16:25 \\
+              --step 'done: UAT 上复测 · 14:26' --step 'run: 自动测试全量跑一遍' --step 'todo: 反馈表标「已发布UAT」'
+  feishu-push --as ds --task fix-15 --step-state 2=done --step-state 3=run      # flip single steps
+  feishu-push --as ds --task fix-15 --state done                                 # finish: silent edit, card turns green
+  feishu-push --as ds --task fix-15 --state done --notify --headline '视频进度条修复已上测试环境' \\
+              --you '手机打开任一手术视频，拖进度条看时间' --text '· 自动测试 915 条全过'   # result card (rings)
+  feishu-push --as ds --task fix-15 --state failed --headline '…没做完：…' --text …   # failures always send a result card
+  feishu-push --as ds --list-tasks          # open live cards of this bot (DEFAULT-DUE / OVERDUE flags)
+  feishu-push --recent                      # done / failed in the last 24 h, all bots (for the brief)
+  feishu-push --reap                        # timer: overdue cards, due defaults, cards held over quiet hours
 
-Decision card: the question goes out as its own yellow card at the bottom of the chat (so the phone
-alert itself shows it); the progress card keeps one line pointing at it:
-  feishu-push --as ds --task uat-15 --ask 'Pipeline red from timeouts. Close #15 anyway?' \\
-              --option 'A*|Mark released|+5 min,+low risk,undo: reopen' --option 'B|Fix the network first|-2 h+' \\
-              [--verdict 'main line|small grey line'] [--fact '4 / 4|manual checks|ok'] [--default A@18:00] [--details MD]
-  Several questions on one card: repeat --ask and number the options: --option '1A*|…' --option '2B|…'
-  feishu-push --as ds --task uat-15 --decided 'A' | '1A 2B' | 都按建议   # Neal answered (a subset is fine)
-  feishu-push --pending                                                    # every bot's open questions
+Decision card: the question goes out as its own yellow card at the bottom of the chat (the phone alert
+shows the question and the options); the progress card keeps one line pointing at it. Each card gets a
+fixed number per bot (D12). --about (这是什么) is required, --now (现在) recommended:
+  feishu-push --as ds --task fix-15 --ask '视频进度条修复，要先标「已发布」吗？' \\
+              --about '手机看手术视频时拖进度条，顶部时间不跟着走的 bug（反馈 #15）' \\
+              --now 'UAT 上手动试 4 次都对；自动测试因测试机网络慢，35 条超时' \\
+              --option 'A*|先当它发布了，网络问题另找 IT|+5 分钟,+可撤回' --option 'B|等网络修好、自动测试全过再算|-至少 2 小时' \\
+              [--verdict '主结论|灰色小字'] [--fact '4 / 4|手动验证|ok'] [--details MD]
+  Several questions (at most 3) on one card: repeat --ask and number the options: --option '1A*|…' --option '2B|…'
+  feishu-push --as ds --task fix-15 --decided 'A' | '1A 2B' | 都按建议   # Neal answered (a subset is fine)
+  feishu-push --pending [--demo]            # every bot's open questions, numbered #1 #2 … for the brief
+  feishu-push --answer '#1 A #2 1B'         # answer from the brief: closes the cards and wakes each bot
 A --task with --ask and no --step is a lone question: only the question card, closed once answered.
 Options: '*' after the letter marks the recommended one; chips '+good', '-bad', plain = neutral.
---default LETTER@TIME (or 建议@TIME for several): --reap marks the card and pings when it passes; the
-bot acts on it on its next turn (--list-tasks shows DEFAULT-DUE) and closes it with --decided-by default.
+No reply means the bot waits. --default LETTER@TIME (建议@TIME for several) is allowed only with
+--default-kind K, where K is listed for this bot in config/feishu-defaults.json (Neal approves those:
+reversible actions only), and never inside quiet hours. When it passes, --reap wakes the bot with a
+message; the bot acts, then closes the card with --decided X --decided-by default.
 Neal answers by replying: buttons on pushed cards cannot reach the bot.
+
+Quiet hours 23:00-08:30: new cards (task, question, result) are held and sent by the first --reap after
+08:30; edits still go through. --urgent sends anyway (failures of work started after 22:00).
+Limits: title <= 24 chars and must say what it is (>= 4 Chinese characters), question / option <= 40,
+--about / --now <= 60; text must be Chinese.
 
 Live cards: --state is running (orange) | done (green) | failed (red) | decide (yellow); overdue turns red.
 Later calls with the same --task merge into what is stored: flags you omit keep their last value;
 --step replaces the whole step list, --step-state N=STATE changes one step (1-based).
---eta takes HH:MM, 2h, 45m or 1h30m. Edits are silent on the phone, so moving to done / failed / decide
-also sends a one-line reply under the card (skip with --no-ping). A running card 15 min past its ETA,
-or 2 h without updates when it has no ETA, is flagged overdue (red tag + warning + one reply) by --reap.
-Step states: done, run, todo, fail, skip. The first call of a task (or one after it finished) sends
-a new card; later calls edit that card. State lives in ~/.local/state/feishu-push/tasks/.
+--eta takes HH:MM, 2h, 45m or 1h30m. A running card 15 min past its ETA, or 2 h without updates when
+it has no ETA, is flagged overdue (red tag + warning + one reply) by --reap.
+--repost sends the card again at the bottom; only for cards older than 14 days (Feishu stops edits then).
+State lives in ~/.local/state/feishu-push/tasks/ (--demo: ~/.local/state/feishu-push-demo/…, which bots
+never read).
 """
 import argparse
 import contextlib
@@ -53,6 +65,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from pathlib import Path
 
 CLI = "/home/nealzhang/.nvm/versions/node/v20.20.1/bin/lark-cli"
@@ -68,12 +81,19 @@ BOTS = {
     "cuhk": {"profile": "orca-cuhk", "name": "CUHK-Assistant",
              "chats": {"dm": "oc_a6164ca3721bbab08060564a74fdb56e"}},
     # CUHK-Assistant's second app (MedAir tenant); `medair` is also Neal's user profile there
-    "cuhk-medair": {"profile": "medair", "name": "CUHK-Assistant",
+    "cuhk-medair": {"profile": "medair", "name": "CUHK-Assistant", "user_profile": "medair",
                     "chats": {"dm": "oc_f8e31becfb05abe24d7382263dc01d4f"}},
-    "medair": {"profile": "orca-medair", "name": "MedAir-Assistant",
+    "medair": {"profile": "orca-medair", "name": "MedAir-Assistant", "user_profile": "medair",
                "chats": {"dm": "oc_1b18a125ab62c8176c87d164d368638a"}},
 }
 STATE_DIR = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "feishu-push" / "tasks"
+DEMO_STATE_DIR = Path.home() / ".local/state/feishu-push-demo/feishu-push/tasks"  # --demo: bots never look here
+CONFIG = Path(__file__).resolve().parent.parent / "config"
+DEFAULTS_FILE = CONFIG / "feishu-defaults.json"  # which bots may act on a default, for which kinds of action
+QUIET = ((23, 0), (8, 30))     # no new messages from 23:00 to 08:30, unless --urgent
+EDIT_WINDOW = 14 * 86400       # Feishu refuses edits to messages older than this
+MAX_QUESTIONS = 3
+CAPS = {"title": 24, "ask": 40, "option": 40, "about": 60, "now": 60, "headline": 40, "you": 60, "step": 40}
 
 # state -> (emoji, English word, Chinese tag, header colour)
 TASK_STATES = {
@@ -101,7 +121,10 @@ def env():
 
 
 def lark(cmd):
-    r = subprocess.run([CLI] + cmd, env=env(), capture_output=True, text=True, timeout=60)
+    try:
+        r = subprocess.run([CLI] + cmd, env=env(), capture_output=True, text=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        return None, '"network": lark-cli timed out after 60 s (the message may still have gone out)'
     try:
         out = json.loads(r.stdout)
     except json.JSONDecodeError:
@@ -111,24 +134,80 @@ def lark(cmd):
     return out.get("data") or {}, ""
 
 
-def send(bot, chat, card):
+def send(bot, chat, card, key=None):
+    """key: idempotency key, so a retry after a timeout cannot post the same message twice."""
     target = ["--user-id", chat] if chat.startswith("ou_") else ["--chat-id", chat]  # ou_: the bot's DM with that user
     return lark(["--profile", bot["profile"], "im", "+messages-send", "--as", "bot", *target,
-                 "--msg-type", "interactive", "--content", json.dumps(card, ensure_ascii=False)])
+                 "--msg-type", "interactive", "--content", json.dumps(card, ensure_ascii=False)]
+                + (["--idempotency-key", key] if key else []))
 
 
 def patch(bot, message_id, card):
     # lark-cli reads @file relative to the working directory only, so write the body next to it
     with tempfile.TemporaryDirectory() as d:
         (Path(d) / "body.json").write_text(json.dumps({"content": json.dumps(card, ensure_ascii=False)}))
-        r = subprocess.run([CLI, "--profile", bot["profile"], "api", "PATCH", f"/open-apis/im/v1/messages/{message_id}",
-                            "--as", "bot", "--data", "@body.json"],
-                           cwd=d, env=env(), capture_output=True, text=True, timeout=60)
+        try:
+            r = subprocess.run([CLI, "--profile", bot["profile"], "api", "PATCH",
+                                f"/open-apis/im/v1/messages/{message_id}", "--as", "bot", "--data", "@body.json"],
+                               cwd=d, env=env(), capture_output=True, text=True, timeout=60)
+        except subprocess.TimeoutExpired:
+            return False, '"network": edit timed out after 60 s'
     try:
         ok = json.loads(r.stdout).get("ok") is True
     except json.JSONDecodeError:
         ok = False
     return (ok and not r.returncode), (r.stderr or r.stdout).strip()
+
+
+def wake(bot_key, text):
+    """Start a turn of the bot: post in its Feishu DM as Neal (his lark-cli user identity), like feishu-trigger."""
+    chat = BOTS[bot_key]["chats"]["dm"]
+    if DRY_RUN:
+        print(f"[dry-run] wake {bot_key}: {text}")
+        return True
+    who_ = ["--profile", BOTS[bot_key]["user_profile"]] if BOTS[bot_key].get("user_profile") else []  # MedAir tenant
+    data, err = lark(who_ + ["im", "+messages-send", "--chat-id", chat, "--as", "user", "--msg-type", "text",
+                      "--content", json.dumps({"text": text}, ensure_ascii=False)])
+    if data is None:
+        print(f"could not wake {bot_key}:\n{err}", file=sys.stderr)
+    return data is not None
+
+
+CJK = re.compile(r"[\u3400-\u9fff]")
+
+
+def plain(what, raw, cap=None, min_cjk=0):
+    """Card text must be Chinese and short; titles must say what the thing is, not only its number."""
+    s = " ".join(str(raw).split())
+    cap = cap or CAPS.get(what)
+    if cap and len(s) > cap:
+        sys.exit(f"--{what} 太长（{len(s)} 字，上限 {cap}）：{s}\n只写手机上一眼要看到的那句，细节放 --text 或 --details")
+    if not CJK.search(s) and re.search(r"[A-Za-z]{3}", s):
+        sys.exit(f"--{what} 要用中文（飞书上只用中文）：{s}")
+    if min_cjk and len(CJK.findall(s)) < min_cjk:
+        sys.exit(f"--{what} 要用大白话说清是什么事，不能只写编号：{s!r}\n"
+                 "例：「视频进度条修复」而不是「#15」；编号放括号里，如「视频进度条修复（#15）」")
+    return s
+
+
+def quiet_now(now):
+    lt = time.localtime(now)
+    hm_ = (lt.tm_hour, lt.tm_min)
+    return hm_ >= QUIET[0] or hm_ < QUIET[1]
+
+
+def next_did(bot_key):
+    """Fixed decision numbers per bot (D1, D2, …), so Neal can answer 「D12 A」 when several are open."""
+    f = STATE_DIR.parent / f"ids-{bot_key}.json"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    with open(f.with_suffix(".lock"), "w") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        try:
+            n = json.loads(f.read_text()).get("next", 1)
+        except (OSError, ValueError):
+            n = 1
+        f.write_text(json.dumps({"next": n + 1}))
+    return f"D{n}"
 
 
 REC_MARK = r"\*|★|（推荐）|\(推荐\)|\(recommended\)"
@@ -148,7 +227,7 @@ def parse_option(raw):
     chips = [c.strip() for c in parts[2].split(",") if c.strip()] if len(parts) > 2 else []
     if not text:
         sys.exit(f"bad --option {raw!r}: no text after the letter")
-    return {"letter": letter, "rec": rec, "text": text, "chips": chips}
+    return {"letter": letter, "rec": rec, "text": plain("option", text), "chips": chips}
 
 
 def parse_fact(raw):
@@ -198,9 +277,11 @@ def open_questions(t):
 
 def parse_questions(asks, raw_options):
     """--ask once: options 'A*|…'. --ask several times: options carry the question number, '2A*|…'."""
-    asks = [" ".join(x.split()) for x in asks]
+    asks = [plain("ask", x) for x in asks]
     if raw_options and not asks:
         sys.exit("--option needs --ask")
+    if len(asks) > MAX_QUESTIONS:
+        sys.exit(f"一张卡最多 {MAX_QUESTIONS} 个问题；其余的等这几个定了再问")
     qs = [{"n": i, "ask": x, "options": []} for i, x in enumerate(asks, 1)]
     for raw in raw_options:
         o = parse_option(raw)
@@ -228,19 +309,35 @@ def rec_of(q):
 ALL_REC = ("都按建议", "按建议", "全按建议", "rec", "*")
 
 
-def parse_picks(raw, qs):
-    """'A' (one question), '1A 2B' (several; a subset is fine) or '都按建议' -> [(question, option)]."""
-    raw = raw.strip()
+def parse_picks(raw, qs, did=None):
+    """'A' (one question), '1A 2B' (several; a subset is fine) or '都按建议' -> [(question, option)].
+    A leading 'D12' is allowed when it is this card's number. Every token must parse; no question twice."""
+    tokens = [x for x in re.split(r"[\s,，、;；]+", raw.strip()) if x]
+    if tokens and re.fullmatch(r"[Dd]\d+", tokens[0]):
+        if did and tokens[0].upper() != did:
+            sys.exit(f"--decided {raw!r}: this card is {did}, not {tokens[0].upper()}")
+        tokens = tokens[1:]
     numbers = [q["n"] for q in qs]
-    if raw in ALL_REC:
+    if len(tokens) == 1 and tokens[0] in ALL_REC:
         picks = {q["n"]: rec_of(q) for q in qs}
         if None in picks.values():
             sys.exit("--decided 都按建议: not every open question has a recommended option")
-    elif len(numbers) == 1 and re.fullmatch(r"[A-Za-z]{1,2}", raw):
-        picks = {numbers[0]: raw.upper()}
+    elif len(numbers) == 1 and len(tokens) == 1 and re.fullmatch(r"[A-Za-z]{1,2}", tokens[0]):
+        picks = {numbers[0]: tokens[0].upper()}
     else:
-        picks = {int(n): letter.upper() for n, letter in re.findall(r"(\d)\s*([A-Za-z]{1,2})", raw)}
-        if not picks or set(picks) - set(numbers):
+        picks = {}
+        for tok in tokens:
+            m = re.fullmatch(r"(\d)([A-Za-z]{1,2})", tok)
+            if not m:
+                sys.exit(f"--decided {raw!r}: cannot read {tok!r}; answer open questions {numbers} as '1A 2B', "
+                         "or '都按建议'")
+            n = int(m.group(1))
+            if n in picks:
+                sys.exit(f"--decided {raw!r}: question {n} answered twice")
+            if n not in numbers:
+                sys.exit(f"--decided {raw!r}: question {n} is not open (open: {numbers})")
+            picks[n] = m.group(2).upper()
+        if not picks:
             sys.exit(f"--decided {raw!r}: answer open questions {numbers} as '1A 2B', or '都按建议'")
     out = []
     for q in qs:
@@ -252,14 +349,18 @@ def parse_picks(raw, qs):
     return out
 
 
-def answer_hint(qs):
+def answer_hint(qs, did=None):
+    """did is given when other question cards are open in the same chat: then the answer names the card."""
+    pre = f"{did} " if did else ""
     if len(qs) == 1:
         letters = [o["letter"] for o in qs[0]["options"]]
-        return f"回复 {' / '.join(letters)} 即可" if letters else "直接回复即可"
+        if not letters:
+            return f"直接回复{'（开头写 ' + did + '）' if did else ''}即可"
+        return "回复" + "或".join(f"「{pre}{x}」" for x in letters) if did else "回复 " + " 或 ".join(letters)
     example = " ".join(f"{q['n']}{rec_of(q) or (q['options'][0]['letter'] if q['options'] else '')}" for q in qs)
-    hint = f"逐条回复，如「{example}」"
+    hint = f"逐条回复，如「{pre}{example}」"
     if all(rec_of(q) for q in qs):
-        hint += "，或回复「都按建议」"
+        hint += f"，或回复「{pre}都按建议」"
     return hint
 
 
@@ -300,12 +401,44 @@ def picked_line(q, multi):
     return md(f"<font color='grey'>{head}</font>\n<font color='green'>**✓ {o['letter']}**</font> · {o['text']}")
 
 
-def render_decision(bot, t, now):
-    """The question card: its own message at the bottom of the chat, so the alert itself carries the question."""
+def default_note(t, now):
+    """How a default reads on the cards; never claims the bot has acted."""
+    if not t.get("default_ts") or not t.get("default_kind"):
+        return None  # older cards set defaults without Neal's authorisation: those are not acted on
+    if now >= t["default_ts"]:
+        return f"⏰ 到时未回复，已通知 bot 按{default_label(t)}执行；现在回复还能改"
+    return f"{hm(t['default_ts'])} 未回复按{default_label(t)}（已预先授权）"
+
+
+def decision_summary(t):
+    """The chat-list / lock-screen line: the question and what the options mean, about 60 characters."""
+    still = open_questions(t)
+    if len(still) > 1:
+        line = f"🔶 {len(still)} 件事等你定：" + "；".join(q["ask"] for q in still)
+        return line if len(line) <= 60 else line[:59] + "…"
+    q = still[0]
+    head = f"🔶 {q['ask']} "
+    opts = q["options"]
+    if not opts:
+        return head.strip()
+    room = max(6, (60 - len(head)) // len(opts) - 2)
+    cut = lambda x: x if len(x) <= room else x[:room - 1] + "…"
+    return head + "／".join(f"{o['letter']}{'★' if o['rec'] else ''}{cut(o['text'])}" for o in opts)
+
+
+def context_lines(t):
+    rows = [f"<font color='grey'>{label}</font>　{t[key]}" for key, label in (("about", "这是什么"), ("now", "现在"))
+            if t.get(key)]
+    return [md("\n".join(rows))] if rows else []
+
+
+def render_decision(bot, t, now, named=False):
+    """The question card: its own message at the bottom of the chat, so the alert itself carries the question.
+    named: other question cards are open in this chat, so the answer has to name this one (「D12 A」)."""
     qs, live = questions(t), bool(t.get("message_id"))
     multi = len(qs) > 1
     still = open_questions(t)
-    els = []
+    els = context_lines(t)
     if t.get("text") and not live:  # no progress card: the context goes here
         els.append(md(t["text"]))
     els += verdict_and_facts(t)
@@ -313,31 +446,27 @@ def render_decision(bot, t, now):
         if q.get("picked"):
             els.append(picked_line(q, multi))
             continue
-        els.append(md(f"**{q['n']}. {q['ask']}**" if multi else f"**{q['ask']}**"))
+        if multi:
+            els.append(md(f"**{q['n']}. {q['ask']}**"))
         els += [option_panel(o) for o in q["options"]]
-    how = f"<font color='grey'>↩ {answer_hint(still)}</font>"
-    if t.get("default_ts"):
-        if now >= t["default_ts"]:
-            how = (f"<font color='orange'>**⏰ {hm(t['default_ts'])} 前未回复，按{default_label(t)}执行。**</font>"
-                   f"现在回复还能改。")
-        else:
-            how += f"<font color='grey'> · {hm(t['default_ts'])} 未回复按{default_label(t)}</font>"
+    note = default_note(t, now)
+    how = f"<font color='grey'>↩ {answer_hint(still, t.get('did') if named else None)}"
+    if note and now >= t["default_ts"]:
+        how = f"<font color='orange'>**{note}**</font>"
+    else:
+        how += f" · {note}</font>" if note else " · 不回复就等着</font>"
     els.append(md(how))
-    els += folds(t)
+    els += folds(t, "q_details")
     where = f" · 进度在上方「{t['title']}」卡" if live else ""
-    els.append(footer(f"{bot['name']} · {hm(t['updated_ts'])}{where}"))
+    els.append(footer(f"{bot['name']} · {hm(t.get('asked_ts') or t['updated_ts'])}{where}"))
 
-    sub = [f"{len(still)} 件事等你定"] if len(still) > 1 else []
-    if t.get("default_ts") and now < t["default_ts"]:
+    title = f"🔶 {qs[0]['ask']}" if not multi else f"🔶 {t['title']}：{len(still)} 件事等你定"
+    sub = [bot["name"]] + ([f"决策 {t['did']}"] if t.get("did") else [])
+    if note and now < t["default_ts"]:
         sub.append(f"{hm(t['default_ts'])} 未回复按{default_label(t)}")
-    first = still[0]
-    summary = f"🔶 需要你定：{first['ask']}" if len(still) == 1 else f"🔶 {len(still)} 件事需要你定：{first['ask']} …"
-    if len(still) == 1 and rec_of(first):
-        summary += f" · 建议 {rec_of(first)}"
-    header = {"title": {"tag": "plain_text", "content": f"🔶 需要你定 · {t['title']}"}, "template": "yellow"}
-    if sub:
-        header["subtitle"] = {"tag": "plain_text", "content": " · ".join(sub)}
-    return {"schema": "2.0", "config": {"update_multi": True, "summary": {"content": summary}},
+    header = {"title": {"tag": "plain_text", "content": title}, "template": "yellow",
+              "subtitle": {"tag": "plain_text", "content": " · ".join(sub)}}
+    return {"schema": "2.0", "config": {"update_multi": True, "summary": {"content": decision_summary(t)}},
             "header": header, "body": {"elements": els, "vertical_spacing": "6px"}}
 
 
@@ -350,9 +479,12 @@ def render_closed(bot, t, qs, by, now):
     if dropped:
         els.append(md("<font color='grey'>" + "\n".join(f"– {q['ask']}（不用定了）" for q in dropped) + "</font>"))
     els.append(footer(f"{bot['name']} · {who(by) if answered else '已撤回'} · {hm(now)}"))
-    title = f"✅ 已定 · {t['title']}" if answered else f"不用定了 · {t['title']}"
+    what = qs[0]["ask"] if len(qs) == 1 else t["title"]
+    title = f"✅ 已定：{what}" if answered else f"不用定了：{what}"
+    sub = f"{bot['name']} · 决策 {t['did']}" if t.get("did") else bot["name"]
     return {"schema": "2.0", "config": {"update_multi": True, "summary": {"content": title}},
-            "header": {"title": {"tag": "plain_text", "content": title}, "template": "green" if answered else "grey"},
+            "header": {"title": {"tag": "plain_text", "content": title}, "template": "green" if answered else "grey",
+                       "subtitle": {"tag": "plain_text", "content": sub}},
             "body": {"elements": els, "vertical_spacing": "6px"}}
 
 
@@ -362,7 +494,9 @@ def waiting_line(t):
     if not still:
         return boxed([md("**⏸ 等你回复**")], "yellow-50", "6px 10px")
     more = f"（共 {len(still)} 件）" if len(still) > 1 else ""
-    return boxed([md(f"**⏸ 等你决定：**{still[0]['ask']}{more}\n<font color='grey'>问题和选项在下方决策卡</font>")],
+    where = ("问题和选项 08:30 发到下方" if t.get("ask_held") else "问题和选项在下方决策卡") + \
+            (f"（{t['did']}）" if t.get("did") else "")
+    return boxed([md(f"**⏸ 等你决定：**{still[0]['ask']}{more}\n<font color='grey'>{where}</font>")],
                  "yellow-50", "6px 10px")
 
 
@@ -372,10 +506,10 @@ def decided_element(d):
                      f"<font color='grey'> · {who(d['by'])}，{hm(d['at'])}</font>")], "green-50", "6px 10px")
 
 
-def folds(t):
-    """Collapsed panels at the bottom: evidence / logs, and the Chinese version."""
+def folds(t, key="details"):
+    """Collapsed panel at the bottom: evidence / logs (q_details: the question's own, gone with the question)."""
     out = []
-    for key, title in (("details", "证据和日志"), ("zh", "中文")):
+    for key, title in ((key, "证据和日志"),):
         if t.get(key):
             out.append({"tag": "collapsible_panel", "expanded": False,
                         "header": {"title": {"tag": "markdown", "content": f"<font color='blue'>{title}</font>"},
@@ -397,7 +531,7 @@ def parse_step(raw):
     m = re.match(r"\s*(done|run|todo|fail|skip)\s*:\s*(.+)", raw, re.S)
     if not m:
         sys.exit(f"bad --step {raw!r}; write it as 'STATE: text' with STATE in {sorted(STEP_STATES)}")
-    return {"state": m.group(1), "text": " ".join(m.group(2).split())}
+    return {"state": m.group(1), "text": plain("step", m.group(2))}
 
 
 def task_file(bot_key, task):
@@ -550,7 +684,7 @@ def render_task(bot, t, now):
         head.append(f"用时 {span(t['updated_ts'] - t['started_ts'])} · {hm(t['updated_ts'])} 结束")
     if deciding:
         if t.get("default_ts"):
-            head.append(f"⏰ 已到默认时间，按{default_label(t)}" if now >= t["default_ts"]
+            head.append(f"⏰ 到时未回复，已通知 bot 按{default_label(t)}" if now >= t["default_ts"]
                         else f"⏱ {hm(t['default_ts'])} 未回复按{default_label(t)}")
         elif not open_questions(t):
             head.append("等你回复")
@@ -614,13 +748,9 @@ def ping(bot, message_id, text):
         print(f"ping failed (card itself is updated):\n{err}", file=sys.stderr)
 
 
-PINGS = {  # a question needs no ping: its card is a new message
-    "done": "✅ 已完成：{title}",
-    "failed": "❌ 已中止：{title}",
-    "decide": "🔶 需要你定：{title}，直接回复即可",
-}
-
-DECISION_KEYS = ("ask", "options", "questions", "verdict", "facts", "default_letter", "default_ts", "default_pinged")
+# everything that belongs to one question card; dropped when it closes or a new question replaces it
+DECISION_KEYS = ("ask", "options", "questions", "verdict", "facts", "default_letter", "default_ts", "default_pinged",
+                 "default_kind", "about", "now", "q_details", "did", "asked_ts", "ask_held")
 
 
 def parse_default(raw, qs, now):
@@ -635,7 +765,19 @@ def parse_default(raw, qs, now):
     elif len(qs) != 1 or letter not in [o["letter"] for o in qs[0]["options"]]:
         sys.exit(f"--default {letter}: use 建议@TIME with several questions, or a letter of the one question")
     ts = parse_eta(m.group(2), now)
-    return letter, ts + 86400 if ts <= now else ts  # a deadline already passed today means tomorrow
+    ts = ts + 86400 if ts <= now else ts  # a deadline already passed today means tomorrow
+    if quiet_now(ts):
+        sys.exit(f"--default {hm(ts)} 落在免打扰时段（23:00–08:30）里；改到 08:30 之后")
+    return letter, ts
+
+
+def default_allowed(bot_key, kind):
+    """Neal lists in config/feishu-defaults.json which kinds of reversible action a bot may take unanswered."""
+    try:
+        allowed = json.loads(DEFAULTS_FILE.read_text()).get("allowed") or []
+    except (OSError, ValueError):
+        allowed = []
+    return any(x.get("bot") == bot_key and x.get("kind") == kind for x in allowed)
 
 
 def moved_stub(t, now):
@@ -650,8 +792,29 @@ def has_live_card(t):
     return bool(t.get("steps") or t.get("message_id") or not t.get("solo"))
 
 
-def publish(bot, t, now, path):
-    """Edit the progress card if it is open, else (or if the edit fails) send a new one. Returns True on success."""
+def edit_lost(t, err, now):
+    """True when the card can no longer be edited (too old, recalled, deleted): only then is a new card right.
+    Any other failure (network, rate limit, bad card) must not send a duplicate."""
+    age = now - (t.get("sent_ts") or t.get("started_ts") or now)
+    if '"network"' in err:
+        return False
+    return age >= EDIT_WINDOW or bool(
+        re.search(r"recall|withdr|deleted|not.?exist|not.?found|230011|231003", err, re.I))
+
+
+def patch_or_queue(bot, path, t, message_id, card):
+    """Edit a card; if Feishu refuses for now, keep the edit in the task so --reap retries it."""
+    ok, err = patch(bot, message_id, card)
+    if not ok:
+        print(f"edit of {message_id} failed, --reap will retry:\n{err}", file=sys.stderr)
+        t.setdefault("retry_patches", []).append({"id": message_id, "card": card})
+        save(path, t)
+    return ok
+
+
+def publish(bot, t, now, path, hold=False):
+    """Edit the progress card; send it only if there is none yet (or it can no longer be edited).
+    hold: quiet hours, so a new card waits for the first --reap after 08:30. Returns True on success."""
     if not has_live_card(t):
         save(path, t)
         return True
@@ -661,52 +824,132 @@ def publish(bot, t, now, path):
         if ok:
             save(path, t)
             return True
-        if '"network"' in err:
-            # Feishu unreachable: a new card now would duplicate this one once the network is back
-            print(f"edit failed (network), card unchanged; run the same command again later:\n{err}", file=sys.stderr)
+        if not edit_lost(t, err, now):
+            print(f"edit failed, card unchanged; run the same command again later:\n{err}", file=sys.stderr)
             return False
-        # cards older than 14 days, or deleted, cannot be edited: fall back to a new card
-        print(f"edit failed, sending a new card instead:\n{err}", file=sys.stderr)
+        print(f"card can no longer be edited, sending a new one:\n{err}", file=sys.stderr)
+        t.pop("message_id", None)
+    if hold:
+        t["held"] = True
+        save(path, t)
+        print(f"quiet hours: card held, goes out after 08:30 ({t['state']})")
+        return True
     data, err = send(bot, t["chat"], card)
     if data is None:
         print(f"push failed:\n{err}", file=sys.stderr)
         return False
     t["message_id"] = data.get("message_id")
     t["chat"] = data.get("chat_id") or t["chat"]
+    t["sent_ts"] = now
+    t.pop("held", None)
     save(path, t)
     return True
 
 
-def send_question(bot, t, now, path, replace=None):
-    """Send the question card as a new message (this is what rings Neal's phone); shrink an older copy."""
-    data, err = send(bot, t["chat"], render_decision(bot, t, now))
+def other_question_cards(bot_key, t):
+    """Other open question cards in the same chat: (path, task) pairs."""
+    out = []
+    for p in STATE_DIR.glob(f"{bot_key}__*.json"):
+        try:
+            o = json.loads(p.read_text())
+        except (OSError, ValueError):
+            continue
+        if (o.get("state") == "decide" and o.get("ask_msg") and o.get("chat") == t.get("chat")
+                and o.get("ask_msg") != t.get("ask_msg") and o.get("did") != t.get("did")):
+            out.append((p, o))
+    return out
+
+
+def send_question(bot_key, bot, t, now, path, replace=None):
+    """Send the question card as a new message (this is what rings Neal's phone); shrink an older copy after."""
+    others = other_question_cards(bot_key, t)
+    key = t.setdefault("ask_key", f"fp-q-{uuid.uuid4().hex}")
+    data, err = send(bot, t["chat"], render_decision(bot, t, now, named=bool(others)), key)
     if data is None:
-        print(f"question card failed:\n{err}", file=sys.stderr)
+        print(f"question card failed, --reap will retry:\n{err}", file=sys.stderr)
+        t["ask_held"] = True
+        save(path, t)
         return False
     t["ask_msg"] = data.get("message_id")
     t["chat"] = data.get("chat_id") or t["chat"]
+    t.pop("ask_held", None)
+    t.pop("ask_key", None)
     save(path, t)
     if replace:
-        patch(bot, replace, moved_stub(t, now))
+        patch_or_queue(bot, path, t, replace, moved_stub(t, now))
+    for op, _ in others:  # several cards open now: each answer must name its card (「D12 A」)
+        with open(op.with_suffix(".lock"), "w") as fh:
+            try:
+                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                continue  # that task is being changed right now; it re-renders its own card
+            o = json.loads(op.read_text())
+            if o.get("state") == "decide" and o.get("ask_msg"):
+                patch(bot, o["ask_msg"], render_decision(bot, o, now, named=True))
+    return True
+
+
+def result_card(bot, t, now):
+    """Sent (rings) when a task ends with something Neal asked for, or fails. First line: what he has to do."""
+    ok = t["state"] == "done"
+    headline = t.get("headline") or (f"{t['title']}已完成" if ok else f"{t['title']}没做完")
+    els = []
+    if t.get("you"):
+        els.append(md(f"**待你：{t['you']}**"))
+    elif ok:
+        els.append(md("**不用你动手**"))
+    if t.get("text"):
+        els.append(md(t["text"]))
+    els += folds(t)
+    els.append(footer(f"{bot['name']} · {t['title']}"))
+    sub = f"用时 {span(t['updated_ts'] - t['started_ts'])} · {hm(t['updated_ts'])}"
+    summary = f"{'✅' if ok else '❌'} {headline}" + (f" · 待你：{t['you']}" if t.get("you") else "")
+    return {"schema": "2.0", "config": {"update_multi": True, "summary": {"content": summary[:80]}},
+            "header": {"title": {"tag": "plain_text", "content": f"{'✅' if ok else '❌'} {headline}"},
+                       "subtitle": {"tag": "plain_text", "content": sub}, "template": "green" if ok else "red"},
+            "body": {"elements": els, "vertical_spacing": "6px"}}
+
+
+def send_result(bot, t, now, path, hold=False):
+    if hold:
+        t["result_held"] = True
+        save(path, t)
+        print("quiet hours: result card held, goes out after 08:30")
+        return True
+    key = t.setdefault("result_key", f"fp-r-{uuid.uuid4().hex}")
+    data, err = send(bot, t["chat"], result_card(bot, t, now), key)
+    if data is None:
+        print(f"result card failed, --reap will retry:\n{err}", file=sys.stderr)
+        t["result_held"] = True
+        save(path, t)
+        return False
+    t.pop("result_held", None)
+    t.pop("result_key", None)
+    save(path, t)
+    print(f"result card {data.get('message_id')}")
     return True
 
 
 def run_task(a, bot_key, bot, body):
     path = task_file(bot_key, a.task)
-    with locked(path):
+    with contextlib.nullcontext() if a.dry_run else locked(path):
         old = json.loads(path.read_text()) if path.exists() else None
         fresh = old is None or old.get("state") not in OPEN
         t = {} if fresh else dict(old)
         now = time.time()
+        if fresh and old and old.get("result_held") and not a.dry_run:
+            hold_plain(bot_key, old["chat"], result_card(bot, old, old["updated_ts"]))  # keep the old result
 
         if fresh and not a.title:
             sys.exit(f"--task {a.task}: first call needs --title")
         if a.title:
-            t["title"] = " ".join(a.title.split())
+            t["title"] = plain("title", a.title, min_cjk=4)
         before = t.get("state")
-        new_qs = parse_questions(a.ask, a.option) if a.ask else None
         if a.option and not a.ask:
             sys.exit("--option needs --ask")
+        new_qs = parse_questions(a.ask, a.option) if a.ask else None
+        if new_qs and not a.about:
+            sys.exit("--ask 需要 --about：一句大白话说清这是什么事，让一天没看这个项目的人也能看懂")
         cur = next((i for i, s in enumerate(t.get("steps") or [], 1) if s["state"] in ("run", "fail")), None)
 
         asked = questions(t) if before == "decide" else []
@@ -716,7 +959,7 @@ def run_task(a, bot_key, bot, body):
             if not still:
                 sys.exit(f"--decided: task {a.task} has no open question")
             t["questions"] = asked  # numbered copy, also for older state files
-            for q, o in parse_picks(a.decided, still):
+            for q, o in parse_picks(a.decided, still, t.get("did")):
                 q["picked"] = o["letter"]
                 t.setdefault("decisions", []).append(
                     {"letter": o["letter"], "text": o["text"], "ask": q["ask"] if len(asked) > 1 else None,
@@ -752,44 +995,69 @@ def run_task(a, bot_key, bot, body):
 
         # what happens to an earlier question card: closed (answered / dropped), replaced, or kept
         closing = ask_msg if ask_msg and (t["state"] != "decide" or new_qs) else None
-        closed_qs = [dict(q) for q in questions(t)] if closing else []
+        closed_t, closed_qs = (dict(t), [dict(q) for q in questions(t)]) if closing else (None, [])
         if new_qs or t["state"] != "decide":
             for k in DECISION_KEYS + ("ask_msg",):
                 t.pop(k, None)
         if new_qs:
             t["questions"] = new_qs
+            t["did"] = "D?" if a.dry_run else next_did(bot_key)
+            t["asked_ts"] = now
+            if a.details is not None:
+                t["q_details"] = a.details.strip() or None
+        elif a.details is not None:
+            t["details"] = a.details.strip() or None
+        if t["state"] == "decide":
+            if a.about is not None:
+                t["about"] = plain("about", a.about)
+            if a.now is not None:
+                t["now"] = plain("now", a.now) if a.now.strip() else None
         if a.verdict is not None:
-            t["verdict"] = a.verdict.strip()
+            t["verdict"] = plain("verdict", a.verdict, cap=60) if a.verdict.strip() else None
         if a.fact:
             t["facts"] = [parse_fact(f) for f in a.fact]
         if a.default is not None:
             if not open_questions(t):
                 sys.exit("--default needs an open question")
+            if not a.default_kind or not default_allowed(bot_key, a.default_kind):
+                sys.exit("没人回复时 bot 默认是等着。只有 Neal 在 config/feishu-defaults.json 里给这个 bot 预先授权过的"
+                         "（可撤回的）那类动作，才能用 --default，并用 --default-kind 写明是哪一类。")
             t["default_letter"], t["default_ts"] = parse_default(a.default, open_questions(t), now)
+            t["default_kind"] = a.default_kind
             t.pop("default_pinged", None)
-        for key in ("zh", "details"):
-            val = getattr(a, key)
-            if val is not None:
-                t[key] = val.strip() if val.strip() else None
+        if a.headline is not None:
+            t["headline"] = plain("headline", a.headline)
+        if a.you is not None:
+            t["you"] = plain("you", a.you) if a.you.strip() else None
         if fresh:
             t["chat"] = bot["chats"].get(a.to, a.to)
             if not t["chat"].startswith(("oc_", "ou_")):
                 sys.exit(f"unknown target {a.to!r}; use one of {sorted(bot['chats'])} or an oc_ chat id / ou_ user id")
             t["started_ts"] = now
         t["updated_ts"] = now
-        t.pop("overdue_pinged", None)
+        if not overdue(t, now):
+            t.pop("overdue_pinged", None)  # late again later means a new warning; still late means no repeat
 
+        ends = t["state"] in ("done", "failed") and t["state"] != before
+        wants_result = ends and not a.no_ping and (t["state"] == "failed" or a.notify)
         if a.dry_run:
             if has_live_card(t):
                 print(json.dumps(render_task(bot, t, now), ensure_ascii=False, indent=1))
             if t["state"] == "decide" and questions(t):
                 print(json.dumps(render_decision(bot, t, now), ensure_ascii=False, indent=1))
+            if wants_result:
+                print(json.dumps(result_card(bot, t, now), ensure_ascii=False, indent=1))
             return 0
 
-        old_id = t.pop("message_id", None) if a.repost and not fresh and has_live_card(old) else None
-        if not publish(bot, t, now, path):
+        hold = quiet_now(now) and not a.urgent
+        if a.repost and old and now - (old.get("sent_ts") or old.get("started_ts") or now) < EDIT_WINDOW - 86400:
+            sys.exit("--repost 只用于超过 13 天、快不能改的卡；问进度时回一条短文字，并照常更新卡片")
+        old_id = t.pop("message_id", None) if a.repost and not hold and not fresh and has_live_card(old) else None
+        if not publish(bot, t, now, path, hold):
+            if old_id:
+                t["message_id"] = old_id
             return 1  # state file still points at the old card
-        if old_id:
+        if old_id and t.get("message_id"):
             ok, err = patch(bot, old_id, moved_stub(t, now))
             if not ok:
                 print(f"new card sent, but the old one could not be shrunk:\n{err}", file=sys.stderr)
@@ -797,55 +1065,138 @@ def run_task(a, bot_key, bot, body):
         elif t.get("message_id"):
             print(f"{'pushed' if fresh else 'updated'} live card {t['message_id']} ({t['state']})")
 
-        if closing:
-            by = a.decided_by if a.decided else None
-            patch(bot, closing, render_closed(bot, t, closed_qs, by, now) if not new_qs or a.decided
-                  else moved_stub(t, now))
         if t["state"] == "decide" and questions(t):
-            if new_qs or not t.get("ask_msg") or a.repost:
+            if new_qs or a.repost or not (t.get("ask_msg") or t.get("ask_held")):
                 old_q = t.get("ask_msg") if a.repost else None
-                if not send_question(bot, t, now, path, replace=old_q):
+                if hold:
+                    t["ask_held"] = True
+                    save(path, t)
+                    print(f"quiet hours: question card {t.get('did')} held, goes out after 08:30")
+                elif not send_question(bot_key, bot, t, now, path, replace=old_q):
+                    if closing:
+                        patch_or_queue(bot, path, t, closing, moved_stub(t, now))
                     return 1
-                print(f"question card {t['ask_msg']} ({len(open_questions(t))} open)")
-            else:
-                patch(bot, t["ask_msg"], render_decision(bot, t, now))
-                print(f"updated question card {t['ask_msg']} ({len(open_questions(t))} open)")
-
-        quiet = a.no_ping or (t["state"] == "decide" and questions(t))
-        if t["state"] in PINGS and t["state"] != before and not quiet:
-            ping(bot, t.get("message_id"), PINGS[t["state"]].format(title=t["title"]))
+                else:
+                    print(f"question card {t['did']} {t['ask_msg']} ({len(open_questions(t))} open)")
+            elif t.get("ask_msg"):
+                named = bool(other_question_cards(bot_key, t))
+                patch_or_queue(bot, path, t, t["ask_msg"], render_decision(bot, t, now, named=named))
+                print(f"updated question card {t.get('did')} {t['ask_msg']} ({len(open_questions(t))} open)")
+        if closing:  # only after the new question card is out
+            by = a.decided_by if a.decided else None
+            patch_or_queue(bot, path, t, closing, render_closed(bot, closed_t, closed_qs, by, now)
+                           if not new_qs or a.decided else moved_stub(t, now))
+        if wants_result and not send_result(bot, t, now, path, hold):
+            return 1
         return 0
 
 
 def reap():
-    """Run by a timer: flag overdue progress cards, and questions whose default time has come, once each."""
+    """Run by a timer: send cards held over quiet hours, wake bots whose pre-authorised default has come,
+    and flag overdue progress cards (once each). Nothing rings in quiet hours. --dry-run only reports."""
     now = time.time()
+    quiet = quiet_now(now)
+    if not quiet:
+        flush_held(now)
     for path in sorted(STATE_DIR.glob("*__*.json")):
-        bot_key = path.stem.split("__", 1)[0]
+        bot_key, task = path.stem.split("__", 1)
         if bot_key not in BOTS:
             continue
-        with locked(path):
+        with contextlib.nullcontext() if DRY_RUN else locked(path):
             t = json.loads(path.read_text())
             bot = BOTS[bot_key]
+            if t.get("retry_patches") and not DRY_RUN:
+                left = [r for r in t["retry_patches"] if not patch(bot, r["id"], r["card"])[0]]
+                t["retry_patches"] = left or None
+                save(path, t)
+            held = [k for k in ("held", "ask_held", "result_held") if t.get(k)]
+            if held and not quiet:
+                if DRY_RUN:
+                    print(f"[dry-run] would send held {held}: {path.stem}")
+                else:
+                    if t.get("held"):
+                        if t.get("state") in OPEN:
+                            publish(bot, t, now, path)
+                        else:
+                            t.pop("held")  # finished overnight: routine, the brief lists it
+                            save(path, t)
+                    if t.get("ask_held") and t.get("state") == "decide":
+                        send_question(bot_key, bot, t, now, path)
+                    if t.get("result_held"):
+                        send_result(bot, t, now, path)
+                    print(f"sent held {held}: {path.stem}")
             if (t.get("state") == "decide" and t.get("default_ts") and now >= t["default_ts"]
-                    and not t.get("default_pinged")):
-                # the bot acts on the default on its next turn; this only tells Neal and marks the cards
+                    and not t.get("default_pinged") and default_allowed(bot_key, t.get("default_kind"))):
+                if quiet:
+                    continue
+                qs = open_questions(t)
+                pick = default_label(t) if t["default_letter"] != "*" else "都按建议"
+                what = "；".join(f"{q['ask']} → {rec_of(q) if t['default_letter'] == '*' else t['default_letter']}"
+                                for q in qs)
+                text = (f"【到时默认】决策 {t.get('did', '')}（{t['title']}）{hm(t['default_ts'])} 前 Neal 没回复，"
+                        f"按预先授权的默认执行：{what}。做完后运行 feishu-push --as {bot_key} --task {task} "
+                        f"--decided {pick} --decided-by default 关卡；做不了就在这里说明原因，不要假装已执行。")
+                if DRY_RUN:
+                    print(f"[dry-run] default due: {path.stem}\n  wake: {text}")
+                    continue
                 t["default_pinged"] = now
-                if publish(bot, t, now, path):
-                    target = t.get("ask_msg") or t.get("message_id")
-                    if t.get("ask_msg"):
-                        patch(bot, t["ask_msg"], render_decision(bot, t, now))
-                    ping(bot, target, f"⏰ {hm(t['default_ts'])} 前未回复，按{default_label(t)}执行；现在回复还能改。")
-                    print(f"default due: {path.stem}")
+                save(path, t)  # one wake per default, whatever happens to the card edits below
+                if publish(bot, t, now, path) and t.get("ask_msg"):
+                    patch(bot, t["ask_msg"], render_decision(bot, t, now,
+                                                             named=bool(other_question_cards(bot_key, t))))
+                if not wake(bot_key, text):
+                    ping(bot, t.get("ask_msg") or t.get("message_id"),
+                         "⏰ 到时没回复，但没能叫醒 bot；直接回复这张卡即可")
+                print(f"default due, bot woken: {path.stem}")
                 continue
             late = overdue(t, now)
-            if not late or t.get("overdue_pinged"):
+            if not late or t.get("overdue_pinged") or quiet:
+                continue  # in quiet hours the warning waits for the morning
+            if DRY_RUN:
+                print(f"[dry-run] overdue: {path.stem}: {late}")
                 continue
             t["overdue_pinged"] = now
+            save(path, t)
             if publish(bot, t, now, path):
-                ping(bot, t.get("message_id"), f"⚠️ 已超时：{t['title']}，{late}")
+                ping(bot, t.get("message_id"), f"⚠️ {t['title']}超时了：{late}，bot 可能卡住了")
                 print(f"overdue: {path.stem}")
     return 0
+
+
+def held_dir():
+    return STATE_DIR.parent / "held"
+
+
+def hold_plain(bot_key, chat, card):
+    d = held_dir()
+    d.mkdir(parents=True, exist_ok=True)
+    f = d / f"{time.time():.3f}-{bot_key}-{uuid.uuid4().hex[:8]}.json"
+    tmp = f.with_suffix(".tmp")
+    tmp.write_text(json.dumps({"bot": bot_key, "chat": chat, "card": card, "key": f"fp-h-{uuid.uuid4().hex}"},
+                              ensure_ascii=False))
+    tmp.replace(f)
+    print(f"quiet hours: message held, goes out after 08:30 ({f.name})")
+
+
+def flush_held(now):
+    if not held_dir().exists():
+        return
+    with contextlib.nullcontext() if DRY_RUN else locked(held_dir() / "flush"):
+        for f in sorted(held_dir().glob("*.json")):
+            flush_one(f)
+
+
+def flush_one(f):
+    m = json.loads(f.read_text())
+    if DRY_RUN:
+        print(f"[dry-run] would send held message {f.name}")
+        return
+    data, err = send(BOTS[m["bot"]], m["chat"], m["card"], m.get("key"))
+    if data is None:
+        print(f"held message {f.name} still not sent:\n{err}", file=sys.stderr)
+        return
+    f.unlink(missing_ok=True)
+    print(f"sent held message {f.name}")
 
 
 @contextlib.contextmanager
@@ -862,46 +1213,156 @@ def save(path, t):
     tmp.replace(path)
 
 
+def all_tasks():
+    for p in sorted(STATE_DIR.glob("*__*.json")):
+        bot_key, task = p.stem.split("__", 1)
+        if bot_key in BOTS:
+            try:
+                yield bot_key, task, json.loads(p.read_text())
+            except (OSError, ValueError):
+                continue
+
+
 def list_tasks(bot_key):
     now = time.time()
     rows = []
-    for p in sorted(STATE_DIR.glob(f"{bot_key}__*.json")):
-        t = json.loads(p.read_text())
-        if t.get("state") in OPEN:
-            steps = t.get("steps") or []
-            done = sum(s["state"] in ("done", "skip") for s in steps)
-            eta = hm(t["eta_ts"]) if t.get("eta_ts") else "-"
-            flag = "\tOVERDUE" if overdue(t, now) else ""
-            if t["state"] == "decide":
-                flag += f"\t{len(open_questions(t))} open question(s)"
-            if t["state"] == "decide" and t.get("default_ts"):
-                flag += (f"\tDEFAULT-DUE {t['default_letter']}" if now >= t["default_ts"]
-                         else f"\tdefault {t['default_letter']} at {hm(t['default_ts'])}")
-            rows.append(f"{p.stem.split('__', 1)[1]}\t{t['state']}\t{t['title']}\t{done}/{len(steps)}\tETA {eta}"
-                        f"\tupdated {hm(t['updated_ts'])}{flag}")
+    for k, task, t in all_tasks():
+        if k != bot_key or t.get("state") not in OPEN:
+            continue
+        steps = t.get("steps") or []
+        done = sum(s["state"] in ("done", "skip") for s in steps)
+        eta = hm(t["eta_ts"]) if t.get("eta_ts") else "-"
+        flag = "\tOVERDUE" if overdue(t, now) else ""
+        if t["state"] == "decide":
+            flag += f"\t{t.get('did', '')} {len(open_questions(t))} open question(s)"
+        if t["state"] == "decide" and t.get("default_ts") and default_allowed(bot_key, t.get("default_kind")):
+            flag += (f"\tDEFAULT-DUE {t['default_letter']} (act on it, then --decided … --decided-by default)"
+                     if now >= t["default_ts"] else f"\tdefault {t['default_letter']} at {hm(t['default_ts'])}")
+        rows.append(f"{task}\t{t['state']}\t{t['title']}\t{done}/{len(steps)}\tETA {eta}"
+                    f"\tupdated {hm(t['updated_ts'])}{flag}")
     print("\n".join(rows) if rows else "no open live cards")
     return 0
 
 
+def snapshot_file():
+    return STATE_DIR.parent / "pending-snapshot.json"
+
+
 def list_pending():
-    """Every open question of every bot, oldest first: for the Assistant's brief and 「有什么等我定的」."""
+    """Every open question card of every bot, oldest first, numbered #1 #2 … for the brief.
+    Numbers stay put through the day, so 「#2 A」 still means the same card after a later --pending."""
+    snapshot_file().parent.mkdir(parents=True, exist_ok=True)
+    with contextlib.nullcontext() if DRY_RUN else locked(snapshot_file()):
+        return _list_pending()
+
+
+def _list_pending():
     now = time.time()
-    rows = []
-    for p in STATE_DIR.glob("*__*.json"):
-        bot_key, task = p.stem.split("__", 1)
-        if bot_key not in BOTS:
-            continue
-        t = json.loads(p.read_text())
-        if t.get("state") != "decide":
-            continue
-        for q in open_questions(t) or [{"n": 1, "ask": "（等你回复）", "options": []}]:
-            extra = f"建议 {rec_of(q)}" if rec_of(q) else ""
-            if t.get("default_ts"):
-                extra += (" · " if extra else "") + (f"已过 {hm(t['default_ts'])}，按{default_label(t)}" if now >= t["default_ts"]
-                                                     else f"{hm(t['default_ts'])} 未回复按{default_label(t)}")
-            rows.append((t["updated_ts"], f"{BOTS[bot_key]['name']}\t{task}\t{t['title']}\t{q['ask']}\t{extra}"
-                                          f"\t等了 {span(now - t['updated_ts'])}"))
+    day = time.strftime("%Y-%m-%d", time.localtime(now))
+    try:
+        snap = json.loads(snapshot_file().read_text())
+    except (OSError, ValueError):
+        snap = {}
+    old_items = snap.get("items", []) if snap.get("day") == day else []
+    # a number means one card for the whole day, even after it closes, so 「#2」 never points at a newer card
+    known = {(i["bot"], i["task"], i["did"]): i["k"] for i in old_items}
+    cards = sorted((t.get("asked_ts") or t["updated_ts"], bot_key, task, t) for bot_key, task, t in all_tasks()
+                   if t.get("state") == "decide")
+    items, rows, top = list(old_items), [], max(known.values(), default=0)
+    for asked, bot_key, task, t in cards:
+        key = (bot_key, task, t.get("did", ""))
+        if key not in known:
+            top += 1
+            known[key] = top
+            items.append({"k": top, "bot": bot_key, "task": task, "did": t.get("did", "")})
+        k = known[key]
+        qs = open_questions(t) or [{"n": 1, "ask": "（等你回复）", "options": []}]
+        multi = len(qs) > 1
+        asks = "；".join((f"{q['n']}. " if multi else "") + q["ask"]
+                        + "（" + " / ".join(f"{o['letter']}{'★' if o['rec'] else ''} {o['text']}" for o in q["options"])
+                        + "）" * bool(q["options"]) for q in qs)
+        extra = []
+        if t.get("about"):
+            extra.append(f"这是什么：{t['about']}")
+        note = default_note(t, now)
+        if note:
+            extra.append(note)
+        if t.get("ask_held"):
+            extra.append("卡片 08:30 后才发")
+        rows.append((k, f"#{k}\t{BOTS[bot_key]['name']}\t{t.get('did', '')}\t{t['title']}\t{asks}"
+                        f"\t等了 {span(now - asked)}" + "".join(f"\t{x}" for x in extra)))
+    if not DRY_RUN:
+        snapshot_file().parent.mkdir(parents=True, exist_ok=True)
+        save(snapshot_file(), {"day": day, "items": items})
     print("\n".join(r for _, r in sorted(rows)) if rows else "nothing waiting on Neal")
+    return 0
+
+
+def answer_from_brief(raw, demo):
+    """'#1 A #2 1A 2B' from Neal in the Assistant chat: close each card as his answer, then wake its bot."""
+    try:
+        snap = json.loads(snapshot_file().read_text())
+    except (OSError, ValueError):
+        sys.exit("no --pending list yet; run feishu-push --pending first")
+    if snap.get("day") != time.strftime("%Y-%m-%d"):
+        sys.exit("the numbered list is from another day; run feishu-push --pending again and answer by the new numbers")
+    by_k = {i["k"]: i for i in snap["items"]}
+    parts = re.findall(r"#\s*(\d+)\s*([^#]+)", raw)
+    if not parts or re.sub(r"#\s*\d+\s*[^#]+", "", raw).strip():
+        sys.exit(f"--answer {raw!r}: write it as '#1 A #2 1A 2B' (or '#3 都按建议')")
+    rc = 0
+    me = str(Path(__file__).resolve())
+    for k, ans in parts:
+        item = by_k.get(int(k))
+        if not item:
+            print(f"#{k}: not on today's list", file=sys.stderr)
+            rc = 1
+            continue
+        ans = ans.strip()
+        cmd = [me, "--as", item["bot"], "--task", item["task"], "--decided", f"{item['did']} {ans}".strip(),
+               "--decided-by", "Neal（早报里回复）"] + (["--demo"] if demo else []) + (["--dry-run"] if DRY_RUN else [])
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        if r.returncode:
+            print(f"#{k}: {r.stderr.strip() or r.stdout.strip()}", file=sys.stderr)
+            rc = 1
+            continue
+        t = json.loads(task_file(item["bot"], item["task"]).read_text())
+        ds = [d for d in t.get("decisions") or [] if d.get("by") == "Neal（早报里回复）"]
+        last = max((d["at"] for d in ds), default=None)
+        chosen = "；".join(f"{d['letter']}（{d['text']}）" for d in ds if d["at"] == last) if not DRY_RUN else ans
+        left = open_questions(t) if t.get("state") == "decide" else []
+        tail = (f"还有 {len(left)} 个问题没答，卡片还开着；先按答了的接着做。" if left
+                else "卡片已关，请按这个接着做。")
+        text = f"【早报代答】决策 {item['did']}（{t['title']}）：Neal 在早报里回复了「{ans}」，即 {chosen}。{tail}"
+        if demo:
+            print(f"#{k}: answered (demo, bot not woken): {text}")
+        elif wake(item["bot"], text):
+            print(f"#{k}: answered, {item['bot']} woken")
+        else:
+            print(f"#{k}: answered and the card is updated, but {item['bot']} could not be woken; "
+                  f"tell Neal to say 「按 {item['did']} 的答复接着做」 in that bot's chat", file=sys.stderr)
+            rc = 1
+    return rc
+
+
+def list_recent():
+    """For the brief: what finished or failed in the last 24 h, and what is still running."""
+    now = time.time()
+    ended, running = [], []
+    for bot_key, task, t in all_tasks():
+        name = BOTS[bot_key]["name"]
+        if t.get("state") in ("done", "failed") and now - t["updated_ts"] < 86400:
+            ended.append((t["updated_ts"], f"{'✅' if t['state'] == 'done' else '❌'}\t{name}\t{t['title']}"
+                          f"\t{t.get('headline') or ''}\t{hm(t['updated_ts'])} 结束"
+                          + (f"\t待你：{t['you']}" if t.get("you") else "")))
+        elif t.get("state") == "running" and has_live_card(t):
+            late = overdue(t, now)
+            running.append((t["started_ts"], f"{'⚠️' if late else '⏳'}\t{name}\t{t['title']}"
+                            + (f"\t{late}" if late else f"\t预计 {hm(t['eta_ts'])}" if t.get("eta_ts") else "")))
+    print("ended in the last 24 h:")
+    print("\n".join(r for _, r in sorted(ended)) or "none")
+    print("running:")
+    print("\n".join(r for _, r in sorted(running)) or "none")
     return 0
 
 
@@ -909,50 +1370,71 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--as", dest="bot", choices=sorted(BOTS))
     ap.add_argument("--to", default="dm", help="dm, patrol, an oc_ chat id the bot is in, or an ou_ user id (DM)")
-    ap.add_argument("--title", help="card header (required on the first call of a --task)")
+    ap.add_argument("--title", help="card header in plain words, <= 24 chars (required on the first call of a --task)")
     g = ap.add_mutually_exclusive_group()
     g.add_argument("--text")
     g.add_argument("--file")
     ap.add_argument("--ask", action="append", default=[],
-                    help="a question for Neal; repeat for several (their options then start with the number: '2A*|…')")
+                    help="a question for Neal, <= 40 chars; repeat for several (max 3; options then start with the "
+                         "number: '2A*|…')")
+    ap.add_argument("--about", help="decision: 这是什么, one plain line (required with --ask)")
+    ap.add_argument("--now", help="decision: 现在, where things stand, one line")
     ap.add_argument("--option", action="append", default=[],
-                    help="one per flag: 'A*|text|+good chip,-bad chip,plain chip' (* = recommended)")
+                    help="one per flag: 'A*|what happens|+good chip,-bad chip,plain chip' (* = recommended)")
     ap.add_argument("--verdict", help="decision: the bot's view, 'main line|small grey line'")
     ap.add_argument("--fact", action="append", default=[], help="decision: number tile 'VALUE|label|ok|warn|bad'")
-    ap.add_argument("--default", help="decision: LETTER@TIME taken if Neal does not reply, e.g. A@18:00")
+    ap.add_argument("--default", help="decision: LETTER@TIME taken if Neal does not reply (needs --default-kind)")
+    ap.add_argument("--default-kind", help="the pre-authorised kind of action, from config/feishu-defaults.json")
     ap.add_argument("--decided", metavar="ANSWER",
-                    help="Neal's answer: 'A', '1A 2B' (a subset is fine) or 都按建议; the last answer closes the question card")
+                    help="Neal's answer: 'A', '1A 2B' (a subset is fine), 'D12 A' or 都按建议; the last answer "
+                         "closes the question card")
     ap.add_argument("--decided-by", default="Neal", help="who chose (default Neal)")
-    ap.add_argument("--zh", help="Chinese version, folded under the card")
-    ap.add_argument("--details", help="evidence / logs, folded under the card")
-    ap.add_argument("--task", help="live card key, e.g. uat-15; later calls with the same key edit the card")
+    ap.add_argument("--zh", help=argparse.SUPPRESS)
+    ap.add_argument("--details", help="evidence / logs, folded under the card (with --ask: under the question)")
+    ap.add_argument("--task", help="live card key, e.g. fix-15; later calls with the same key edit the card")
     ap.add_argument("--state", choices=sorted(TASK_STATES), help="live card state")
     ap.add_argument("--eta", help="live card ETA, e.g. 16:25")
     ap.add_argument("--step", action="append", default=[], help="'done|run|todo|fail|skip: text'; replaces all steps")
     ap.add_argument("--step-state", action="append", default=[], help="N=STATE, change one step (1-based)")
+    ap.add_argument("--notify", action="store_true",
+                    help="with --state done: also send a result card (only for results Neal asked for)")
+    ap.add_argument("--headline", help="result card: what Neal now has, <= 40 chars")
+    ap.add_argument("--you", help="result card: what Neal has to do now (first line 待你：…)")
+    ap.add_argument("--urgent", action="store_true", help="send even in quiet hours (23:00-08:30)")
     ap.add_argument("--repost", action="store_true",
-                    help="live card: send it again at the bottom of the chat and shrink the old one to a pointer"
-                         " (use when Neal asks for progress and the card has scrolled away)")
-    ap.add_argument("--no-ping", action="store_true", help="live card: do not send the short notice on done/failed/decide")
+                    help="live card: send it again at the bottom and shrink the old one to a pointer"
+                         " (only for cards older than 14 days, which Feishu no longer lets us edit)")
+    ap.add_argument("--no-ping", action="store_true", help="live card: no result card even on failure")
     ap.add_argument("--list-tasks", action="store_true", help="list this bot's open live cards")
-    ap.add_argument("--pending", action="store_true", help="list every bot's open questions to Neal")
-    ap.add_argument("--reap", action="store_true", help="mark overdue live cards of all bots (run by a timer)")
+    ap.add_argument("--pending", action="store_true", help="list every bot's open questions, numbered for the brief")
+    ap.add_argument("--answer", metavar="'#1 A #2 1B'", help="answer numbered questions from the brief")
+    ap.add_argument("--recent", action="store_true", help="tasks ended in the last 24 h and still running, all bots")
+    ap.add_argument("--reap", action="store_true", help="timer: held cards, due defaults, overdue cards")
+    ap.add_argument("--demo", action="store_true", help="use the demo state dir, which bots never read")
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args()
-    global DRY_RUN
+    global DRY_RUN, STATE_DIR
     DRY_RUN = a.dry_run
+    if a.demo:
+        STATE_DIR = DEMO_STATE_DIR
+    if a.zh is not None:
+        sys.exit("--zh 已取消：飞书上只用中文，直接把中文写在 --text 里")
 
     if a.reap:
         return reap()
     if a.pending:
         return list_pending()
+    if a.recent:
+        return list_recent()
+    if a.answer:
+        return answer_from_brief(a.answer, a.demo)
     if not a.bot:
         ap.error("--as is required")
     bot = BOTS[a.bot]
     if a.list_tasks:
         return list_tasks(a.bot)
-    if not a.task and (a.state or a.eta or a.step or a.step_state or a.default or a.decided):
-        sys.exit("--state/--eta/--step/--step-state/--default/--decided need --task")
+    if not a.task and (a.state or a.eta or a.step or a.step_state or a.default or a.decided or a.notify):
+        sys.exit("--state/--eta/--step/--step-state/--default/--decided/--notify need --task")
 
     if a.text is not None:
         body = a.text
@@ -974,23 +1456,31 @@ def main():
         sys.exit("empty message")
     if a.option and not a.ask:
         sys.exit("--option needs --ask")
+    now = time.time()
     if a.ask:  # a one-off question card; prefer --task so the answer can close it
-        now = time.time()
+        if not a.about:
+            sys.exit("--ask 需要 --about：一句大白话说清这是什么事")
         qs = parse_questions(a.ask, a.option)
-        q = {"title": a.title or qs[0]["ask"], "questions": qs, "verdict": a.verdict, "text": body,
-             "facts": [parse_fact(f) for f in a.fact], "details": a.details, "updated_ts": now}
+        q = {"title": plain("title", a.title, min_cjk=4) if a.title else qs[0]["ask"], "questions": qs,
+             "verdict": a.verdict, "text": body, "about": plain("about", a.about),
+             "now": plain("now", a.now) if a.now else None, "facts": [parse_fact(f) for f in a.fact],
+             "q_details": a.details, "updated_ts": now}
         card = render_decision(bot, q, now)
     else:
         card = {
             "schema": "2.0",
             "config": {"update_multi": True},
-            "body": {"elements": [md(body)] + folds({"details": a.details, "zh": a.zh})
-                     + [footer(f"{bot['name']} · 进度推送")], "vertical_spacing": "6px"},
+            "body": {"elements": [md(body)] + folds({"details": a.details})
+                     + [footer(f"{bot['name']} · {hm(now)}")], "vertical_spacing": "6px"},
         }
         if a.title:
-            card["header"] = {"title": {"tag": "plain_text", "content": a.title}, "template": "blue"}
+            card["header"] = {"title": {"tag": "plain_text", "content": plain("title", a.title, min_cjk=4)},
+                              "template": "blue"}
     if a.dry_run:
         print(json.dumps(card, ensure_ascii=False, indent=1))
+        return 0
+    if quiet_now(now) and not a.urgent:
+        hold_plain(a.bot, chat, card)
         return 0
     data, err = send(bot, chat, card)
     if data is None:
