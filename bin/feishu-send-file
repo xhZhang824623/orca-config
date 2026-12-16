@@ -1,0 +1,200 @@
+#!/usr/bin/python3
+"""Send files a bot made back to Neal on Feishu, as real files he can open on his phone.
+
+A path in a chat message is useless on Feishu. This sends each file (or folder, zipped) with the bot's own
+Feishu app into the bot's chat: pictures as images, everything else as a file attachment.
+
+Usage:
+  feishu-send-file --as <bot> PATH [PATH…] [--to dm|patrol|oc_…] [--reply-to om_…] [--note 中文说明]
+                   [--again] [--dry-run]
+
+  --note      one Chinese line sent first: what the files are (≤ 200 chars)
+  --reply-to  quote-reply to that message (e.g. Neal's request) instead of a plain send
+  --again     send even if the same file (same path, size, mtime) already went out in the last 24 h
+
+Limits: image ≤ 10 MB (else sent as a file), file ≤ 30 MB. A folder is zipped; a large file that is not
+already compressed is zipped too. Still over 30 MB: nothing is sent, exit 2 (share a Dropbox link instead).
+Secret-looking files (.env, keys, ~/.ssh, ~/.orca/lark, …) are refused.
+
+Output, one line per file:  OK  <name>  <message id>   |  SKIP  <name>  already sent HH:MM (om_…)
+After OK lines the files are on Feishu: do not run the same command again.
+"""
+import argparse
+import hashlib
+import importlib.machinery
+import importlib.util
+import json
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import zipfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+_loader = importlib.machinery.SourceFileLoader("feishu_push", str(HERE / "feishu-push"))
+_spec = importlib.util.spec_from_loader("feishu_push", _loader)
+fp = importlib.util.module_from_spec(_spec)
+_loader.exec_module(fp)
+
+MB = 1024 * 1024
+IMAGE_MAX, FILE_MAX = 10 * MB, 30 * MB
+IMAGE_EXT = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"}
+PACKED_EXT = {".zip", ".gz", ".tgz", ".xz", ".bz2", ".7z", ".rar", ".mp4", ".mov", ".mkv", ".mp3", ".m4a",
+              ".jpg", ".jpeg", ".png", ".webp", ".pdf", ".docx", ".xlsx", ".pptx"}
+SENT_LOG = fp.STATE_DIR.parent / "sent-files.json"
+RESEND_AFTER = 24 * 3600
+HOME = Path.home()
+SECRET_DIRS = [HOME / ".ssh", HOME / ".gnupg", HOME / ".orca/lark", HOME / ".config/orca", HOME / ".aws",
+               HOME / ".config/gh", HOME / ".lark-cli"]
+SECRET_NAME = re.compile(r"(^\.env(\..*)?$|\.pem$|\.key$|\.p12$|\.pfx$|^id_(rsa|ed25519|ecdsa)|\.enc$|"
+                         r"credentials|secret|token|password|\.kdbx$|\.sqlite$|\.db$)", re.I)
+
+
+def refuse_secret(p):
+    rp = p.resolve()
+    if any(rp == d or d in rp.parents for d in SECRET_DIRS):
+        return f"在受保护目录里（{rp.parent}），不发"
+    names = [rp.name] + ([q.name for q in rp.rglob("*") if q.is_file()] if rp.is_dir() else [])
+    bad = [n for n in names if SECRET_NAME.search(n)]
+    return f"像是密钥/凭据/数据库文件（{', '.join(bad[:3])}），不发" if bad else None
+
+
+def zip_into(src, tmp):
+    out = tmp / f"{src.name}.zip"
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        if src.is_dir():
+            for q in sorted(src.rglob("*")):
+                if q.is_file():
+                    z.write(q, Path(src.name) / q.relative_to(src))
+        else:
+            z.write(src, src.name)
+    return out
+
+
+def prepare(src, tmp):
+    """-> (path inside tmp, kind) or (None, reason)."""
+    if src.is_dir():
+        f = zip_into(src, tmp)
+    else:
+        f = tmp / src.name
+        shutil.copy2(src, f)  # lark-cli takes only cwd-relative paths
+    size = f.stat().st_size
+    if size == 0:
+        return None, "是空文件，飞书不收"
+    if f.suffix.lower() in IMAGE_EXT and size <= IMAGE_MAX:
+        return f, "image"
+    if size > FILE_MAX and f.suffix.lower() not in PACKED_EXT:
+        f = zip_into(f, tmp)
+        size = f.stat().st_size
+    if size > FILE_MAX:
+        return None, f"{size / MB:.0f} MB，超过飞书 30 MB 上限：放 Dropbox 发链接"
+    return f, "file"
+
+
+def load_log():
+    try:
+        return json.loads(SENT_LOG.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("paths", nargs="+")
+    ap.add_argument("--as", dest="bot", required=True, choices=sorted(fp.BOTS))
+    ap.add_argument("--to", default="dm")
+    ap.add_argument("--reply-to", help="quote-reply to this message id")
+    ap.add_argument("--note", help="one Chinese line sent before the files")
+    ap.add_argument("--again", action="store_true")
+    ap.add_argument("--dry-run", action="store_true")
+    a = ap.parse_args()
+    bot = fp.BOTS[a.bot]
+    chat = bot["chats"].get(a.to, a.to)
+    if not re.fullmatch(r"(oc|ou)_[0-9a-f]{20,}", chat):
+        sys.exit(f"feishu-send-file: unknown chat {a.to!r}: use one of {sorted(bot['chats'])} or an oc_ id")
+    if a.reply_to and not re.fullmatch(r"om_[A-Za-z0-9]+", a.reply_to):
+        sys.exit("--reply-to takes a message id om_…")
+    note = fp.plain("note", a.note, cap=200) if a.note else None
+
+    srcs = []
+    for raw in a.paths:
+        p = Path(raw).expanduser()
+        if not p.exists():
+            sys.exit(f"没有这个文件：{raw}")
+        why = refuse_secret(p)
+        if why:
+            sys.exit(f"{p.name}：{why}")
+        srcs.append(p.resolve())
+
+    target = ["--user-id", chat] if chat.startswith("ou_") else ["--chat-id", chat]
+    head = (["im", "+messages-reply", "--as", "bot", "--message-id", a.reply_to] if a.reply_to
+            else ["im", "+messages-send", "--as", "bot", *target])
+    log, now, rc = load_log(), time.time(), 0
+
+    def send(extra, key):
+        r = subprocess.run([fp.CLI, "--profile", bot["profile"], *head, *extra, "--idempotency-key", key],
+                              cwd=tmp, env=fp.env(), capture_output=True, text=True, timeout=300)
+        try:
+            out = json.loads(r.stdout[r.stdout.find("{"):])
+        except ValueError:
+            out = {}
+        if out.get("ok") is True:
+            return (out.get("data") or {}).get("message_id"), ""
+        return None, (json.dumps(out.get("error"), ensure_ascii=False) if out else (r.stderr or r.stdout))[:400]
+
+    with tempfile.TemporaryDirectory(prefix="feishu-send-") as td:
+        tmp = Path(td)
+        jobs = []
+        for src in srcs:
+            st = src.stat()
+            ident = f"{a.bot}|{chat}|{src}|{st.st_size}|{int(st.st_mtime)}"
+            key = "sf-" + hashlib.sha1(ident.encode()).hexdigest()[:30]
+            old = log.get(key)
+            if old and not a.again and now - old["ts"] < RESEND_AFTER:
+                print(f"SKIP  {src.name}  already sent {time.strftime('%H:%M', time.localtime(old['ts']))} "
+                      f"({old['message_id']}); --again to send it once more")
+                continue
+            f, kind = prepare(src, tmp)
+            if f is None:
+                print(f"FAIL  {src.name}  {kind}", file=sys.stderr)
+                rc = 2
+                continue
+            if a.again and old:
+                key += f"-{int(now)}"[-8:]
+            jobs.append((src, f, kind, key))
+
+        if a.dry_run:
+            if note and jobs:
+                print(f"[dry-run] note: {note}")
+            for src, f, kind, _ in jobs:
+                print(f"[dry-run] {kind}  {f.name}  {f.stat().st_size / 1024:.0f} KB  -> {a.reply_to or chat}")
+            return rc
+
+        if note and jobs:
+            nkey = "sn-" + hashlib.sha1(f"{a.bot}|{chat}|{note}|{int(now // 600)}".encode()).hexdigest()[:30]
+            mid, err = send(["--text", note], nkey)
+            if not mid:
+                print(f"FAIL  note  {err}", file=sys.stderr)
+                rc = 1
+        for src, f, kind, key in jobs:
+            mid, err = send([f"--{kind}", f.name], key)
+            if not mid:
+                print(f"FAIL  {src.name}  {err}", file=sys.stderr)
+                rc = rc or 1
+                continue
+            log[key] = {"ts": now, "message_id": mid, "path": str(src), "bot": a.bot}
+            print(f"OK  {f.name}  {mid}")
+
+    log = {k: v for k, v in log.items() if now - v["ts"] < 7 * 86400}
+    SENT_LOG.parent.mkdir(parents=True, exist_ok=True)
+    SENT_LOG.write_text(json.dumps(log, ensure_ascii=False, indent=1))
+    if rc == 0 and jobs:
+        print("Files are on Feishu: do not send them again; reply NO_REPLY unless Neal needs more words.")
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main())
