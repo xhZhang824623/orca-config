@@ -61,10 +61,12 @@ git clone git@github.com:xhZhang824623/orca-config.git ~/orca/projects/Orca环�
 | `orca-tele` | `cli_abaa677b30391c2f` | TeleSurgery / `feishu-push --as tele` |
 | `orca-cuhk` | `cli_abaa043eb6b91c0d` | CUHK-Assistant（康诺租户）/ `feishu-push --as cuhk` |
 | `orca-medair` | `cli_abaa08e62ff95c1a` | MedAir-Assistant / `feishu-push --as medair` |
+| `orca-mail` | `cli_aba8ddf7f5781bcb` | Mail-Assistant / `feishu-push --as mail` |
+| `orca-juan` | `cli_aba825e87ff85cdc` | Juan-Assistant（Juan 自己的飞书）/ `--as juan`；她的卡片不进 Neal 的早报 |
 | `medair` | `cli_abaa0bfc04391bce` | CUHK-Assistant 的 MedAir 租户应用：Neal 在 MedAir 飞书的用户身份（`--profile medair --as user`），也是 `feishu-push --as cuhk-medair` 的 bot 身份 |
 
 新机上：拷旧 `config.json`，或每个 app 重新 `lark-cli config` + `lark-cli auth login`（用户授权 7 天刷新一次）。
-bot 用的 6 个 profile 不用手抄密钥：Orca 链接好各 bot 的飞书应用后，跑 `bin/lark-bot-profiles`，它从 Orca 加密保存的 `~/.orca/lark/apps.enc` 里取密钥（只在内存里解密，直接喂给 `lark-cli profile add --app-secret-stdin`），缺哪个补哪个。`--dry-run` 只看缺哪些。
+bot 用的 8 个 profile 不用手抄密钥：Orca 链接好各 bot 的飞书应用后，跑 `bin/lark-bot-profiles`，它从 Orca 加密保存的 `~/.orca/lark/apps.enc` 里取密钥（只在内存里解密，直接喂给 `lark-cli profile add --app-secret-stdin`），缺哪个补哪个。`--dry-run` 只看缺哪些。
 核对：`lark-cli auth status` 两个身份都是 ready。
 
 ## 4. 重建 bot

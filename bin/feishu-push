@@ -7,7 +7,7 @@ so bots call this to reach Neal on his phone. Everything on these cards is Chine
 titles name the thing (not its number), IDs like #15 / !549 / M1-01 only in brackets.
 
 Usage:
-  feishu-push --as assistant|ds|tele|cuhk|medair [--to dm|patrol|<oc_chat_id>] [--title T] (--text MD | --file PATH | stdin)
+  feishu-push --as assistant|ds|tele|cuhk|medair|mail|juan [--to dm|patrol|<oc_chat_id>] [--title T] (--text MD | --file PATH | stdin)
 
   Live progress card (one card per task, edited in place on every later call; edits never ring):
   feishu-push --as ds --to dm --task fix-15 --title '视频进度条修复' --state running --eta 16:25 \\
@@ -89,6 +89,9 @@ BOTS = {
                "chats": {"dm": "oc_1b18a125ab62c8176c87d164d368638a"}},
     "mail": {"profile": "orca-mail", "name": "Mail-Assistant",
              "chats": {"dm": "ou_c544329b2c951a04769cb13b54ab0180"}},
+    # Juan's own bot in her Feishu; private: her cards never appear in Neal's brief (--pending / --recent)
+    "juan": {"profile": "orca-juan", "name": "Juan-Assistant", "private": True,
+             "chats": {"dm": "oc_a0f92add780f9b8404db72ff4f5eabf9", "family": "oc_74caf309099a4b36d0fdcaac49e00211"}},
 }
 STATE_DIR = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "feishu-push" / "tasks"
 DEMO_STATE_DIR = Path.home() / ".local/state/feishu-push-demo/feishu-push/tasks"  # --demo: bots never look here
@@ -1338,7 +1341,7 @@ def _list_pending():
     # a number means one card for the whole day, even after it closes, so 「#2」 never points at a newer card
     known = {(i["bot"], i["task"], i["did"]): i["k"] for i in old_items}
     cards = sorted((t.get("asked_ts") or t["updated_ts"], bot_key, task, t) for bot_key, task, t in all_tasks()
-                   if t.get("state") == "decide")
+                   if t.get("state") == "decide" and not BOTS[bot_key].get("private"))
     items, rows, top = list(old_items), [], max(known.values(), default=0)
     for asked, bot_key, task, t in cards:
         key = (bot_key, task, t.get("did", ""))
@@ -1421,6 +1424,8 @@ def list_recent():
     now = time.time()
     ended, running = [], []
     for bot_key, task, t in all_tasks():
+        if BOTS[bot_key].get("private"):
+            continue
         name = BOTS[bot_key]["name"]
         if t.get("state") in ("done", "failed") and now - t["updated_ts"] < 86400:
             ended.append((t["updated_ts"], f"{'✅' if t['state'] == 'done' else '❌'}\t{name}\t{t['title']}"

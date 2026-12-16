@@ -26,6 +26,8 @@ PROFILES = {
     "orca-cuhk": "cli_abaa043eb6b91c0d",       # CUHK-Assistant, 康诺 tenant
     "orca-medair": "cli_abaa08e62ff95c1a",     # MedAir-Assistant
     "medair": "cli_abaa0bfc04391bce",          # CUHK-Assistant, MedAir tenant; also Neal's user login there
+    "orca-mail": "cli_aba8ddf7f5781bcb",       # Mail-Assistant
+    "orca-juan": "cli_aba825e87ff85cdc",       # Juan-Assistant, in Juan's own Feishu
 }
 
 
