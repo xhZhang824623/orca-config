@@ -1,0 +1,112 @@
+#!/usr/bin/python3
+"""Relay Orca "Needs you" items to Feishu when the bot did not push a decision card itself.
+
+A bot that asks Neal something in an Orca chat, or in a background turn (worker report, automation), shows
+"Needs you" in Orca only: Orca's Feishu connector renders a question card only for turns that came from
+Feishu. Bots are told to push a feishu-push decision card as well; this catches the ones that did not.
+
+Every run (after `feishu-push --reap`, every 10 minutes):
+  - items in bot-items.sqlite with status needs_you, for at least 3 minutes;
+  - skipped when that bot pushed or updated a decision card within 10 minutes of the question;
+  - otherwise the bot's own Feishu app sends one plain message with the question, once per question;
+  - quiet hours (23:00-08:30): waits until morning. Juan-Assistant's questions are Juan's, never relayed.
+Usage: needs-you-relay [--dry-run]
+"""
+import importlib.machinery
+import importlib.util
+import json
+import sqlite3
+import sys
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+_loader = importlib.machinery.SourceFileLoader("feishu_push", str(HERE / "feishu-push"))
+_spec = importlib.util.spec_from_loader("feishu_push", _loader)
+fp = importlib.util.module_from_spec(_spec)
+_loader.exec_module(fp)
+
+ITEMS_DB = Path.home() / ".config/orca/bot-items.sqlite"
+STATE = fp.STATE_DIR.parent / "needs-you-relayed.json"
+# Orca bot id (prefix) -> feishu-push bot key; bots not listed are never relayed
+BOT_KEYS = {"fa98bdd8": "assistant", "70ca692f": "ds", "f9638f83": "tele", "1f17475a": "cuhk",
+            "cd7d8fc5": "medair", "dbbe513a": "mail"}
+GRACE = 3 * 60          # give the bot time to push its own card
+CARD_WINDOW = 10 * 60   # a decision card this close to the question counts as "already on Feishu"
+
+
+def card_near(key, ts):
+    for f in fp.STATE_DIR.glob(f"{key}__*.json"):
+        try:
+            t = json.loads(f.read_text())
+        except (OSError, ValueError):
+            continue
+        # only a question card counts: an open one (state decide), or one asked/answered near this question
+        times = [t.get("asked_ts")] + [d.get("at") for d in t.get("decisions") or []]
+        if t.get("state") == "decide":
+            times.append(t.get("updated_ts"))
+        if any(x and abs(x - ts) <= CARD_WINDOW for x in times):
+            return True
+    return False
+
+
+def main():
+    dry = "--dry-run" in sys.argv
+    now = time.time()
+    try:
+        done = json.loads(STATE.read_text())
+    except (OSError, ValueError):
+        done = {}
+    db = sqlite3.connect(f"file:{ITEMS_DB}?mode=ro", uri=True, timeout=10)
+    rows = db.execute("select uid, number, owner_bot_id, title from items where status = 'needs_you'").fetchall()
+    rc = 0
+    for uid, number, bot_id, title in rows:
+        key = BOT_KEYS.get((bot_id or "")[:8])
+        if not key:
+            continue
+        ev = db.execute("select id, created_at from item_events where item_uid = ? and kind = 'status' "
+                        "and data like '%\"to\":\"needs_you\"%' order by id desc limit 1", (uid,)).fetchone()
+        if not ev:
+            continue
+        ev_id, ev_ms = ev
+        ts = ev_ms / 1000
+        mark = f"{uid}:{ev_id}"
+        if mark in done or now - ts < GRACE or card_near(key, ts):
+            continue
+        if fp.quiet_now(now):
+            continue  # next run after 08:30 sends it
+        row = db.execute("select data from item_events where item_uid = ? and kind = 'commented' and id <= ? "
+                         "order by id desc limit 1", (uid, ev_id)).fetchone()
+        try:
+            question = json.loads(row[0]).get("text", "") if row else ""
+        except ValueError:
+            question = ""
+        question = question.strip()
+        if len(question) > 900:
+            question = question[:900] + "…"
+        bot = fp.BOTS[key]
+        text = (f"🔶 {bot['name']} 在 Orca 里等你决定：{title}（#{number}）\n\n{question or '（问题内容见 Orca）'}\n\n"
+                "在 Orca 里回答，或者直接在这里回复（例如「1A 2B」）。")
+        if dry:
+            print(f"[dry-run] {key} #{number}: {title}\n{text}\n")
+            continue
+        chat = bot["chats"]["dm"]
+        target = ["--user-id", chat] if chat.startswith("ou_") else ["--chat-id", chat]
+        _, err = fp.lark(["--profile", bot["profile"], "im", "+messages-send", "--as", "bot", *target,
+                          "--text", text, "--idempotency-key", f"ny-{ev_id}"[:50]])
+        if err:
+            print(f"{key} #{number}: send failed: {err}", file=sys.stderr)
+            rc = 1
+            continue
+        done[mark] = now
+        print(f"{key} #{number}: relayed")
+    if not dry:
+        cutoff = now - 30 * 86400
+        done = {k: v for k, v in done.items() if v > cutoff}
+        STATE.parent.mkdir(parents=True, exist_ok=True)
+        STATE.write_text(json.dumps(done))
+    return rc
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

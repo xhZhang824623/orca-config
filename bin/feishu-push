@@ -86,6 +86,8 @@ BOTS = {
                     "chats": {"dm": "oc_f8e31becfb05abe24d7382263dc01d4f"}},
     "medair": {"profile": "orca-medair", "name": "MedAir-Assistant", "user_profile": "medair",
                "chats": {"dm": "oc_1b18a125ab62c8176c87d164d368638a"}},
+    "mail": {"profile": "orca-mail", "name": "Mail-Assistant",
+             "chats": {"dm": "ou_c544329b2c951a04769cb13b54ab0180"}},
 }
 STATE_DIR = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "feishu-push" / "tasks"
 DEMO_STATE_DIR = Path.home() / ".local/state/feishu-push-demo/feishu-push/tasks"  # --demo: bots never look here
