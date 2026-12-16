@@ -2,7 +2,7 @@
 
 所有项目开发经理 bot 共用的配置。bot 从 master 检出读取：`/home/nealzhang/orca/projects/Orca环境搭建/`。
 
-注意：各 bot 实际读取的 `SOUL.md` / `MEMORY.md` 在 `~/.orca/bots/<bot>/`。**改 bot 规则要改 `~/.orca/bots/<bot>/SOUL.md`**。本仓库是公开的，只放脚本、文档、模板和共享 skill；bot 的说明、记忆、自带 skill，以及 Orca 里的 bot 设置和定时任务，由 `bin/backup-orca` 每晚备份到**私有**仓库 `xhZhang824623/orca-backup`（换机恢复见 `docs/REBUILD.md`）。
+注意：各 bot 实际读取的 `SOUL.md` / `MEMORY.md` 在 `~/.orca/bots/<bot>/`。**改 bot 规则要改 `~/.orca/bots/<bot>/SOUL.md`**。本仓库是**私有**的，换机需要的东西都在这一个仓库里：脚本、文档、模板、共享 skill，加上 `bin/backup-orca` 每晚备份的 `bots/`（各 bot 的说明、记忆、自带 skill）、`orca/`（Orca 里的 bot 设置、定时任务、飞书 profile 的 appId）、`systemd/installed/`（本机全部 systemd 用户单元）和 `mail-assistant/`（邮箱助手代码）。不含任何密钥。换机恢复见 `docs/REBUILD.md`。
 
 | 路径 | 内容 |
 |---|---|
@@ -11,7 +11,7 @@
 | `bin/slot-lease` | 本地槽位按需租用工具（acquire / release / status / reap / prep），每小时由 systemd 定时任务 `slot-lease-reap` 回收孤儿槽位 |
 | `bin/feishu-push` | bot 推送飞书卡片，只用中文、说人话（脚本拦英文、超长和只写编号的标题）。`--task` 开一张实时进度卡并原地更新（改卡不响铃）；需要拍板时 `--ask/--about/--now/--option` 单独发一张黄色决策卡到对话底部，卡头就是问题、每个 bot 固定编号 D12，锁屏预览带问题和选项；`--decided` 接受「A」「1A 2B」「D12 A」「都按建议」。完成默认静默，`--notify --headline --you` 发结果卡，失败自动发红色结果卡。`--pending` 给所有待定问题编号 #1 #2，`--answer '#1 A'` 在早报里代答并叫醒 bot；`--recent` 列 24 小时内的结果。免打扰 23:00–08:30 新卡压到 08:30 再发（`--urgent` 例外）。没回复默认等着，`--default` 只用于 `config/feishu-defaults.json` 里预先授权的动作，到点由定时任务叫醒 bot。`--demo` 用单独的状态目录发演示卡。systemd 定时任务 `feishu-push-reap` 每 10 分钟：发出压着的卡、叫醒到点的默认、把超时的卡标红 |
 | `config/feishu-defaults.json` | Neal 预先授权的「没回复就按默认做」的动作（只放可撤回的）；空表示 bot 一律等回复 |
-| `bin/backup-orca` | 每晚（`orca-snapshot.timer`）把 bot 的说明/记忆/skill、Orca 的 bot 设置和定时任务、全部 systemd 用户单元备份到私有仓库 `orca-backup`，并推送私有的 `mail-assistant`；Juan 的 bot 只备份 SOUL |
+| `bin/backup-orca` | 每晚（`orca-snapshot.timer`）把 bot 的说明/记忆/skill、Orca 的 bot 设置和定时任务、全部 systemd 用户单元、邮箱助手代码备份进本仓库并推送；Juan 的 bot 只备份 SOUL |
 | `bin/needs-you-relay` | 兜底：Orca 里「Needs you」的问题如果 3 分钟内没有对应的飞书决策卡，就用那个 bot 的飞书应用把问题发到 Neal 私聊（每个问题一次，免打扰时段等到 08:30；Juan-Assistant 不转）。由 `feishu-push-reap.service` 每 10 分钟跑 |
 | `bin/feishu-media` | Orca 的飞书入口只转文字：bot 用它取 Neal 最近发来的图片和文件（用 bot 自己的飞书应用下载到 `/tmp/feishu-media/<bot>/`，输出本地路径） |
 | `bin/worker-start` | bot 派 worker 的唯一入口：参数同 `orca orchestration worker-start`，按 `model-policy` 自动补 `--model`/`--effort`（不补时 Orca 会用默认的 opus + medium）；Antigravity 额度不够时拒绝并提示改派 Codex |
