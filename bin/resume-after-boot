@@ -1,0 +1,124 @@
+#!/usr/bin/python3
+"""After a reboot, tell each bot which of its work was cut off, so it picks it up again.
+
+Orca relaunches some worker terminals by itself, but not all, and a bot's own turn that was running at
+shutdown is simply gone. This runs from a timer a few minutes after boot (once per boot):
+  - workers still marked in progress whose process is gone (liveness exited),
+  - live cards still 「进行中」 / 「等你定」 in feishu-push,
+grouped by bot. Each bot gets one message in its Feishu DM (as Neal, like the timers do) listing what to
+check and continue. Bots with nothing interrupted get nothing. Private bots (Juan) are skipped.
+
+Usage: resume-after-boot [--dry-run] [--force]   (--force: ignore the once-per-boot stamp and boot age)
+"""
+import argparse
+import importlib.machinery
+import importlib.util
+import json
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+_loader = importlib.machinery.SourceFileLoader("feishu_push", str(HERE / "feishu-push"))
+_spec = importlib.util.spec_from_loader("feishu_push", _loader)
+fp = importlib.util.module_from_spec(_spec)
+_loader.exec_module(fp)
+
+ORCA = str(Path.home() / ".config/orca/linux-orca-cli-shim/orca")
+STAMP = fp.STATE_DIR.parent / "resumed-boot.txt"
+MAX_BOOT_AGE = 60 * 60      # only right after a boot
+MIN_UP = 3 * 60             # give Orca and its Feishu connections time to come up
+# worktree path fragment -> bot (first match wins)
+WORKSPACE_BOT = [("telesurgery", "tele"), ("sentireecosystem", "ds"), ("digitalsurgery", "ds"),
+                 ("cuhk", "cuhk"), ("medair", "medair"), ("mail-assistant", "mail")]
+
+
+def uptime():
+    return float(Path("/proc/uptime").read_text().split()[0])
+
+
+def boot_id():
+    return Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+
+
+def orca_json(args):
+    r = subprocess.run([ORCA, *args, "--json"], capture_output=True, text=True, timeout=60)
+    d = json.loads(r.stdout)
+    if not d.get("ok"):
+        raise RuntimeError(json.dumps(d.get("error"))[:300])
+    return d["result"]
+
+
+def interrupted_workers():
+    out, cursor = [], None
+    for _ in range(20):
+        res = orca_json(["orchestration", "worker-list", "--limit", "100"] + (["--cursor", cursor] if cursor else []))
+        for w in res.get("workers", []):
+            if w.get("outcome") == "in_progress" and w.get("liveness") != "live":
+                out.append(w)
+        cursor = res.get("nextCursor")
+        if not cursor:
+            break
+    return out
+
+
+def bot_of(workspace):
+    path = workspace.split("::")[-1].lower()
+    return next((b for frag, b in WORKSPACE_BOT if frag in path), "assistant")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--force", action="store_true")
+    a = ap.parse_args()
+    fp.DRY_RUN = a.dry_run
+    bid, up = boot_id(), uptime()
+    if not a.force:
+        if STAMP.exists() and STAMP.read_text().strip() == bid:
+            return 0
+        if up > MAX_BOOT_AGE:
+            return 0  # timer fired long after boot (e.g. resume from suspend): nothing to do
+        if up < MIN_UP:
+            print(f"up {up:.0f}s only; waiting for the next timer tick")
+            return 0
+    try:
+        workers = interrupted_workers()
+    except Exception as e:  # Orca not up yet: the next tick tries again
+        print(f"orca not ready: {e}")
+        return 0
+
+    todo = {}
+    for w in workers:
+        path = w["workspace"].split("::")[-1]
+        todo.setdefault(bot_of(w["workspace"]), []).append(
+            f"worker {w['dispatchId']}（{Path(path).name}）进程没了，状态还是进行中")
+    for bot_key, task, t in fp.all_tasks():
+        if fp.BOTS[bot_key].get("private") or t.get("state") not in ("running", "decide"):
+            continue
+        word = "等 Neal 定" if t["state"] == "decide" else "进行中"
+        todo.setdefault(bot_key, []).append(f"实时卡「{t['title']}」（--task {task}）：{word}")
+
+    booted = time.strftime("%H:%M", time.localtime(time.time() - up))
+    for bot_key, lines in sorted(todo.items()):
+        if bot_key not in fp.BOTS or "dm" not in fp.BOTS[bot_key]["chats"]:
+            continue
+        text = (f"【重启续跑】电脑 {booted} 重启过，下面这些活当时在进行，可能被打断了：\n"
+                + "\n".join(f"- {x}" for x in lines[:12])
+                + "\n\n请逐个检查（worker-show / worker-read、看工作区的 git 状态）：没做完的接着做"
+                  "（worker 进程没了就用 orchestration send 唤醒或用 worker-start 重开），已经做完的收尾，"
+                  "并把实时卡更新成真实状态。等 Neal 定的不用动。这条不用回复，回 NO_REPLY。")
+        print(f"--- {bot_key}\n{text}")
+        if not a.dry_run:
+            fp.wake(bot_key, text)
+    if not a.dry_run:
+        STAMP.parent.mkdir(parents=True, exist_ok=True)
+        STAMP.write_text(bid + "\n")
+    if not todo:
+        print("nothing was interrupted")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

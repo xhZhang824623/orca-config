@@ -1,0 +1,9 @@
+[Unit]
+Description=Check for interrupted bot work a few minutes after boot (once per boot)
+
+[Timer]
+OnBootSec=4min
+OnUnitActiveSec=3min
+
+[Install]
+WantedBy=timers.target
