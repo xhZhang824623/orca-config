@@ -1,34 +1,34 @@
 #!/usr/bin/python3
-"""Render the morning brief as a real Feishu card (instead of a markdown reply squeezed into one).
+"""Render the morning brief as a Feishu card: first where each assistant stands, then a recommended plan
+for Neal's day, then numbers and the folded small print.
 
 The bot gathers the facts (automations/morning-brief.md), writes them to a JSON file, runs this, and then
-replies NO_REPLY. All text must be Chinese.
+replies NO_REPLY. All text must be Chinese (names such as GitLab are fine in labels).
 
 Usage:
   brief-card --as assistant --file brief.json [--dry-run] [--again]
 
 brief.json (every key optional except "status"):
 {
-  "status":  "2 件事等你定，最急：学苑重构本地验证",            # header subtitle, ≤ 40 chars
-  "decide":  [{"n": 1, "bot": "DigitalSurgery", "what": "学苑重构第一期：本地验证",
-               "detail": "① 验证环境什么时候起 ② 旧证书页改有效期会影响老证书",
-               "suggest": "1A 2A", "why": "DS 先起好环境；旧页加提示引导复制成新模板",
-               "waited_h": 10}],
-  "ask_elsewhere": [{"bot": "TeleSurgery", "what": "带宽服务只读实例缺服务器权限",
-                     "how": "把它的公钥加到能跑 docker 的账号，告诉它地址和账号名"}],
+  "status": "2 件事等你定；今天先做学苑本地验证",                  # header subtitle, ≤ 40 chars
+  "bots": [                                                        # one module per assistant, busiest first
+    {"bot": "DigitalSurgery", "state": "wait",                     # run | wait | done | idle | warn
+     "headline": "学苑重构第一期写完、审过，等你本地验证",           # ≤ 40 chars
+     "lines": ["✅ CI 误报修复已合并", "⏳ 批次修复 e2e 在跑，预计 11:00"],   # ≤ 4 short lines
+     "decide": [{"n": 1, "what": "学苑重构第一期：本地验证", "detail": "① 环境什么时候起 ② 旧证书页怎么处理",
+                 "suggest": "1A 2A", "why": "DS 先起好环境；旧页加提示", "waited_h": 10}],
+     "ask": [{"what": "带宽服务缺服务器权限", "how": "把公钥加到能跑 docker 的账号，回它地址和账号名"}]}
+  ],
   "reply_hint": "#1 1A 2A #2 A",
-  "done":    ["CI 误报修复已合并", "…"],        # finished in the last 24 h
-  "failed":  ["…"],                             # stopped / failed
-  "overdue": ["远程手术流程交接改版：原定昨天 19:42，已超时"],
-  "you":     ["用 iPhone、安卓、飞书浏览器在 UAT 拖一下视频进度条"],   # Neal has to do
-  "tiles":   [{"value": "0/2", "label": "本地槽位", "tone": "ok"},
-              {"value": "已重置", "label": "Fable 周额度", "tone": "ok"},
-              {"value": "1%", "label": "Gemini 周额度", "tone": "bad"}],          # tone: ok | warn | bad
-  "warn":    ["Gemini 周额度只剩 1%（12-21 重置），这期间的活交给 Codex"],
-  "more":    [["巡检", "今天还没出结果"], ["GitLab", "6 个 MR 开着，都没指定审查人"],
-              ["master", "最近一次流水线通过（03:37）"], ["CUHK", "7 天内没有到期的事"],
-              ["自动任务", "日报起草、邮件摘要都正常"]],
-  "today":   ["10:00 复查京东发票", "14:00 提醒你做年终绩效", "17:50 起草日报"]
+  "plan": [                                                        # Neal's day, in order, 3–6 rows
+    {"time": "09:30", "what": "回 #1 #2 两个决定", "why": "DS、Tele 已等 10 / 6 小时", "kind": "decide"},
+    {"time": "10:00–12:00", "what": "RSU 工控机 BOM 讨论", "kind": "meeting"},
+    {"time": "下午", "what": "学苑第一期本地验证", "why": "DS 上午起好环境", "kind": "work"}
+  ],                                                               # kind: decide | meeting | work | check | due
+  "tiles": [{"value": "0/2", "label": "本地槽位", "tone": "ok"}],  # ≤ 4; tone ok | warn | bad
+  "warn":  ["Gemini 周额度只剩 1%（12-21 重置），这期间交给 Codex"],
+  "more":  [["巡检", "今天还没出结果"], ["GitLab", "6 个 MR 没指定审查人"], ["CUHK", "7 天内无截止"]],
+  "today": ["10:00 复查京东发票", "17:50 起草日报"]                 # what the assistant itself will do
 }
 Prints "OK brief card <message id>"; then reply NO_REPLY. Same content again within 30 min: not re-sent.
 """
@@ -50,6 +50,10 @@ _loader.exec_module(fp)
 md, boxed, footer = fp.md, fp.boxed, fp.footer
 WEEK = "一二三四五六日"
 TONE = {"ok": "green", "warn": "orange", "bad": "red"}
+BOT_STATE = {"run": ("blue", "进行中"), "wait": ("orange", "等你"), "done": ("green", "已完成"),
+             "idle": ("neutral", "空闲"), "warn": ("red", "有问题")}
+PLAN_KIND = {"decide": ("orange", "决定"), "meeting": ("violet", "会议"), "work": ("blue", "动手"),
+             "check": ("turquoise", "验收"), "due": ("red", "截止")}
 
 
 def zh(what, s, cap=None):
@@ -66,63 +70,66 @@ def tag(text, colour="neutral"):
     return f"<text_tag color='{colour}'>{text}</text_tag>"
 
 
-def section(title, count=None):
-    extra = f" <font color='grey'>{count}</font>" if count is not None else ""
-    return md(f"**{title}**{extra}", margin="8px 0px 0px 0px")
+def section(title, extra=None):
+    tail = f" <font color='grey'>{extra}</font>" if extra else ""
+    return md(f"**{title}**{tail}", margin="8px 0px 0px 0px")
 
 
-def decide_block(b):
-    els = []
-    items = b.get("decide") or []
-    elsewhere = b.get("ask_elsewhere") or []
-    if not items and not elsewhere:
-        return [boxed([md("✅ **没有要你定的事**")], "green-50", "6px 10px")]
-    els.append(section("等你定", len(items) + len(elsewhere)))
-    for it in items:
-        waited = it.get("waited_h")
-        wcol = "red" if waited and waited >= 24 else "orange" if waited and waited >= 6 else "grey"
-        head = f"**#{it['n']} {zh('what', it['what'], 40)}**　{tag(it.get('bot', ''), 'neutral')}"
-        lines = [head]
-        if it.get("detail"):
-            lines.append(f"<font color='grey'>{zh('detail', it['detail'], 120)}</font>")
-        sug = " ".join(tag(x, "green") for x in str(it.get("suggest", "")).split())
-        tail = []
-        if sug:
-            tail.append(f"建议 {sug}" + (f" {zh('why', it['why'], 80)}" if it.get("why") else ""))
-        if waited:
-            tail.append(f"<font color='{wcol}'>等了 {waited} 小时</font>")
-        if tail:
-            lines.append(" · ".join(tail))
-        els.append(boxed([md("\n".join(lines))], "yellow-50", "8px 10px"))
-    for it in elsewhere:
-        els.append(boxed([md(f"**{zh('what', it['what'], 40)}**　{tag(it.get('bot', ''), 'neutral')}\n"
-                             f"<font color='grey'>{zh('how', it.get('how', ''), 120)} · 去 {it.get('bot', '')} 的对话里回</font>")],
-                         "grey-50", "8px 10px"))
-    if items and b.get("reply_hint"):
-        els.append(md(f"💬 直接在这里回：**{b['reply_hint']}**　<font color='grey'>只回部分也行；「都按建议」= 全选建议</font>",
+def decision_box(d):
+    waited = d.get("waited_h")
+    wcol = "red" if waited and waited >= 24 else "orange" if waited and waited >= 6 else "grey"
+    lines = [f"🔶 **#{d['n']} {zh('what', d['what'], 40)}**"]
+    if d.get("detail"):
+        lines.append(f"<font color='grey'>{zh('detail', d['detail'], 120)}</font>")
+    tail = []
+    sug = " ".join(tag(x, "green") for x in str(d.get("suggest", "")).split())
+    if sug:
+        tail.append(f"建议 {sug}" + (f" {zh('why', d['why'], 80)}" if d.get("why") else ""))
+    if waited:
+        tail.append(f"<font color='{wcol}'>等了 {waited} 小时</font>")
+    if tail:
+        lines.append(" · ".join(tail))
+    return boxed([md("\n".join(lines))], "yellow-50", "6px 10px")
+
+
+def bots_block(b):
+    bots = b.get("bots") or []
+    if not bots:
+        return []
+    waiting = sum(len(x.get("decide") or []) + len(x.get("ask") or []) for x in bots)
+    els = [section("① 各助理进展", f"{len(bots)} 个助理" + (f" · {waiting} 件等你" if waiting else ""))]
+    for i, x in enumerate(bots):
+        if i:
+            els.append({"tag": "hr", "margin": "2px 0px"})
+        colour, word = BOT_STATE.get(x.get("state"), ("neutral", "—"))
+        head = f"**{label(x['bot'], 20)}** {tag(word, colour)}"
+        if x.get("headline"):
+            head += f"\n{zh('headline', x['headline'], 40)}"
+        body = [head] + [f"<font color='grey'>{zh('line', ln, 60)}</font>" for ln in (x.get("lines") or [])[:4]]
+        els.append(md("\n".join(body)))
+        els += [decision_box(d) for d in x.get("decide") or []]
+        for q in x.get("ask") or []:
+            els.append(boxed([md(f"💬 **{zh('what', q['what'], 40)}**\n<font color='grey'>"
+                                 f"{zh('how', q.get('how', ''), 100)} · 去 {label(x['bot'], 20)} 的对话里回</font>")],
+                             "grey-50", "6px 10px"))
+    if b.get("reply_hint"):
+        els.append(md(f"↩️ 编号的可直接在这里回：**{b['reply_hint']}**　<font color='grey'>回一部分也行；「都按建议」= 全选建议</font>",
                       text_size="notation"))
     return els
 
 
-def results_block(b):
-    els = []
-    done, failed, overdue, you = (b.get(k) or [] for k in ("done", "failed", "overdue", "you"))
-    if not (done or failed or overdue or you):
-        return els
-    els.append({"tag": "hr", "margin": "6px 0px"})
-    els.append(section("昨天的结果"))
-    lines = []
-    for x in failed:
-        lines.append(f"❌ <font color='red'>{zh('failed', x, 80)}</font>")
-    for x in overdue:
-        lines.append(f"⚠️ <font color='orange'>{zh('overdue', x, 80)}</font>")
-    if done:
-        names = "、".join(zh("done", x, 40) for x in done)
-        lines.append(f"✅ 完成 {len(done)} 件：<font color='grey'>{names}</font>")
-    els.append(md("\n".join(lines)))
-    if you:
-        els.append(boxed([md("👉 **待你**\n" + "\n".join(f"· {zh('you', x, 80)}" for x in you))], "blue-50", "6px 10px"))
-    return els
+def plan_block(b):
+    plan = b.get("plan") or []
+    if not plan:
+        return []
+    rows = []
+    for n, p in enumerate(plan[:6], 1):
+        colour, word = PLAN_KIND.get(p.get("kind"), ("neutral", "事项"))
+        when = f"**{label(p['time'], 14)}**　" if p.get("time") else ""
+        why = f"\n<font color='grey'>{zh('why', p['why'], 60)}</font>" if p.get("why") else ""
+        rows.append(f"{n}. {when}{tag(word, colour)} {zh('plan', p['what'], 40)}{why}")
+    return [{"tag": "hr", "margin": "6px 0px"}, section("② 今日建议安排", "按这个顺序做"),
+            boxed([md("\n".join(rows))], "blue-50", "8px 10px")]
 
 
 def tiles_block(b):
@@ -155,21 +162,26 @@ def more_block(b):
                                         "color": "blue", "size": "16px 16px"}},
                     "vertical_spacing": "4px", "elements": [md(body)]})
     if today:
-        els.append(md("🗓 **今天助理会做**　<font color='grey'>" + "　".join(zh("today", x, 30) for x in today) + "</font>",
-                      text_size="notation"))
+        els.append(md("🤖 **助理今天自己会做**　<font color='grey'>" + "　".join(zh("today", x, 30) for x in today)
+                      + "</font>", text_size="notation"))
     return els
 
 
 def render(bot, b, now):
     lt = time.localtime(now)
     status = zh("status", b["status"], 40)
-    bad = b.get("failed") or [t for t in b.get("tiles") or [] if t.get("tone") == "bad"]
-    colour = "orange" if b.get("decide") else "red" if b.get("failed") else "blue" if bad or b.get("warn") else "green"
-    els = decide_block(b) + results_block(b) + tiles_block(b) + more_block(b)
+    bots = b.get("bots") or []
+    deciding = any(x.get("decide") or x.get("ask") for x in bots)
+    broken = any(x.get("state") == "warn" for x in bots)
+    colour = "orange" if deciding else "red" if broken else "blue" if b.get("warn") else "green"
+    els = bots_block(b) + plan_block(b) + tiles_block(b) + more_block(b)
+    if not bots:
+        els.insert(0, boxed([md("✅ **各助理都没有在跑的活，也没有等你的事**")], "green-50", "6px 10px"))
     els.append(footer(f"{bot['name']} · {fp.hm(now)} 生成 · 只读汇总，没有派活"))
     return {"schema": "2.0",
             "config": {"update_multi": True, "summary": {"content": f"☀️ 早报：{status}"}},
-            "header": {"title": {"tag": "plain_text", "content": f"☀️ 早报 · {lt.tm_mon}月{lt.tm_mday}日 周{WEEK[lt.tm_wday]}"},
+            "header": {"title": {"tag": "plain_text",
+                                 "content": f"☀️ 早报 · {lt.tm_mon}月{lt.tm_mday}日 周{WEEK[lt.tm_wday]}"},
                        "subtitle": {"tag": "plain_text", "content": status}, "template": colour},
             "body": {"elements": els, "vertical_spacing": "6px", "padding": "10px 12px 12px 12px"}}
 
@@ -198,8 +210,7 @@ def main():
         return 0
     digest = hashlib.sha1(json.dumps(b, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:20]
     key = f"brief-{digest}-{int(now // 1800)}" + (f"-{int(now)}" if a.again else "")
-    chat = bot["chats"].get(a.to, a.to)
-    data, err = fp.send(bot, chat, card, key[:50])
+    data, err = fp.send(bot, bot["chats"].get(a.to, a.to), card, key[:50])
     if data is None:
         sys.exit(f"brief-card: send failed:\n{err}")
     print(f"OK brief card {data.get('message_id')}; now reply NO_REPLY")

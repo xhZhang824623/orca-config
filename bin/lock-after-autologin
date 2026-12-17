@@ -1,0 +1,8 @@
+#!/bin/sh
+# Autostart: right after a boot with GDM autologin, lock the screen once Orca has started, so the machine
+# comes back on its own (Orca, bots, Feishu) but nobody can use the desktop without the password.
+# Only acts in the first 5 minutes after boot, so a manual login later is never locked.
+up=$(cut -d. -f1 /proc/uptime)
+[ "$up" -lt 300 ] || exit 0
+sleep 45
+loginctl lock-session

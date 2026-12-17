@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Lock after autologin
+Comment=Lock the screen right after an autologin at boot (Orca keeps running)
+Exec=/home/nealzhang/orca/projects/Orca环境搭建/bin/lock-after-autologin
+Terminal=false
+StartupNotify=false
+X-GNOME-Autostart-enabled=true

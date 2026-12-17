@@ -15,9 +15,10 @@
 | `bin/needs-you-relay` | 兜底：Orca 里「Needs you」的问题如果 3 分钟内没有对应的飞书决策卡，就用那个 bot 的飞书应用把问题发到 Neal 私聊（每个问题一次，免打扰时段等到 08:30；Juan-Assistant 不转）。由 `feishu-push-reap.service` 每 10 分钟跑 |
 | `bin/feishu-media` | Orca 的飞书入口只转文字：bot 用它取 Neal 最近发来的图片和文件（用 bot 自己的飞书应用下载到 `/tmp/feishu-media/<bot>/`，输出本地路径） |
 | `bin/feishu-send-file` | 反方向：bot 把做好的文件（文档、表格、图片、文件夹自动压缩）用自己的飞书应用发回聊天，可带一句中文说明、可引用回复；30 MB 上限，同一文件 24 小时内不重发，密钥/凭据/数据库文件拒发 |
-| `bin/brief-card` | 早报卡：Assistant 把收集到的内容写成 JSON，它排成一张带标题色、决策框（建议选项绿色标签、等待时长变色）、数字块、折叠区的卡发到私聊；30 分钟内同样内容不重发 |
+| `bin/brief-card` | 早报卡：先「① 各助理进展」（每个 bot 一块：状态标签、一句现状、昨天结果和在跑的活，它等你定的决策嵌在下面），再「② 今日建议安排」（结合日历排好的 3–6 条，带时间和类型标签），然后数字块和折叠区；30 分钟内同样内容不重发 |
 | `bin/worklog-card` | 日报卡（17:50 自动起草后）：每个 KR 一个模块，下面【项目】和编号事项，行末状态变彩色标签（完成绿、进行中橙、观察灰），明日计划和问题并排，折叠区放纯文本供复制粘贴 |
 | `bin/resume-after-boot` | 开机后（timer，每次开机只跑一次）：找出重启时被打断的 worker（进程没了但还是进行中）和还在「进行中」的实时卡，按 bot 分组，在各 bot 私聊里发一条「【重启续跑】」让它检查、接着做；Juan 的不发 |
+| `bin/lock-after-autologin` | 开机自动登录后 45 秒锁屏（只在开机 5 分钟内生效）：Orca 和 bot 自己起来，桌面要密码才能用；配合登录密钥环设空密码 |
 | `bin/worker-start` | bot 派 worker 的唯一入口：参数同 `orca orchestration worker-start`，按 `model-policy` 自动补 `--model`/`--effort`（不补时 Orca 会用默认的 opus + medium）；Antigravity 额度不够时拒绝并提示改派 Codex |
 | `bin/model-policy` | 按额度给 agent 选模型（全貌见 `docs/AGENT-MODELS.md`）：Claude bot 和 worker 用 Fable 5.2 high，Fable 周额度用到 98% 切 Opus 5.5 high，重置后切回；`pick antigravity` 按 Gemini 剩余额度给 Carbon (High) / Neon (XHigh) / 交给 Codex；`apply` 由 systemd `model-policy.timer` 每 10 分钟执行 |
 | `bin/lark-bot-profiles` | 从 Orca 加密保存的飞书应用密钥补建 `feishu-push` 用的 lark-cli bot profile（换机、重装后用；密钥不落盘、不进 git） |
