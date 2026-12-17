@@ -1,6 +1,6 @@
 # 早报（Assistant，每天 08:45）
 
-早报时间到了。给 Neal 写今天的早报，一张卡，严格按 SOUL 的手机格式（状态行 + 每块最多 5 条，只用中文）。只读，不派活、不改任何东西（`feishu-push --pending` 会记下当天的编号，这是允许的）。
+早报时间到了。给 Neal 写今天的早报：先收集下面 7 项，再用 `bin/brief-card` 发成一张排好版的卡（见最后「怎么发」），只用中文。只读，不派活、不改任何东西（`feishu-push --pending` 会记下当天的编号，这是允许的）。
 
 **说人话**：每一条都要让一个一天没看这些项目的人看得懂——写这是什么事（「视频进度条修复」），不写编号（「#15」「D12」「M1-01」只放括号里）。
 
@@ -15,3 +15,20 @@
 7. **额度**：读 `~/.config/orca/orca-usage-readings.json`，报 Claude 周额度、Fable 周额度、Antigravity 的用量。Fable 用到 98% 以上时标 ⚠️，并写明「bot 和开发已自动切到 Opus 5.5，额度 <重置时间> 重置后切回」（`bin/model-policy status` 看当前用哪个）。Antigravity 一行写它现在用哪个模型（同一个 `status` 里有），Gemini 额度剩不到 20% 时标 ⚠️。
 
 状态行概括今天最该先看什么，写成人话（例如「☀️ 2 件事等你定，最急：视频进度条修复要不要先标已发布」或「☀️ 没有要你定的事」）。某一项拿不到数据就写「取不到：原因」，不要编。
+
+## 怎么发
+
+把收集到的内容写成 JSON 存到 `/tmp/brief-<YYYYMMDD>.json`，字段和例子见 `/home/nealzhang/orca/projects/Orca环境搭建/bin/brief-card --help`：
+
+- `status`：上面那句状态行（≤40 字，放在卡片标题下面）。
+- `decide`：`--pending` 的每一件：`n` 编号、`bot`、`what`（这是什么事，≤40 字）、`detail`（问的是什么，≤120 字）、`suggest`（建议的选项，如 `1A 2A`）、`why`（建议的理由，一句）、`waited_h`（等了几小时，整数）。
+- `ask_elsewhere`：Orca 里没编号的 Needs you：`bot`、`what`、`how`（要 Neal 做什么）。
+- `reply_hint`：可直接回的一整句，如 `#1 1A 2A #2 A`。
+- `done` / `failed` / `overdue` / `you`：昨天完成的（每件一个短名字）、中止的、超时的、要 Neal 动手的。
+- `tiles`：最多 4 个数字块，`value`、`label`、`tone`（ok / warn / bad）：本地槽位、Fable 周额度、Gemini 额度这类。
+- `warn`：要提醒的一两句（额度快用完、某个服务挂了）。
+- `more`：次要的放折叠区：`[["巡检","…"],["GitLab","…"],["master","…"],["CUHK","…"],["自动任务","…"]]`。
+- `today`：助理今天自己会做的事（`HH:MM 事情`）。
+
+然后跑 `/home/nealzhang/orca/projects/Orca环境搭建/bin/brief-card --as assistant --file /tmp/brief-<YYYYMMDD>.json`。看到 `OK brief card …` 就发出去了，不要再跑，这一轮回复只写 `NO_REPLY`。脚本报错（某段太长、不是中文）就按提示改 JSON 再跑；实在发不出去才退回用文字回复，第一行写「卡片没发出去：原因」。
+

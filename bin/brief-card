@@ -1,0 +1,210 @@
+#!/usr/bin/python3
+"""Render the morning brief as a real Feishu card (instead of a markdown reply squeezed into one).
+
+The bot gathers the facts (automations/morning-brief.md), writes them to a JSON file, runs this, and then
+replies NO_REPLY. All text must be Chinese.
+
+Usage:
+  brief-card --as assistant --file brief.json [--dry-run] [--again]
+
+brief.json (every key optional except "status"):
+{
+  "status":  "2 件事等你定，最急：学苑重构本地验证",            # header subtitle, ≤ 40 chars
+  "decide":  [{"n": 1, "bot": "DigitalSurgery", "what": "学苑重构第一期：本地验证",
+               "detail": "① 验证环境什么时候起 ② 旧证书页改有效期会影响老证书",
+               "suggest": "1A 2A", "why": "DS 先起好环境；旧页加提示引导复制成新模板",
+               "waited_h": 10}],
+  "ask_elsewhere": [{"bot": "TeleSurgery", "what": "带宽服务只读实例缺服务器权限",
+                     "how": "把它的公钥加到能跑 docker 的账号，告诉它地址和账号名"}],
+  "reply_hint": "#1 1A 2A #2 A",
+  "done":    ["CI 误报修复已合并", "…"],        # finished in the last 24 h
+  "failed":  ["…"],                             # stopped / failed
+  "overdue": ["远程手术流程交接改版：原定昨天 19:42，已超时"],
+  "you":     ["用 iPhone、安卓、飞书浏览器在 UAT 拖一下视频进度条"],   # Neal has to do
+  "tiles":   [{"value": "0/2", "label": "本地槽位", "tone": "ok"},
+              {"value": "已重置", "label": "Fable 周额度", "tone": "ok"},
+              {"value": "1%", "label": "Gemini 周额度", "tone": "bad"}],          # tone: ok | warn | bad
+  "warn":    ["Gemini 周额度只剩 1%（12-21 重置），这期间的活交给 Codex"],
+  "more":    [["巡检", "今天还没出结果"], ["GitLab", "6 个 MR 开着，都没指定审查人"],
+              ["master", "最近一次流水线通过（03:37）"], ["CUHK", "7 天内没有到期的事"],
+              ["自动任务", "日报起草、邮件摘要都正常"]],
+  "today":   ["10:00 复查京东发票", "14:00 提醒你做年终绩效", "17:50 起草日报"]
+}
+Prints "OK brief card <message id>"; then reply NO_REPLY. Same content again within 30 min: not re-sent.
+"""
+import argparse
+import hashlib
+import importlib.machinery
+import importlib.util
+import json
+import sys
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+_loader = importlib.machinery.SourceFileLoader("feishu_push", str(HERE / "feishu-push"))
+_spec = importlib.util.spec_from_loader("feishu_push", _loader)
+fp = importlib.util.module_from_spec(_spec)
+_loader.exec_module(fp)
+
+md, boxed, footer = fp.md, fp.boxed, fp.footer
+WEEK = "一二三四五六日"
+TONE = {"ok": "green", "warn": "orange", "bad": "red"}
+
+
+def zh(what, s, cap=None):
+    return fp.plain(what, s, cap=cap)
+
+
+def label(s, cap=12):
+    """Short labels may be names (GitLab, master, Fable): length check only."""
+    s = " ".join(str(s).split())
+    return s if len(s) <= cap else sys.exit(f"label too long (≤{cap}): {s}")
+
+
+def tag(text, colour="neutral"):
+    return f"<text_tag color='{colour}'>{text}</text_tag>"
+
+
+def section(title, count=None):
+    extra = f" <font color='grey'>{count}</font>" if count is not None else ""
+    return md(f"**{title}**{extra}", margin="8px 0px 0px 0px")
+
+
+def decide_block(b):
+    els = []
+    items = b.get("decide") or []
+    elsewhere = b.get("ask_elsewhere") or []
+    if not items and not elsewhere:
+        return [boxed([md("✅ **没有要你定的事**")], "green-50", "6px 10px")]
+    els.append(section("等你定", len(items) + len(elsewhere)))
+    for it in items:
+        waited = it.get("waited_h")
+        wcol = "red" if waited and waited >= 24 else "orange" if waited and waited >= 6 else "grey"
+        head = f"**#{it['n']} {zh('what', it['what'], 40)}**　{tag(it.get('bot', ''), 'neutral')}"
+        lines = [head]
+        if it.get("detail"):
+            lines.append(f"<font color='grey'>{zh('detail', it['detail'], 120)}</font>")
+        sug = " ".join(tag(x, "green") for x in str(it.get("suggest", "")).split())
+        tail = []
+        if sug:
+            tail.append(f"建议 {sug}" + (f" {zh('why', it['why'], 80)}" if it.get("why") else ""))
+        if waited:
+            tail.append(f"<font color='{wcol}'>等了 {waited} 小时</font>")
+        if tail:
+            lines.append(" · ".join(tail))
+        els.append(boxed([md("\n".join(lines))], "yellow-50", "8px 10px"))
+    for it in elsewhere:
+        els.append(boxed([md(f"**{zh('what', it['what'], 40)}**　{tag(it.get('bot', ''), 'neutral')}\n"
+                             f"<font color='grey'>{zh('how', it.get('how', ''), 120)} · 去 {it.get('bot', '')} 的对话里回</font>")],
+                         "grey-50", "8px 10px"))
+    if items and b.get("reply_hint"):
+        els.append(md(f"💬 直接在这里回：**{b['reply_hint']}**　<font color='grey'>只回部分也行；「都按建议」= 全选建议</font>",
+                      text_size="notation"))
+    return els
+
+
+def results_block(b):
+    els = []
+    done, failed, overdue, you = (b.get(k) or [] for k in ("done", "failed", "overdue", "you"))
+    if not (done or failed or overdue or you):
+        return els
+    els.append({"tag": "hr", "margin": "6px 0px"})
+    els.append(section("昨天的结果"))
+    lines = []
+    for x in failed:
+        lines.append(f"❌ <font color='red'>{zh('failed', x, 80)}</font>")
+    for x in overdue:
+        lines.append(f"⚠️ <font color='orange'>{zh('overdue', x, 80)}</font>")
+    if done:
+        names = "、".join(zh("done", x, 40) for x in done)
+        lines.append(f"✅ 完成 {len(done)} 件：<font color='grey'>{names}</font>")
+    els.append(md("\n".join(lines)))
+    if you:
+        els.append(boxed([md("👉 **待你**\n" + "\n".join(f"· {zh('you', x, 80)}" for x in you))], "blue-50", "6px 10px"))
+    return els
+
+
+def tiles_block(b):
+    tiles = b.get("tiles") or []
+    els = []
+    if tiles:
+        els.append({"tag": "hr", "margin": "6px 0px"})
+        els.append({"tag": "column_set", "flex_mode": "none", "horizontal_spacing": "6px", "columns": [
+            {"tag": "column", "width": "weighted", "weight": 1, "background_style": "grey-50", "padding": "6px 8px",
+             "vertical_align": "center",
+             "elements": [md(f"<font color='{TONE.get(t.get('tone'), 'grey')}'>**{label(t['value'])}**</font>\n"
+                             f"<font color='grey'>{label(t['label'])}</font>", text_align="center")]}
+            for t in tiles[:4]]})
+    for w in b.get("warn") or []:
+        els.append(md(f"⚠️ <font color='orange'>{zh('warn', w, 80)}</font>", text_size="notation"))
+    return els
+
+
+def more_block(b):
+    more = b.get("more") or []
+    today = b.get("today") or []
+    els = []
+    if more:
+        body = "\n".join(f"**{label(k, 8)}**　{zh('more', v, 80)}" for k, v in more)
+        els.append({"tag": "collapsible_panel", "expanded": False, "margin": "4px 0px 0px 0px",
+                    "header": {"title": {"tag": "markdown",
+                                         "content": "<font color='blue'>巡检 · 代码 · 截止 · 自动任务</font>"},
+                               "vertical_align": "center", "icon_position": "left", "icon_expanded_angle": 90,
+                               "icon": {"tag": "standard_icon", "token": "right-small-ccm_outlined",
+                                        "color": "blue", "size": "16px 16px"}},
+                    "vertical_spacing": "4px", "elements": [md(body)]})
+    if today:
+        els.append(md("🗓 **今天助理会做**　<font color='grey'>" + "　".join(zh("today", x, 30) for x in today) + "</font>",
+                      text_size="notation"))
+    return els
+
+
+def render(bot, b, now):
+    lt = time.localtime(now)
+    status = zh("status", b["status"], 40)
+    bad = b.get("failed") or [t for t in b.get("tiles") or [] if t.get("tone") == "bad"]
+    colour = "orange" if b.get("decide") else "red" if b.get("failed") else "blue" if bad or b.get("warn") else "green"
+    els = decide_block(b) + results_block(b) + tiles_block(b) + more_block(b)
+    els.append(footer(f"{bot['name']} · {fp.hm(now)} 生成 · 只读汇总，没有派活"))
+    return {"schema": "2.0",
+            "config": {"update_multi": True, "summary": {"content": f"☀️ 早报：{status}"}},
+            "header": {"title": {"tag": "plain_text", "content": f"☀️ 早报 · {lt.tm_mon}月{lt.tm_mday}日 周{WEEK[lt.tm_wday]}"},
+                       "subtitle": {"tag": "plain_text", "content": status}, "template": colour},
+            "body": {"elements": els, "vertical_spacing": "6px", "padding": "10px 12px 12px 12px"}}
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--as", dest="bot", default="assistant", choices=sorted(fp.BOTS))
+    ap.add_argument("--to", default="dm")
+    ap.add_argument("--file", required=True)
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--again", action="store_true", help="send even if the same brief went out in the last 30 min")
+    a = ap.parse_args()
+    bot = fp.BOTS[a.bot]
+    if bot.get("private"):
+        sys.exit("brief-card is Neal's brief: not for a private bot")
+    try:
+        b = json.loads(Path(a.file).read_text())
+    except (OSError, ValueError) as e:
+        sys.exit(f"brief-card: cannot read {a.file}: {e}")
+    if not b.get("status"):
+        sys.exit('brief-card: "status" is required (the one line Neal reads first)')
+    now = time.time()
+    card = render(bot, b, now)
+    if a.dry_run:
+        print(json.dumps(card, ensure_ascii=False, indent=1))
+        return 0
+    digest = hashlib.sha1(json.dumps(b, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:20]
+    key = f"brief-{digest}-{int(now // 1800)}" + (f"-{int(now)}" if a.again else "")
+    chat = bot["chats"].get(a.to, a.to)
+    data, err = fp.send(bot, chat, card, key[:50])
+    if data is None:
+        sys.exit(f"brief-card: send failed:\n{err}")
+    print(f"OK brief card {data.get('message_id')}; now reply NO_REPLY")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
