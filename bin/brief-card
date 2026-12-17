@@ -10,9 +10,10 @@ Usage:
 
 brief.json (every key optional except "status"):
 {
-  "status": "2 件事等你定；今天先做学苑本地验证",                  # header subtitle, ≤ 40 chars
+  "status": "2 个助理在忙 · 2 件等你 · 3 个会",                    # header subtitle, ≤ 40 chars: the counts
+  "first":  "回 #1 #2 两个决定（DS、Tele 在等）",                     # banner on top: the one thing to do first
   "bots": [                                                        # one module per assistant, busiest first
-    {"bot": "DigitalSurgery", "state": "wait",                     # run | wait | done | idle | warn
+    {"bot": "DigitalSurgery", "state": "wait", "progress": "4/7",  # run | wait | done | idle | warn; progress: steps
      "headline": "学苑重构第一期写完、审过，等你本地验证",           # ≤ 40 chars
      "lines": ["✅ CI 误报修复已合并", "⏳ 批次修复 e2e 在跑，预计 11:00"],   # ≤ 4 short lines
      "decide": [{"n": 1, "what": "学苑重构第一期：本地验证", "detail": "① 环境什么时候起 ② 旧证书页怎么处理",
@@ -105,6 +106,8 @@ def bots_block(b):
             els.append({"tag": "hr", "margin": "4px 0px"})
         colour, word = BOT_STATE.get(x.get("state"), ("neutral", "—"))
         head = f"{tag(word, colour)} **{label(x['bot'], 20)}**"
+        if x.get("progress"):
+            head += f" <font color='grey'>{label(x['progress'], 8)}</font>"
         if x.get("headline"):
             head += f"　{zh('headline', x['headline'], 40)}"
         els.append(md(head))
@@ -192,6 +195,9 @@ def render(bot, b, now):
     broken = any(x.get("state") == "warn" for x in bots)
     colour = "orange" if deciding else "red" if broken else "blue" if b.get("warn") else "green"
     els = bots_block(b) + plan_block(b) + tiles_block(b) + more_block(b)
+    if b.get("first"):
+        els.insert(0, boxed([md(f"👉 **今天先做：{zh('first', b['first'], 40)}**")], "orange-50" if deciding else "green-50",
+                            "8px 10px"))
     if not bots:
         els.insert(0, boxed([md("✅ **各助理都没有在跑的活，也没有等你的事**")], "green-50", "6px 10px"))
     els.append(footer(f"{bot['name']} · {fp.hm(now)} 生成 · 只读汇总，没有派活"))

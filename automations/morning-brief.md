@@ -35,8 +35,9 @@
 
 把内容写成 JSON 存到 `/tmp/brief-<YYYYMMDD>.json`，字段和例子见 `/home/nealzhang/orca/projects/Orca环境搭建/bin/brief-card --help`：
 
-- `status`：一句话（≤40 字）：今天最该先做什么，例如「2 件事等你定，最急：学苑本地验证」或「没有要你定的事；上午先验收进度条」。
-- `bots`：每个有动静的助理一块，忙的在前，没事的写一行 `idle` 即可：`bot` 名字、`state`（run 进行中 / wait 等你 / done 都做完 / idle 空闲 / warn 有问题）、`headline` 一句话现状（≤40 字）、`lines` 最多 4 行（✅ 昨天完成的、⏳ 在跑的和 ETA、⚠️ 超时或失败的）、`decide` 这个 bot 等 Neal 定的编号决策（`n`、`what`、`detail`、`suggest` 如 `1A 2A`、`why`、`waited_h`）、`ask` 没编号要去它对话里回的事（`what`、`how`）。
+- `status`：标题下的一行计数（≤40 字），例如「2 个助理在忙 · 1 件等你回 · 3 个会」。
+- `first`：卡片最上面的横幅：今天第一件该做的事（≤40 字），通常就是 `plan` 的第一条，例如「回 #1 #2 两个决定（DS、Tele 在等）」。
+- `bots`：每个有动静的助理一块，忙的在前，没事的写一行 `idle` 即可：`bot` 名字、`progress`（它主要那张实时卡的步数，如 `3/5`，没有就不写）、`state`（run 进行中 / wait 等你 / done 都做完 / idle 空闲 / warn 有问题）、`headline` 一句话现状（≤40 字）、`lines` 最多 4 行（✅ 昨天完成的、⏳ 在跑的和 ETA、⚠️ 超时或失败的）、`decide` 这个 bot 等 Neal 定的编号决策（`n`、`what`、`detail`、`suggest` 如 `1A 2A`、`why`、`waited_h`）、`ask` 没编号要去它对话里回的事（`what`、`how`）。
 - `reply_hint`：有编号决策时，可直接回的一整句，如 `#1 1A 2A #2 A`。
 - `plan`：上面排好的今天安排，每条 `time`（如 `09:30`、`11:30–12:00`、`上午`）、`what`（≤40 字）、`why`（一句）、`kind`（decide 决定 / meeting 会议 / work 动手 / check 验收 / due 截止）。
 - `tiles`：最多 4 个数字块：本地槽位、Fable 周额度、Gemini 额度等，`tone` 用 ok / warn / bad。

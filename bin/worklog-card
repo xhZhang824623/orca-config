@@ -112,7 +112,13 @@ def render(bot, b, now):
     if top:
         els.append(md("\n".join(top)))
     if b.get("items"):
-        els.append(md(f"**今日工作** <font color='grey'>{len(b['items'])} 条</font>", margin="6px 0px 0px 0px"))
+        sts = [m.group(2) for it in b["items"] for ln in it.get("lines") or [] for m in [TRAILING.match(ln)] if m]
+        done = sum(bool(re.search(STATUS_COLOUR[0][0], x)) for x in sts)
+        going = sum(bool(re.search(STATUS_COLOUR[1][0], x)) for x in sts)
+        n = sum(len(it.get("lines") or []) for it in b["items"])
+        els.append(md(f"**今日工作** <font color='grey'>{len(b['items'])} 个项目 · {n} 件事</font>　"
+                      + (f"{status_tag(f'完成 {done}')} " if done else "")
+                      + (status_tag(f"进行中 {going}") if going else ""), margin="6px 0px 0px 0px"))
         els += kr_modules(b["items"])
     plan, probs = b.get("plan") or [], b.get("problems") or []
     # stacked, not side by side: the card is read on a phone
