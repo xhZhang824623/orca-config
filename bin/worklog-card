@@ -1,0 +1,174 @@
+#!/usr/bin/python3
+"""Render Neal's daily CSR work log (日报) draft as a structured Feishu card: one module per KR, the project
+under it, numbered items with their status as a coloured tag, then plan and problems.
+
+The 17:50 automation writes the draft as JSON, runs this, and replies NO_REPLY. Chinese only.
+
+Usage:
+  worklog-card --as assistant --file worklog.json [--dry-run] [--again]
+
+worklog.json:
+{
+  "state":  "filled",        # filled: typed into the web form | kept: the form already had a draft, not touched
+                              # not_filled: the form could not be filled (copy the text) | submitted: already done
+  "status": "网页已填好，等你检查后提交",                     # subtitle, ≤ 40 chars
+  "where":  "这台电脑 Chrome 的「工作日志」标签页（12-16）",   # optional
+  "notes":  ["和网页版的差别：学苑加了页面开发…"],            # optional, ≤ 3 short lines
+  "items": [ {"kr": "O2-KR7", "kr_name": "完成思腾学苑重构需求对齐和开发", "project": "思腾学苑重构",
+              "lines": ["存量数据审计和全站权限修复（可合并）", "第一期集成合并（进行中）"]} ],
+             # kr: "O2-KR7" | "O2" | "无对应OKR"; a status in （）at the end of a line becomes a tag
+  "plan":     ["思腾学苑重构第一期合并和本地验证", "…"],
+  "problems": [],             # empty: shows 「（空）」
+  "missed":   "13 个只有机器人消息的飞书会话没读"            # optional: sources not read
+}
+Prints "OK worklog card <message id>"; then reply NO_REPLY.
+"""
+import argparse
+import hashlib
+import importlib.machinery
+import importlib.util
+import json
+import re
+import sys
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+_loader = importlib.machinery.SourceFileLoader("feishu_push", str(HERE / "feishu-push"))
+_spec = importlib.util.spec_from_loader("feishu_push", _loader)
+fp = importlib.util.module_from_spec(_spec)
+_loader.exec_module(fp)
+
+md, boxed, footer = fp.md, fp.boxed, fp.footer
+WEEK = "一二三四五六日"
+STATES = {  # state -> header colour, title mark
+    "filled": ("green", "📝"), "kept": ("blue", "📝"), "not_filled": ("orange", "⚠️"), "submitted": ("grey", "✅")}
+STATUS_COLOUR = [(r"已完成|已发布|已上线|已合并|可上线|可合并|审查通过|已解决|完成", "green"),
+                 (r"进行中|开发中|审查修改中|修改中|联调|测试中|待验证|待合并", "orange"),
+                 (r"持续观察|暂缓|搁置|等待", "neutral")]
+TRAILING = re.compile(r"^(.*?)[（(]([^（）()]{1,12})[）)]\s*$")
+
+
+def zh(what, s, cap):
+    return fp.plain(what, s, cap=cap)
+
+
+def status_tag(st):
+    colour = next((c for pat, c in STATUS_COLOUR if re.search(pat, st)), "blue")
+    return f"<text_tag color='{colour}'>{st}</text_tag>"
+
+
+def item_line(i, raw):
+    raw = zh("line", raw, 80)
+    m = TRAILING.match(raw)
+    if m:
+        return f"{i}. {m.group(1).strip()} {status_tag(m.group(2))}"
+    return f"{i}. {raw}"
+
+
+def kr_modules(items):
+    """Consecutive items with the same KR share one module."""
+    groups = []
+    for it in items:
+        if groups and groups[-1][0] == it.get("kr"):
+            groups[-1][2].append(it)
+        else:
+            groups.append((it.get("kr"), it.get("kr_name", ""), [it]))
+    els = []
+    for kr, kr_name, its in groups:
+        head = f"<text_tag color='indigo'>{kr or '无对应OKR'}</text_tag>"
+        if kr_name:
+            head += f" <font color='grey'>{zh('kr_name', kr_name, 40)}</font>"
+        body = [head]
+        for it in its:
+            body.append(f"**【{zh('project', it['project'], 20)}】**")
+            body += [item_line(n, x) for n, x in enumerate(it.get("lines") or [], 1)]
+        els.append(boxed([md("\n".join(body))], "grey-50", "8px 10px"))
+    return els
+
+
+def plain_text(b):
+    """The draft as the web form wants it, for copy and paste."""
+    out = ["今日工作"]
+    for it in b.get("items") or []:
+        out.append(f"[{it.get('kr') or '无对应OKR'}] 【{it['project']}】")
+        out += [f"{n}. {x}" for n, x in enumerate(it.get("lines") or [], 1)]
+    out.append("\n明日计划")
+    out += [f"{n}. {x}" for n, x in enumerate(b.get("plan") or [], 1)]
+    out.append("\n遇到的问题")
+    out += [f"{n}. {x}" for n, x in enumerate(b.get("problems") or [], 1)] or ["（空）"]
+    return "\n".join(out)
+
+
+def render(bot, b, now):
+    lt = time.localtime(now)
+    colour, mark = STATES.get(b.get("state"), ("blue", "📝"))
+    status = zh("status", b["status"], 40)
+    els = []
+    top = []
+    if b.get("where"):
+        top.append(f"📍 {zh('where', b['where'], 60)}")
+    top += [f"<font color='grey'>{zh('note', x, 80)}</font>" for x in (b.get("notes") or [])[:3]]
+    if top:
+        els.append(md("\n".join(top)))
+    if b.get("items"):
+        els.append(md(f"**今日工作** <font color='grey'>{len(b['items'])} 条</font>", margin="6px 0px 0px 0px"))
+        els += kr_modules(b["items"])
+    plan, probs = b.get("plan") or [], b.get("problems") or []
+    els.append({"tag": "column_set", "flex_mode": "none", "horizontal_spacing": "8px", "margin": "6px 0px 0px 0px",
+                "columns": [
+                    {"tag": "column", "width": "weighted", "weight": 3, "vertical_spacing": "4px", "elements": [
+                        md("**明日计划**\n" + ("\n".join(f"{n}. {zh('plan', x, 60)}" for n, x in enumerate(plan, 1))
+                                             or "<font color='grey'>（空）</font>"))]},
+                    {"tag": "column", "width": "weighted", "weight": 2, "vertical_spacing": "4px", "elements": [
+                        md("**遇到的问题**\n" + ("\n".join(f"<font color='red'>{n}. {zh('problem', x, 60)}</font>"
+                                                       for n, x in enumerate(probs, 1))
+                                               or "<font color='grey'>（空）</font>"))]}]})
+    els.append({"tag": "collapsible_panel", "expanded": b.get("state") == "not_filled", "margin": "4px 0px 0px 0px",
+                "header": {"title": {"tag": "markdown", "content": "<font color='blue'>纯文本（复制粘贴用）</font>"},
+                           "vertical_align": "center", "icon_position": "left", "icon_expanded_angle": 90,
+                           "icon": {"tag": "standard_icon", "token": "right-small-ccm_outlined",
+                                    "color": "blue", "size": "16px 16px"}},
+                "elements": [md(plain_text(b))]})
+    if b.get("missed"):
+        els.append(md(f"没读到：{zh('missed', b['missed'], 120)}", text_size="notation"))
+    els.append(footer(f"{bot['name']} · {fp.hm(now)} · 只填表、不提交，提交由你来点"))
+    return {"schema": "2.0",
+            "config": {"update_multi": True, "summary": {"content": f"{mark} 日报：{status}"}},
+            "header": {"title": {"tag": "plain_text",
+                                 "content": f"{mark} 今日日报 · {lt.tm_mon}月{lt.tm_mday}日 周{WEEK[lt.tm_wday]}"},
+                       "subtitle": {"tag": "plain_text", "content": status}, "template": colour},
+            "body": {"elements": els, "vertical_spacing": "6px", "padding": "10px 12px 12px 12px"}}
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--as", dest="bot", default="assistant", choices=sorted(fp.BOTS))
+    ap.add_argument("--to", default="dm")
+    ap.add_argument("--file", required=True)
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--again", action="store_true")
+    a = ap.parse_args()
+    bot = fp.BOTS[a.bot]
+    try:
+        b = json.loads(Path(a.file).read_text())
+    except (OSError, ValueError) as e:
+        sys.exit(f"worklog-card: cannot read {a.file}: {e}")
+    if not b.get("status"):
+        sys.exit('worklog-card: "status" is required')
+    now = time.time()
+    card = render(bot, b, now)
+    if a.dry_run:
+        print(json.dumps(card, ensure_ascii=False, indent=1))
+        return 0
+    digest = hashlib.sha1(json.dumps(b, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:20]
+    key = f"wl-{digest}-{int(now // 1800)}" + (f"-{int(now)}" if a.again else "")
+    data, err = fp.send(bot, bot["chats"].get(a.to, a.to), card, key[:50])
+    if data is None:
+        sys.exit(f"worklog-card: send failed:\n{err}")
+    print(f"OK worklog card {data.get('message_id')}; now reply NO_REPLY")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
