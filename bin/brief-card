@@ -96,22 +96,32 @@ def bots_block(b):
     bots = b.get("bots") or []
     if not bots:
         return []
+    busy = [x for x in bots if x.get("state") != "idle" or x.get("decide") or x.get("ask")]
+    idle = [x for x in bots if x not in busy]
     waiting = sum(len(x.get("decide") or []) + len(x.get("ask") or []) for x in bots)
-    els = [section("① 各助理进展", f"{len(bots)} 个助理" + (f" · {waiting} 件等你" if waiting else ""))]
-    for i, x in enumerate(bots):
+    els = [section("① 各助理进展", f"{len(busy)} 个在忙" + (f" · {waiting} 件等你" if waiting else ""))]
+    for i, x in enumerate(busy):
         if i:
-            els.append({"tag": "hr", "margin": "2px 0px"})
+            els.append({"tag": "hr", "margin": "4px 0px"})
         colour, word = BOT_STATE.get(x.get("state"), ("neutral", "—"))
-        head = f"**{label(x['bot'], 20)}** {tag(word, colour)}"
+        head = f"{tag(word, colour)} **{label(x['bot'], 20)}**"
         if x.get("headline"):
-            head += f"\n{zh('headline', x['headline'], 40)}"
-        body = [head] + [f"<font color='grey'>{zh('line', ln, 60)}</font>" for ln in (x.get("lines") or [])[:4]]
-        els.append(md("\n".join(body)))
+            head += f"　{zh('headline', x['headline'], 40)}"
+        els.append(md(head))
+        lines = [zh("line", ln, 60) for ln in (x.get("lines") or [])[:4]]
+        if lines:
+            els.append(md("<font color='grey'>" + "\n".join(lines) + "</font>", text_size="notation",
+                          margin="0px 0px 0px 4px"))
         els += [decision_box(d) for d in x.get("decide") or []]
         for q in x.get("ask") or []:
             els.append(boxed([md(f"💬 **{zh('what', q['what'], 40)}**\n<font color='grey'>"
                                  f"{zh('how', q.get('how', ''), 100)} · 去 {label(x['bot'], 20)} 的对话里回</font>")],
                              "grey-50", "6px 10px"))
+    if idle:
+        names = "、".join(label(x["bot"], 20) + (f"（{zh('headline', x['headline'], 30)}）" if x.get("headline") else "")
+                         for x in idle)
+        els.append(md(f"{tag('空闲', 'neutral')} <font color='grey'>{names}</font>", text_size="notation",
+                      margin="4px 0px 0px 0px"))
     if b.get("reply_hint"):
         els.append(md(f"↩️ 编号的可直接在这里回：**{b['reply_hint']}**　<font color='grey'>回一部分也行；「都按建议」= 全选建议</font>",
                       text_size="notation"))
@@ -122,14 +132,21 @@ def plan_block(b):
     plan = b.get("plan") or []
     if not plan:
         return []
-    rows = []
-    for n, p in enumerate(plan[:6], 1):
+    els = [{"tag": "hr", "margin": "6px 0px"}, section("② 今日建议安排", "按这个顺序做")]
+    for p in plan[:6]:
         colour, word = PLAN_KIND.get(p.get("kind"), ("neutral", "事项"))
-        when = f"**{label(p['time'], 14)}**　" if p.get("time") else ""
-        why = f"\n<font color='grey'>{zh('why', p['why'], 60)}</font>" if p.get("why") else ""
-        rows.append(f"{n}. {when}{tag(word, colour)} {zh('plan', p['what'], 40)}{why}")
-    return [{"tag": "hr", "margin": "6px 0px"}, section("② 今日建议安排", "按这个顺序做"),
-            boxed([md("\n".join(rows))], "blue-50", "8px 10px")]
+        right = f"**{zh('plan', p['what'], 40)}**"
+        if p.get("why"):
+            right += f"\n<font color='grey'>{zh('why', p['why'], 60)}</font>"
+        els.append({"tag": "column_set", "flex_mode": "none", "horizontal_spacing": "8px", "margin": "2px 0px",
+                    "columns": [
+                        {"tag": "column", "width": "84px", "background_style": "blue-50", "padding": "6px 6px",
+                         "vertical_align": "center",
+                         "elements": [md(f"**{label(p.get('time') or '—', 14)}**\n{tag(word, colour)}",
+                                         text_align="center", text_size="notation")]},
+                        {"tag": "column", "width": "weighted", "weight": 1, "padding": "4px 0px",
+                         "vertical_align": "center", "elements": [md(right)]}]})
+    return els
 
 
 def tiles_block(b):

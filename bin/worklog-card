@@ -115,15 +115,12 @@ def render(bot, b, now):
         els.append(md(f"**今日工作** <font color='grey'>{len(b['items'])} 条</font>", margin="6px 0px 0px 0px"))
         els += kr_modules(b["items"])
     plan, probs = b.get("plan") or [], b.get("problems") or []
-    els.append({"tag": "column_set", "flex_mode": "none", "horizontal_spacing": "8px", "margin": "6px 0px 0px 0px",
-                "columns": [
-                    {"tag": "column", "width": "weighted", "weight": 3, "vertical_spacing": "4px", "elements": [
-                        md("**明日计划**\n" + ("\n".join(f"{n}. {zh('plan', x, 60)}" for n, x in enumerate(plan, 1))
-                                             or "<font color='grey'>（空）</font>"))]},
-                    {"tag": "column", "width": "weighted", "weight": 2, "vertical_spacing": "4px", "elements": [
-                        md("**遇到的问题**\n" + ("\n".join(f"<font color='red'>{n}. {zh('problem', x, 60)}</font>"
-                                                       for n, x in enumerate(probs, 1))
-                                               or "<font color='grey'>（空）</font>"))]}]})
+    # stacked, not side by side: the card is read on a phone
+    els.append(md("**明日计划**\n" + ("\n".join(f"{n}. {zh('plan', x, 60)}" for n, x in enumerate(plan, 1))
+                                      or "<font color='grey'>（空）</font>"), margin="6px 0px 0px 0px"))
+    els.append(md("**遇到的问题**\n" + ("\n".join(f"<font color='red'>{n}. {zh('problem', x, 60)}</font>"
+                                                for n, x in enumerate(probs, 1))
+                                        or "<font color='grey'>（空）</font>")))
     els.append({"tag": "collapsible_panel", "expanded": b.get("state") == "not_filled", "margin": "4px 0px 0px 0px",
                 "header": {"title": {"tag": "markdown", "content": "<font color='blue'>纯文本（复制粘贴用）</font>"},
                            "vertical_align": "center", "icon_position": "left", "icon_expanded_angle": 90,
