@@ -1,0 +1,158 @@
+#!/usr/bin/python3
+"""One Feishu card per day for Neal: the morning brief and the evening work log (日报) in the same card.
+
+  08:45  --part brief    : 各助理进展 + 今日建议安排 (brief-card's JSON)
+  18:30  --part worklog  : 今日日报草稿 on top, the morning part folded below (worklog-card's JSON)
+
+Each part is kept in ~/.local/state/feishu-push/day/<YYYYMMDD>.json. Every send posts the whole day's card
+at the bottom of the chat and shrinks the earlier copy of that day to one grey line pointing below, so
+there is one live card per day. Prints "OK day card <message id>"; then reply NO_REPLY.
+
+Usage:
+  day-card --as assistant --part brief|worklog --file part.json [--dry-run] [--again]
+JSON fields: see `brief-card --help` and `worklog-card --help`.
+"""
+import argparse
+import contextlib
+import fcntl
+import hashlib
+import importlib.machinery
+import importlib.util
+import json
+import sys
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+
+
+def load(name, file):
+    loader = importlib.machinery.SourceFileLoader(name, str(HERE / file))
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, loader))
+    loader.exec_module(mod)
+    return mod
+
+
+bc = load("brief_card", "brief-card")
+wc = load("worklog_card", "worklog-card")
+fp = bc.fp
+md, footer = fp.md, fp.footer
+WEEK = "一二三四五六日"
+DAY_DIR = fp.STATE_DIR.parent / "day"
+
+
+def body_of(card):
+    """A part's elements without its own footer (always the last element)."""
+    return card["body"]["elements"][:-1]
+
+
+def folded(title, elements):
+    # a collapsible panel cannot hold another one: lift nested panels' contents out
+    flat = []
+    for e in elements:
+        flat += e.get("elements", []) if e.get("tag") == "collapsible_panel" else [e]
+    return {"tag": "collapsible_panel", "expanded": False, "margin": "6px 0px 0px 0px",
+            "header": {"title": {"tag": "markdown", "content": f"<font color='blue'>{title}</font>"},
+                       "vertical_align": "center", "icon_position": "left", "icon_expanded_angle": 90,
+                       "icon": {"tag": "standard_icon", "token": "right-small-ccm_outlined",
+                                "color": "blue", "size": "16px 16px"}},
+            "vertical_spacing": "6px", "elements": flat}
+
+
+def render(bot, day, now):
+    lt = time.localtime(now)
+    brief, wl = day.get("brief"), day.get("worklog")
+    els = []
+    if wl:
+        wcard = wc.render(bot, wl, now)
+        colour, status = wcard["header"]["template"], wcard["header"]["subtitle"]["content"]
+        els.append(md("**📝 今日日报草稿**", margin="0px 0px 2px 0px"))
+        els += body_of(wcard)
+        if brief:
+            els.append(folded(f"☀️ 早上的进展和安排（{fp.hm(day['brief_ts'])}）", body_of(bc.render(bot, brief, day["brief_ts"]))))
+        foot = f"{bot['name']} · {fp.hm(now)} 更新 · 日报只填表、不提交，提交由你来点"
+    else:
+        bcard = bc.render(bot, brief, now)
+        colour, status = bcard["header"]["template"], bcard["header"]["subtitle"]["content"]
+        els += body_of(bcard)
+        els.append(md("<font color='grey'>🕕 18:30 前这张卡会加上今天的日报草稿，重新发到最下面</font>",
+                      text_size="notation"))
+        foot = f"{bot['name']} · {fp.hm(now)} 生成 · 只读汇总，没有派活"
+    els.append(footer(foot))
+    return {"schema": "2.0",
+            "config": {"update_multi": True, "summary": {"content": f"📋 今日：{status}"}},
+            "header": {"title": {"tag": "plain_text", "content": f"📋 今日 · {lt.tm_mon}月{lt.tm_mday}日 周{WEEK[lt.tm_wday]}"},
+                       "subtitle": {"tag": "plain_text", "content": status}, "template": colour},
+            "body": {"elements": els, "vertical_spacing": "6px", "padding": "10px 12px 12px 12px"}}
+
+
+def stub(now):
+    text = f"⏬ 今天的卡已更新，最新的在下面（{fp.hm(now)}）"
+    return {"schema": "2.0", "config": {"update_multi": True, "summary": {"content": "⏬ 已移到下方"}},
+            "body": {"elements": [md(f"<font color='grey'>{text}</font>", text_size="notation")]}}
+
+
+@contextlib.contextmanager
+def locked(path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path.with_suffix(".lock"), "w") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        yield
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--as", dest="bot", default="assistant", choices=sorted(fp.BOTS))
+    ap.add_argument("--to", default="dm")
+    ap.add_argument("--part", required=True, choices=["brief", "worklog"])
+    ap.add_argument("--file", required=True)
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--again", action="store_true", help="send even if nothing changed")
+    a = ap.parse_args()
+    bot = fp.BOTS[a.bot]
+    if bot.get("private"):
+        sys.exit("day-card is Neal's card: not for a private bot")
+    try:
+        part = json.loads(Path(a.file).read_text())
+    except (OSError, ValueError) as e:
+        sys.exit(f"day-card: cannot read {a.file}: {e}")
+    if not part.get("status"):
+        sys.exit('day-card: "status" is required')
+    now = time.time()
+    path = DAY_DIR / f"{a.bot}-{time.strftime('%Y%m%d', time.localtime(now))}.json"
+    with locked(path):
+        try:
+            day = json.loads(path.read_text())
+        except (OSError, ValueError):
+            day = {}
+        day[a.part] = part
+        day[f"{a.part}_ts"] = now
+        card = render(bot, day, now)  # validates every text before anything is saved or sent
+        if a.dry_run:
+            print(json.dumps(card, ensure_ascii=False, indent=1))
+            return 0
+        digest = hashlib.sha1(json.dumps({k: day.get(k) for k in ("brief", "worklog")}, sort_keys=True,
+                                         ensure_ascii=False).encode()).hexdigest()[:20]
+        if digest == day.get("digest") and day.get("message_id") and not a.again:
+            print(f"OK day card {day['message_id']} already shows this; nothing sent. Now reply NO_REPLY")
+            return 0
+        chat = bot["chats"].get(a.to, a.to)
+        data, err = fp.send(bot, chat, card, f"day-{digest}-{int(now)}"[:50])
+        if data is None:
+            sys.exit(f"day-card: send failed:\n{err}")
+        old = day.get("message_id")
+        day.update(message_id=data.get("message_id"), digest=digest, sent_ts=now)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(day, ensure_ascii=False, indent=1))
+        tmp.replace(path)
+        if old:
+            ok, perr = fp.patch(bot, old, stub(now))
+            if not ok:
+                print(f"new card sent, but the earlier one could not be shrunk:\n{perr}", file=sys.stderr)
+    print(f"OK day card {day['message_id']}" + (f"; earlier copy {old} now points below" if old else "")
+          + ". Now reply NO_REPLY")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

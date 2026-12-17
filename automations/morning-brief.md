@@ -1,6 +1,6 @@
 # 早报（Assistant，每天 08:45）
 
-早报时间到了。给 Neal 写今天的早报：**先汇总各助理的进展，再给出今天的工作安排建议**。用 `bin/brief-card` 发成一张卡（见最后「怎么发」），只用中文。只读，不派活、不改任何东西（`feishu-push --pending` 会记下当天的编号，这是允许的）。
+早报时间到了。给 Neal 写今天的早报：**先汇总各助理的进展，再给出今天的工作安排建议**。用 `bin/day-card --part brief` 发成今天的那张卡（见最后「怎么发」），只用中文。只读，不派活、不改任何东西（`feishu-push --pending` 会记下当天的编号，这是允许的）。
 
 **说人话**：每一条都要让一个一天没看这些项目的人看得懂——写这是什么事（「视频进度条修复」），不写编号（「#15」「D12」「M1-01」只放括号里）。
 
@@ -45,4 +45,4 @@
 - `more`：放折叠区的次要信息：`[["巡检","…"],["GitLab","…"],["master","…"],["CUHK","…"],["自动任务","…"]]`。
 - `today`：助理自己今天会做的事（`HH:MM 事情`）。
 
-然后跑 `/home/nealzhang/orca/projects/Orca环境搭建/bin/brief-card --as assistant --file /tmp/brief-<YYYYMMDD>.json`。看到 `OK brief card …` 就发出去了，不要再跑，这一轮回复只写 `NO_REPLY`。脚本报错（某段太长、不是中文）就按提示改 JSON 再跑；实在发不出去才退回用文字回复，第一行写「卡片没发出去：原因」。
+然后跑 `/home/nealzhang/orca/projects/Orca环境搭建/bin/day-card --as assistant --part brief --file /tmp/brief-<YYYYMMDD>.json`（今天的卡：早上是进展和安排，18:30 日报起草后同一张卡会加上日报草稿重发）。看到 `OK day card …` 就发出去了，不要再跑，这一轮回复只写 `NO_REPLY`。脚本报错（某段太长、不是中文）就按提示改 JSON 再跑；实在发不出去才退回用文字回复，第一行写「卡片没发出去：原因」。
