@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Call an Orca runtime method the `orca` CLI has no command for (e.g. bots.update with a new agent).
+# Usage: orca-rpc <method> [json-params]     prints the JSON reply
+set -euo pipefail
+shim="$HOME/.config/orca/linux-orca-cli-shim/orca"
+root=$(sed -n "s/^runtime_root='\(.*\)'/\1/p" "$shim")
+[ -x "$root/orca-ide" ] || { echo "orca-rpc: Orca is not running (no $root)" >&2; exit 1; }
+ELECTRON_RUN_AS_NODE=1 exec "$root/orca-ide" "$(dirname "$(readlink -f "$0")")/orca-rpc.js" "$root" "$@"

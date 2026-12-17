@@ -1,72 +1,120 @@
 #!/usr/bin/python3
-"""Pick the Claude model for bots and dev workers from Orca's Fable quota reading, and apply it to every bot.
+"""Keep every bot on a model that still has quota, so a limit never stops them.
 
-Policy (config/agent-roles.yaml): Fable 5.2 at high effort; when the Fable weekly quota is used up, Opus 5.5
-at high effort; back to Fable once the quota resets. A gap between the two thresholds avoids flapping.
+Order (Neal 2026-12-17): Claude Fable 5.2 -> Claude Opus 5.5 -> Antigravity (Gemini 4 Carbon) -> Codex.
+No other Claude model (Sonnet, Haiku) is ever used.
 
-Antigravity (reviewer/adversary, must stay on Gemini): Gemini 4 Carbon (High) while its Gemini quota is
-healthy; Neon (XHigh) when it runs low; below the floor, skip Antigravity and give the job to Codex.
+  tier "fable"  every bot: claude + Fable 5.2 high (the normal state)
+  tier "opus"   Fable weekly quota at 95%+, about to run out, or a bot was refused with "hit your Fable limit":
+                bots still on Fable move to Opus 5.5 high
+  tier "agy"    Claude's overall weekly quota at 95%+, about to run out, or "hit your limit" on any Claude model:
+                every Claude bot moves to Antigravity + Gemini 4 Carbon, if its Gemini quota has >= 5% left
+  tier "codex"  same, but Antigravity is low too: Codex + its default model
+At the Claude reset time (from the readings or the limit message) every bot goes back to claude + Fable,
+whatever agent or model it is on (Neal: 「不论当时的是啥 Agent 和模型，都切回去 Fable」).
+
+Each run (model-policy.timer, every 2 minutes):
+  1. reads Orca's usage readings (~/.config/orca/orca-usage-readings.json) and projects them 15 min ahead,
+     because Orca writes them irregularly (none from 18:58 to 20:39 on 2026-12-17);
+  2. scans the bots' Claude chat logs for the refusal "You've hit your … limit" written since the last run:
+     the backstop when the readings were too late. Each refused message gets a card in its chat:
+     「这条被额度打断了，要重发吗？」 (Neal chose to resend by hand, so nothing is done twice);
+  3. moves the bots when the tier changes (bots.update via bin/orca-rpc; a new agent takes over the Home Chat
+     on its next turn, and gets a handover note because it cannot see the old conversation),
+     and tells Neal on Feishu.
+Only tier changes touch bots: a model Neal picks by hand in between stays until the next change.
 
 Usage:
-  model-policy pick              # prints e.g. "claude-fable-5-2 high" (for worker-start --model/--effort)
-  model-policy pick antigravity  # prints e.g. "gemini-4-carbon-high" (worker-start --model, no --effort),
-                                 # or "codex" when the Gemini quota is too low to start an Antigravity worker
-  model-policy apply [--dry-run] # orca bot set every bot to the picked model (run by model-policy.timer)
+  model-policy apply [--dry-run]  # the timer
   model-policy status
+  model-policy pick               # Claude model for a Claude worker, e.g. "claude-fable-5-2 high" (worker-start)
+  model-policy pick antigravity   # "gemini-4-carbon-high" / "gemini-4-neon-xhigh" / "codex" (worker-start)
 """
+import importlib.machinery
+import importlib.util
 import json
+import re
 import subprocess
 import sys
 import time
+from datetime import datetime
 from pathlib import Path
 
+HERE = Path(__file__).resolve().parent
 READINGS = Path.home() / ".config/orca/orca-usage-readings.json"
+PROFILE_STATE = Path.home() / ".config/orca/profiles/local-default/profile-state.db"
+CLAUDE_LOGS = Path.home() / ".claude/projects"
 STATE = Path.home() / ".orca/model-policy.json"
-FABLE, OPUS, EFFORT = "claude-fable-5-2", "claude-opus-5-5", "high"
-TO_OPUS_AT, BACK_TO_FABLE_BELOW = 98, 90   # percent of the Fable weekly quota used
-STALE = 6 * 3600                           # older readings are ignored: keep the last choice
-
 AGY_CACHE = Path.home() / ".orca/model-policy-agy.json"
-AGY_BEST, AGY_LIGHT = "gemini-4-carbon-high", "gemini-4-neon-xhigh"
+
+FABLE, OPUS, EFFORT = "claude-fable-5-2", "claude-opus-5-5", "high"
+AGY_BOT_MODEL = "gemini-4-carbon"                      # bots (orca agent models --agent antigravity)
+AGY_BEST, AGY_LIGHT = "gemini-4-carbon-high", "gemini-4-neon-xhigh"   # workers (worker-start ids)
 AGY_LIGHT_BELOW, AGY_SKIP_BELOW = 20, 5    # percent of Gemini quota REMAINING (lower of 5-hour and weekly)
+SWITCH_AT = 95                             # percent used
+LOOKAHEAD = 15 * 60                        # switch now if the trend reaches 100% within this
+STALE = 6 * 3600                           # older readings say nothing about now
+TIERS = ("fable", "opus", "agy", "codex")
+LAUNCH = {
+    "fable": ("claude", {"model": FABLE, "options": {"effort": EFFORT}}),
+    "opus": ("claude", {"model": OPUS, "options": {"effort": EFFORT}}),
+    "agy": ("antigravity", {"model": AGY_BOT_MODEL}),
+    "codex": ("codex", None),              # Codex's default model
+}
+SHORT = {"fable": "Fable", "opus": "Opus", "agy": "AGY", "codex": "Codex"}
+NAMES = {"fable": "Claude Fable 5.2", "opus": "Claude Opus 5.5", "agy": "AGY（Gemini 4 Carbon）", "codex": "Codex"}
+USER_RE = re.compile(r'"type":\s*"user"')
+FEISHU_RE = re.compile(r"\[Orca: Feishu / Lark · ([^·\]]+?) · from [^\]]*\][\s\S]*?<<<\n([\s\S]*?)\n>>>")
+LIMIT_RE = re.compile(r"(?:You've|You have) hit your (?:(\w+) )?limit(?: · resets ([^.\n\"]+?))?(?:\.|\"|\\n| ·|$)")
+DRY_RUN = False
 
 
-def reading():
-    """(percent used, reset epoch) of the Fable weekly quota, or None if unknown/stale."""
+def fp():
+    loader = importlib.machinery.SourceFileLoader("feishu_push", str(HERE / "feishu-push"))
+    spec = importlib.util.spec_from_loader("feishu_push", loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+def hm(ts):
+    return time.strftime("%m-%d %H:%M", time.localtime(ts)) if ts else "?"
+
+
+# ---------------------------------------------------------------- readings
+
+def series(key):
     try:
-        series = json.loads(READINGS.read_text())["series"]["local|claude|default|fableWeekly"]
+        s = json.loads(READINGS.read_text())["series"][f"local|claude|default|{key}"]
     except (OSError, ValueError, KeyError):
+        return []
+    return [tuple((list(p) + [None] * 3)[:3]) for p in (s.get("points") if isinstance(s, dict) else s) or []]
+
+
+def quota(key, now):
+    """{"pct", "projected", "reset", "at"} for a Claude quota series, or None when unknown or stale."""
+    pts = series(key)
+    if not pts:
         return None
-    points = series.get("points") if isinstance(series, dict) else series
-    if not points:
-        return None
-    ts, pct, reset = (list(points[-1]) + [None, None, None])[:3]
-    now = time.time()
+    ts, pct, reset = pts[-1]
     if reset and now >= reset:
-        return 0, reset          # the quota has reset since the reading
+        return {"pct": 0, "projected": 0, "reset": reset, "at": ts}
     if now - ts > STALE:
         return None
-    return pct, reset
+    projected = pct
+    prev = [p for p in pts[:-1] if p[2] == reset and ts - p[0] <= 3 * 3600 and p[1] <= pct]
+    if prev and ts > prev[-1][0]:
+        rate = (pct - prev[-1][1]) / (ts - prev[-1][0])          # percent per second
+        projected = pct + rate * (now - ts + LOOKAHEAD)
+    return {"pct": pct, "projected": round(projected, 1), "reset": reset, "at": ts}
 
 
-def load():
-    try:
-        return json.loads(STATE.read_text())
-    except (OSError, ValueError):
-        return {}
+def trend(q):
+    return f"{q['pct']}%" + (f"（照趋势 15 分钟内到 {min(q['projected'], 100):g}%）" if q["projected"] > q["pct"] else "")
 
 
-def pick(state):
-    r = reading()
-    last = state.get("model", FABLE)
-    if r is None:
-        return last, "no fresh reading, keeping the last choice"
-    pct, reset = r
-    if pct >= TO_OPUS_AT:
-        return OPUS, f"Fable weekly {pct}% used (resets {time.strftime('%m-%d %H:%M', time.localtime(reset)) if reset else '?'})"
-    if pct < BACK_TO_FABLE_BELOW:
-        return FABLE, f"Fable weekly {pct}% used"
-    return last, f"Fable weekly {pct}% used, between thresholds: keeping {last}"
+def low(q):
+    return q is not None and (q["pct"] >= SWITCH_AT or q["projected"] >= 100)
 
 
 def agy_usage():
@@ -108,12 +156,9 @@ def pick_agy():
     if not u:
         return AGY_BEST, "no Antigravity quota reading, using the default"
     now = time.time()
-    left = []
-    for key, (pct, reset) in u.items():
-        left.append((100.0 if reset and now >= reset else pct, key, reset))
+    left = [(100.0 if reset and now >= reset else pct, key, reset) for key, (pct, reset) in u.items()]
     pct, key, reset = min(left)
-    when = time.strftime("%m-%d %H:%M", time.localtime(reset)) if reset else "?"
-    why = f"Gemini {'5-hour' if key == '5h' else 'weekly'} quota {pct:g}% left (resets {when})"
+    why = f"Gemini {'5-hour' if key == '5h' else 'weekly'} quota {pct:g}% left (resets {hm(reset)})"
     if pct < AGY_SKIP_BELOW:
         return "codex", why + ": give the job to Codex"
     if pct < AGY_LIGHT_BELOW:
@@ -121,52 +166,285 @@ def pick_agy():
     return AGY_BEST, why
 
 
+# ---------------------------------------------------------------- refusals in the bots' chat logs
+
+def parse_reset(text, now):
+    """'Dec 24, 9am (Asia/Singapore)' -> epoch (local time; Singapore = this machine's +08)."""
+    m = re.match(r"\s*([A-Z][a-z]{2}) (\d{1,2}), (\d{1,2})(?::(\d\d))?\s*([ap]m)", text or "")
+    if not m:
+        m2 = re.match(r"\s*(\d{1,2})(?::(\d\d))?\s*([ap]m)", text or "")
+        if not m2:
+            return None
+        h = int(m2.group(1)) % 12 + (12 if m2.group(3) == "pm" else 0)
+        d = datetime.fromtimestamp(now).replace(hour=h, minute=int(m2.group(2) or 0), second=0, microsecond=0)
+        t = d.timestamp()
+        return t if t > now else t + 86400
+    mon, day, h, mi, ap = m.groups()
+    h = int(h) % 12 + (12 if ap == "pm" else 0)
+    year = datetime.fromtimestamp(now).year
+    for y in (year, year + 1):
+        t = datetime.strptime(f"{y} {mon} {day} {h}:{mi or '00'}", "%Y %b %d %H:%M").timestamp()
+        if t > now - 86400:
+            return t
+    return None
+
+
+def iso(ts):
+    try:
+        return datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp()
+    except (AttributeError, ValueError):
+        return 0
+
+
+def refusals(since, now):
+    """Limit refusals written to the bots' Claude logs after `since`:
+    [{"kind": "fable"|"claude", "reset", "at", "folder", "session", "asked"}]."""
+    found = []
+    for log in CLAUDE_LOGS.glob("-home-nealzhang--orca-bots-*/*.jsonl"):
+        try:
+            if log.stat().st_mtime < since:
+                continue
+            lines = log.read_text(errors="replace").splitlines()
+        except OSError:
+            continue
+        asked = None                    # the Feishu message of the turn the refusal answers: (where, text)
+        for line in lines:
+            if USER_RE.search(line):
+                try:
+                    c = json.loads(line).get("message", {}).get("content")
+                except ValueError:
+                    continue
+                text = c if isinstance(c, str) else "\n".join(
+                    b.get("text", "") for b in c or [] if isinstance(b, dict) and b.get("type") == "text")
+                m = FEISHU_RE.search(text)
+                if m:
+                    asked = (m.group(1), m.group(2).strip())
+                elif text.strip() and "tool_result" not in line:
+                    asked = None            # an automation, worker mail or note: not something Neal typed
+                continue
+            if "hit your" not in line or "<synthetic>" not in line:
+                continue
+            try:
+                rec = json.loads(line)
+            except ValueError:
+                continue
+            at = iso(rec.get("timestamp"))
+            if at <= since:
+                continue
+            text = " ".join(b.get("text", "") for b in rec.get("message", {}).get("content", [])
+                            if isinstance(b, dict))
+            m = LIMIT_RE.search(text)
+            if not m:
+                continue
+            model = (m.group(1) or "").lower()
+            found.append({"kind": "fable" if model == "fable" else "claude", "reset": parse_reset(m.group(2), now),
+                          "at": at, "folder": log.parent.name.replace("-home-nealzhang--orca-bots-", ""),
+                          "session": log.stem, "asked": asked})
+    return sorted(found, key=lambda r: r["at"])
+
+
+# ---------------------------------------------------------------- bots
+
+def orca_rpc(method, params=None):
+    args = [str(HERE / "orca-rpc"), method] + ([json.dumps(params)] if params is not None else [])
+    r = subprocess.run(args, capture_output=True, text=True, timeout=60)
+    if r.returncode:
+        raise RuntimeError((r.stderr or r.stdout).strip())
+    out = json.loads(r.stdout)
+    if not out.get("ok", True):
+        raise RuntimeError(json.dumps(out.get("error"))[:300])
+    return out.get("result", out)
+
+
 def bots():
-    out = subprocess.run(["orca", "bot", "list", "--json"], capture_output=True, text=True, timeout=60)
-    data = json.loads(out.stdout)
-    result = data.get("result", data) if isinstance(data, dict) else data
-    items = result.get("bots", []) if isinstance(result, dict) else result
-    return [b["name"] for b in items if b.get("agent") == "claude"]
+    return orca_rpc("bots.list")["bots"]
+
+
+def tier_of(bot):
+    agent, launch = bot.get("agent"), bot.get("launch") or {}
+    if agent == "claude":
+        return {FABLE: "fable", OPUS: "opus"}.get(launch.get("model"), "other-claude")
+    return {"antigravity": "agy", "codex": "codex"}.get(agent, agent)
+
+
+def push_key(name):
+    """feishu-push --as key for an Orca bot name (its main Feishu app)."""
+    return next((k for k, b in fp_mod().BOTS.items() if b["name"] == name and k != "cuhk-medair"), None)
+
+
+_FP = None
+
+
+def fp_mod():
+    global _FP
+    if _FP is None:
+        _FP = fp()
+    return _FP
+
+
+def push(args):
+    cmd = [str(HERE / "feishu-push")] + args + (["--dry-run"] if DRY_RUN else [])
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+    if r.returncode:
+        print(f"feishu-push failed: {(r.stderr or r.stdout).strip()[:300]}", file=sys.stderr)
+    return r.returncode == 0
+
+
+def handover(name, old, new, why):
+    body = (f"【模型切换】{why}，你从 {NAMES.get(old, old)} 换到了 {NAMES[new]}。新的 Agent 看不到之前的对话：\n"
+            "先读你文件夹里的 SOUL.md、NOW.md 和 memory，再用 feishu-push --as <你的 key> --list-tasks 看自己进行中的实时卡片，"
+            "接着把没做完的活做完。不用回复这条。")
+    if DRY_RUN:
+        print(f"[dry-run] handover to {name}: {body}")
+        return
+    subprocess.run(["orca", "orchestration", "send", "--to", f"bot:{name}", "--type", "status",
+                    "--subject", "模型切换交接", "--body", body], capture_output=True, text=True, timeout=60)
+
+
+def move(target, why, every_bot):
+    """Put bots on `target`. every_bot: all bots (going back to Fable); otherwise only the bots the change is
+    about (on Fable for opus; on Claude for agy/codex; on agy/codex when swapping between those two)."""
+    agent, launch = LAUNCH[target]
+    moved, failed = [], []
+    for b in bots():
+        cur = tier_of(b)
+        if cur == target:
+            continue
+        if not every_bot:
+            if target == "opus" and cur != "fable":
+                continue
+            if target in ("agy", "codex") and cur not in ("fable", "opus", "agy", "codex"):
+                continue
+        updates = {"agent": agent, "launch": launch}
+        if DRY_RUN:
+            print(f"[dry-run] {b['name']}: {cur} -> {target} ({why})")
+            moved.append(b["name"])
+            continue
+        try:
+            orca_rpc("bots.update", {"botId": b["id"], "updates": updates})
+        except Exception as e:  # noqa: BLE001 - report and go on with the other bots
+            failed.append(b["name"])
+            print(f"{b['name']}: failed: {e}", file=sys.stderr)
+            continue
+        moved.append(b["name"])
+        print(f"{b['name']}: {cur} -> {target} ({why})")
+        if b.get("agent") != agent:
+            handover(b["name"], cur, target, why)
+    return moved, failed
+
+
+def card_for_refusal(r, names_by_folder):
+    """4B: a card in the bot's DM with Neal: this Feishu message was cut off, resend it."""
+    name = names_by_folder.get(r["folder"])
+    key = push_key(name) if name else None
+    if not key or not r["asked"]:
+        return
+    where, asked = r["asked"]
+    where = "" if where.strip() == "direct message" else "（原消息在群里）"
+    asked = " ".join(asked.split())[:60]
+    push(["--as", key, "--to", "dm", "--urgent", "--title", "这条消息被额度打断了",
+          "--text", f"{hm(r['at'])} 你发的这条没有处理完{where}：\n> {asked}\n\n"
+                    "模型已自动换好，**要继续的话请把原话重发一次**（为免重复执行，不会自动重做）。"])
 
 
 def main():
+    global DRY_RUN
     cmd = sys.argv[1] if len(sys.argv) > 1 else "status"
-    dry = "--dry-run" in sys.argv
-    state = load()
-    model, why = pick(state)
+    DRY_RUN = "--dry-run" in sys.argv
+    now = time.time()
+    try:
+        state = json.loads(STATE.read_text())
+    except (OSError, ValueError):
+        state = {}
+    tier = state.get("tier") or ("opus" if state.get("model") == OPUS else "fable")
+    fable, week = quota("fableWeekly", now), quota("weekly", now)
+
     if cmd == "pick" and len(sys.argv) > 2 and sys.argv[2] in ("antigravity", "agy"):
         print(pick_agy()[0])
         return 0
     if cmd == "pick":
-        print(model, EFFORT)
+        print(FABLE if tier == "fable" else OPUS, EFFORT)
         return 0
     if cmd == "status":
-        print(f"pick: {model} {EFFORT} ({why})")
+        print(f"tier: {tier} ({state.get('why', '')}); back to Fable at {hm(state.get('until'))}")
+        for k, q in (("Fable weekly", fable), ("Claude weekly", week)):
+            print(f"{k}: " + (f"{q['pct']}% (trend {q['projected']}% in 15 min; reading {hm(q['at'])}, "
+                              f"resets {hm(q['reset'])})" if q else "no fresh reading"))
         print("antigravity: %s (%s)" % pick_agy())
-        for b, m in sorted((state.get("bots") or {}).items()):
-            print(f"  {b}: {m}")
+        for b in bots():
+            print(f"  {b['name']}: {tier_of(b)}  ({b.get('agent')} {(b.get('launch') or {}).get('model', '')})")
         return 0
     if cmd != "apply":
         sys.exit(__doc__)
-    done = dict(state.get("bots") or {})
-    failed = False
-    for name in bots():
-        if done.get(name) == f"{model} {EFFORT}":
-            continue
-        if dry:
-            print(f"[dry-run] {name}: -> {model} {EFFORT} ({why})")
-            continue
-        r = subprocess.run(["orca", "bot", "set", "--bot", name, "--model", model, "--effort", EFFORT],
-                           capture_output=True, text=True, timeout=60)
-        if r.returncode:
-            failed = True
-            print(f"{name}: failed: {(r.stderr or r.stdout).strip()}", file=sys.stderr)
-            continue
-        done[name] = f"{model} {EFFORT}"
-        print(f"{name}: -> {model} {EFFORT} ({why})")
-    if not dry:
+
+    # 2. refusals since the last run (first run: from now, so old refusals are not re-reported)
+    since = state.get("scanned", now)
+    hits = refusals(since, now)
+    fable_hit = [h for h in hits if h["kind"] == "fable"]
+    claude_hit = [h for h in hits if h["kind"] == "claude"]
+
+    # 1 + 2 -> the tier this run wants
+    until = state.get("until")
+    if tier != "fable" and not until and fable and fable.get("reset"):
+        until = fable["reset"]                     # state from the old policy: it never stored one
+    want, why = tier, state.get("why", "")
+    if tier != "fable" and until and now >= until:
+        want, why, until = "fable", f"额度已在 {hm(until)} 重置", None
+    elif tier != "fable" and not until and fable and fable["pct"] < 90 and not low(week):
+        want, why = "fable", f"Fable 周额度回到 {fable['pct']}%"
+    claude_out = claude_hit or low(week)
+    if claude_out:
+        q = week or {}
+        want = "agy" if pick_agy()[0] != "codex" else "codex"
+        why = (f"Claude 额度用完（{hm(claude_hit[-1]['at'])} 被拒）" if claude_hit
+               else f"Claude 周额度 {trend(q)}")
+        if want == "codex":
+            why += "，AGY 额度也不够"
+        until = max([h["reset"] for h in claude_hit if h["reset"]] + [q.get("reset") or 0, until or 0]) or None
+    elif tier in ("agy", "codex"):
+        if want != "fable":                        # still out of Claude: keep the best of agy / codex
+            want = "agy" if pick_agy()[0] != "codex" else "codex"
+    elif fable_hit or low(fable):
+        if want == "fable":
+            q = fable or {}
+            want = "opus"
+            why = (f"Fable 额度用完（{hm(fable_hit[-1]['at'])} 被拒）" if fable_hit
+                   else f"Fable 周额度 {trend(q)}")
+            until = max([h["reset"] for h in fable_hit if h["reset"]] + [q.get("reset") or 0, until or 0]) or None
+
+    # 3. move the bots when the tier changes
+    failed = []
+    if want != tier:
+        moved, failed = move(want, why, every_bot=(want == "fable"))
+        if want == "fable":
+            text = f"{why}，{len(moved)} 个 bot 已全部切回 Claude Fable 5.2。"
+        else:
+            text = (f"{why}，{len(moved)} 个 bot 已切到 {NAMES[want]}，"
+                    f"{hm(until)} 额度重置后自动切回 Fable。")
+            if want in ("agy", "codex"):
+                text += "\n换了 Agent 的 bot 看不到之前的对话，已各自收到交接说明。飞书里已有的话题串仍走原 Agent，新问题请新开话题。"
+        if failed:
+            text += f"\n**没切成功：{'、'.join(failed)}**，下一轮会再试。"
+        push(["--as", "assistant", "--to", "dm", "--urgent",
+              "--title", "额度切换：已切回 Fable" if want == "fable" else f"额度切换：bot 改用 {SHORT[want]}",
+              "--text", text])
+
+    # 4B: a card for each refused message
+    asked = [h for h in hits if h["asked"]]
+    if asked:
+        names = {b["folder"]: b["name"] for b in bots()}
+        seen = set()
+        for h in asked:
+            if (h["session"], h["asked"]) in seen:
+                continue
+            seen.add((h["session"], h["asked"]))
+            card_for_refusal(h, names)
+
+    if not DRY_RUN:
+        new_tier = tier if failed and want != tier else want
         STATE.parent.mkdir(parents=True, exist_ok=True)
-        STATE.write_text(json.dumps({"model": model, "why": why, "at": time.time(), "bots": done}, indent=1))
+        STATE.write_text(json.dumps({"tier": new_tier, "why": why, "until": until, "scanned": now,
+                                     "at": now, "model": OPUS if new_tier != "fable" else FABLE}, indent=1))
     return 1 if failed else 0
 
 

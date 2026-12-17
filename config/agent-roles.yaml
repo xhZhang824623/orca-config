@@ -1,9 +1,13 @@
 # 角色分配表：所有项目开发经理共用的唯一来源
 # 规则：开发经理只读本文件；修改必须经主人在决策卡上选择，并在 changelog 写明原因。
-version: 4
-updated: 2026-12-16
+version: 5
+updated: 2026-12-17
 
 changelog:
+  - version: 5
+    date: 2026-12-17
+    change: bot 的切换链改为 Fable 5.2 → Opus 5.5 → Antigravity（Gemini 4 Carbon）→ Codex，只用 Opus 和 Fable 两个 Claude 模型。Fable 周额度 95% 或照趋势 15 分钟内用完就切 Opus；Claude 总周额度同样条件切 AGY（AGY 剩余不足 5% 时切 Codex）；bot 聊天记录里出现「hit your … limit」时立即切（兜底）。额度重置时刻所有 bot 不论当时用什么，一律切回 Claude + Fable。被额度打断的飞书消息在 bot 私聊里发卡片请主人重发，不自动重做。model-policy 改为每 2 分钟。
+    reason: 2026-12-17 19:17 Fable 周额度用完，Orca 的读数 18:58（91%）到 20:39 之间没有更新，98% 的门槛没触发，所有 bot 停了 1.5 小时。主人选 1A（95~99% 切）、2A（重置后不论什么都切回 Fable）、3（AGY 先顶，其次 Codex，Claude 只用 Opus 和 Fable）、4B（打断的消息发卡片问是否重发）。
   - version: 4
     date: 2026-12-16
     change: Antigravity 按 Gemini 剩余额度动态选模型：≥20% Carbon (High)，5–20% Neon (XHigh)，<5% 不派、轮换角色交给 Codex。由 `model-policy pick antigravity` 给出。
@@ -39,7 +43,7 @@ agents:
         switch_when:
           # Orca 记录的 Fable 周额度已用百分比：~/.config/orca/orca-usage-readings.json
           # → series["local|claude|default|fableWeekly"] 最新点的第 2 个值
-          fable_weekly_used_pct_gte: 98
+          fable_weekly_used_pct_gte: 95   # 或照最近两次读数的趋势 15 分钟内到 100%
           back_to_prefer_below: 90   # 额度重置后切回 Fable
           # 或者：用 Fable 启动的 worker 因额度/限流失败 → 按 orchestration 恢复流程用 fallback 重派
           on_quota_error: true
@@ -69,9 +73,16 @@ agents:
     notes: 仓库没有它的规则文件；任务说明第一句必须是「先读取并严格执行 AGENTS.md」。
 
 managers:
-  # 所有 Claude bot 自己的模型（orca bot set --model/--effort），和 dev 同一条策略。
-  # 由 bin/model-policy apply（systemd model-policy.timer，每 10 分钟）自动切换，不要手动改。
+  # 所有 bot 自己的 Agent 和模型。由 bin/model-policy apply（systemd model-policy.timer，每 2 分钟）
+  # 自动切换（换 Agent 用 bin/orca-rpc bots.update），只在切换档位时动 bot，手动改的保留到下一次切换。
   model: same_as claude.dev
+  chain: [claude-fable-5-2, claude-opus-5-5, antigravity/gemini-4-carbon, codex/default]
+  to_opus_when: Fable 周额度 ≥ 95%，或照趋势 15 分钟内到 100%，或 bot 被拒「hit your Fable limit」
+  to_agy_when: Claude 总周额度 ≥ 95%，或照趋势 15 分钟内到 100%，或 bot 被拒「hit your limit」（非 Fable）
+  to_codex_when: 该换 AGY 但 Gemini 剩余 < 5%
+  back_to_fable: 额度重置时刻（读数或拒绝消息里的 resets 时间），所有 bot 一律切回 claude + Fable
+  interrupted_message: 在该 bot 与主人的私聊发卡片「这条消息被额度打断了」，请主人重发；不自动重做
+  never: [claude-sonnet-*, claude-haiku-*]
 
 # ---------------------------------------------------------------------------
 # 二、角色定义

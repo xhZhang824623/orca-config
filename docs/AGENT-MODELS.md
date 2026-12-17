@@ -1,7 +1,7 @@
 # Agent 模型使用与调度策略
 
-> 唯一来源是 `config/agent-roles.yaml`（当前 v4）。本文是它的说明版；两者不一致时以 yaml 为准，改了 yaml 要同步本文。
-> 最后更新：2026-12-16
+> 唯一来源是 `config/agent-roles.yaml`（当前 v5）。本文是它的说明版；两者不一致时以 yaml 为准，改了 yaml 要同步本文。
+> 最后更新：2026-12-17
 
 ## 一句话
 
@@ -11,25 +11,40 @@
 
 | Agent | 干什么 | 默认模型 | 额度紧张时 | 额度来源 | 谁来切 |
 |---|---|---|---|---|---|
-| **Claude**（6 个 bot 本身） | 开发经理、前台、各助理 | Fable 5.2 · high | Opus 5.5 · high | Orca 记录的 Fable 周额度 | `model-policy apply`，systemd 定时器每 10 分钟 |
+| **bot 本身**（7 个） | 开发经理、前台、各助理 | Claude Fable 5.2 · high | Opus 5.5 → AGY（Gemini 4 Carbon）→ Codex，见下 | Fable 周额度、Claude 总周额度、`agy usage`、bot 聊天记录里的拒绝 | `model-policy apply`，systemd 定时器每 2 分钟 |
 | **Claude worker** | 写代码、修复、发布、出方案、赛马 | Fable 5.2 · high | Opus 5.5 · high | 同上 | bot 派活前跑 `model-policy pick` |
 | **Codex** | 审查、对抗测试、第二方案、赛马 | gpt-6-astra · high（`~/.codex/config.toml`） | 不切 | 读不到 | 失败时 bot 换同角色下一个候选 |
 | **Antigravity** | 和 Codex 轮流审查、对抗测试、第二方案、赛马 | Gemini 4 Carbon (High) | Neon (XHigh)；再低就不派，交给 Codex | `agy usage` 的 Gemini 额度 | bot 派活前跑 `model-policy pick antigravity` |
 
-6 个 bot：TeleSurgery、DigitalSurgery、Assistant、CUHK-Assistant、MedAir-Assistant、Mail-Assistant。
+7 个 bot：TeleSurgery、DigitalSurgery、Assistant、CUHK-Assistant、MedAir-Assistant、Mail-Assistant、Juan-Assistant。
 
 ## 二、动态切换规则
 
-### Claude：看 Fable 周额度「已用」
+### bot：Fable → Opus → AGY → Codex（2026-12-17 起）
 
-| Fable 周额度已用 | 用什么 |
+只用两个 Claude 模型：Fable 5.2 和 Opus 5.5；Sonnet、Haiku 一律不用。
+
+| 情况 | bot 用什么 |
 |---|---|
-| < 98% | Fable 5.2 · high |
-| ≥ 98% | Opus 5.5 · high |
-| 在 90%–98% 之间 | 保持上一次的选择（防止来回切） |
-| 周额度重置、回到 < 90% | 切回 Fable 5.2 · high |
+| 平时 | Claude · Fable 5.2 · high |
+| Fable 周额度 ≥ 95%，或照最近两次读数的趋势 15 分钟内到 100%，或 bot 被拒「hit your Fable limit」 | 还在用 Fable 的 bot 切 Claude · Opus 5.5 · high |
+| Claude 总周额度同上，或 bot 被拒「hit your limit」（非 Fable） | 切 Antigravity · Gemini 4 Carbon |
+| 该切 AGY，但 Gemini 剩余 < 5% | 切 Codex（默认模型） |
+| 额度重置时刻（读数或拒绝消息里的 resets 时间） | **所有** bot 不论当时用什么，一律切回 Claude · Fable 5.2 · high |
+
+- 每 2 分钟检查一次。Orca 写读数不规律（12-17 18:58 到 20:39 没有任何读数），所以另外扫 bot 的 Claude 聊天记录，一出现「hit your … limit」就立刻切，这是兜底。
+- 只在换档时动 bot；中间手动改的模型保留到下一次换档。
+- 换 Agent（Claude ↔ AGY ↔ Codex）时，Home Chat 在下一轮换成新 Agent，看不到之前的对话；脚本会给每个 bot 发交接说明（先读 SOUL.md、NOW.md、memory 和自己的实时卡片）。飞书群里已有的话题串仍走原 Agent。
+- 被额度打断的飞书消息：在那个 bot 与 Neal 的私聊里发卡片「这条消息被额度打断了」，请 Neal 重发；不自动重做，避免同一件事做两遍。自动化、worker 邮件被打断不发卡片。
+- 每次换档在飞书助理私聊发一张卡片告诉 Neal。
+
+### Claude worker：看 Fable 周额度「已用」
+
+| 情况 | 用什么 |
+|---|---|
+| bot 处于 Fable 档 | Fable 5.2 · high |
+| 其他档 | Opus 5.5 · high |
 | 用 Fable 启动的 worker 报额度/限流错误 | 用 Opus 5.5 · high 重派 |
-| 读数超过 6 小时没更新 | 保持上一次的选择 |
 
 ### Antigravity：看 Gemini 额度「剩余」
 
@@ -58,7 +73,7 @@ Codex 没有可读的额度，固定用它自己的默认（gpt-6-astra · high�
 
 - Fable 5.2 是最强的 Claude 模型；Opus 5.5 是额度用完后的最强替补，价格是 Fable 的一半。
 - Gemini 4 三个系列：Carbon 推理最重、最强；Neon 居中、更省；Hydrogen 最快最轻，不用于审查。Carbon 最高档就是 High（没有 XHigh）。
-- 切换点设在额度用完之前（Fable 98%、Gemini 剩 5%），因为读数有延迟，等到报错再切会让正在跑的活中断。
+- 切换点设在额度用完之前（95% 或照趋势 15 分钟内用完、Gemini 剩 5%），因为读数有延迟，等到报错再切会让正在跑的活中断；报错兜底只用来补漏。
 
 ## 三、按风险分工
 
@@ -84,12 +99,12 @@ Codex 没有可读的额度，固定用它自己的默认（gpt-6-astra · high�
 | 东西 | 位置 / 命令 |
 |---|---|
 | 规则本身 | `config/agent-roles.yaml` |
-| 切换脚本 | `bin/model-policy`（`pick`、`pick antigravity`、`apply`、`status`） |
+| 切换脚本 | `bin/model-policy`（`pick`、`pick antigravity`、`apply`、`status`）；换 Agent 用 `bin/orca-rpc bots.update`（`orca bot set` 只能改模型） |
 | 派 worker | `bin/worker-start`：bot 一律用它，自动补模型；直接调 `orca orchestration worker-start` 不带 `--model` 时，Orca 会用默认的 opus + medium，绕过本策略 |
-| 定时器 | `systemd/model-policy.timer`（装在 `~/.config/systemd/user`，每 10 分钟跑 `apply`） |
+| 定时器 | `systemd/model-policy.timer`（装在 `~/.config/systemd/user`，每 2 分钟跑 `apply`） |
 | 当前状态 | `bin/model-policy status`：Claude 选了什么、为什么，Antigravity 现在用什么，每个 bot 的模型 |
-| 状态文件 | `~/.orca/model-policy.json`（Claude）、`~/.orca/model-policy-agy.json`（Antigravity 额度缓存） |
-| Claude 额度读数 | `~/.config/orca/orca-usage-readings.json` → `series["local|claude|default|fableWeekly"]` |
+| 状态文件 | `~/.orca/model-policy.json`（当前档位、为什么、何时切回、上次扫描时间）、`~/.orca/model-policy-agy.json`（Antigravity 额度缓存） |
+| Claude 额度读数 | `~/.config/orca/orca-usage-readings.json` → `series["local|claude|default|fableWeekly"]` 和 `["…|weekly"]` |
 | Antigravity 额度 | `agy usage` |
 | 派 worker 的剧本 | `skills/multi-agent-collab/SKILL.md` 第 2 节 |
 | 早报 | 每天报 Fable 额度、Claude 当前模型、Antigravity 当前模型，紧张时标 ⚠️ |
@@ -97,5 +112,5 @@ Codex 没有可读的额度，固定用它自己的默认（gpt-6-astra · high�
 ## 六、怎么改
 
 - 改门槛或模型：改 `config/agent-roles.yaml`（版本号 +1，changelog 写原因）和 `bin/model-policy` 里的常量，同步本文。
-- 不要手动 `orca bot set` 改 bot 模型：定时器 10 分钟内会改回去。
+- 手动 `orca bot set` 改的模型会保留到下一次换档（额度紧张或重置时），那时按本表统一切。
 - 月度复盘：按成绩记录出决策卡；每个组合样本不到 10 次不调整。

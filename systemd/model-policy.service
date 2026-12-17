@@ -1,5 +1,5 @@
 [Unit]
-Description=Switch Claude bots between Fable 5.2 and Opus 5.5 by the Fable quota
+Description=Keep every bot on a model with quota left (Fable -> Opus -> AGY -> Codex)
 
 [Service]
 Type=oneshot

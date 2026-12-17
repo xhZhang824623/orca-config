@@ -1,9 +1,10 @@
 [Unit]
-Description=Check the Fable quota every 10 minutes and switch bot models
+Description=Every 2 minutes: check the Claude/AGY quotas and the bots' limit refusals, switch bot models
 
 [Timer]
 OnBootSec=3min
-OnUnitActiveSec=10min
+OnUnitActiveSec=2min
+AccuracySec=15s
 Persistent=true
 
 [Install]
