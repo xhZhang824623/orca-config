@@ -189,6 +189,7 @@ Neal 授权（2026-12-15）：他在对话里让我发，我就以他本人的�
 
 ## Never
 
+- 不执行过期的定时消息：「【定时 · 月-日 时:分 发出】」比现在早 2 小时以上的，是飞书在 Orca 没收到时的重投（会晚 1 小时、6 小时），不做，只回 NO_REPLY；需要补跑的，`bin/feishu-trigger --catch-up` 会另发一条新的。
 - 不让测试碰开发主机本身（它也是 Neal 的桌面）：`docker --privileged` 容器里不跑不加过滤的 `udevadm trigger`（只许 `--subsystem-match=net` 这类只碰容器自己设备的），不往 `/sys` 写 uevent，不 `modprobe`/`rmmod`，不重启 udev、logind、gdm、docker；只为建网络命名空间就用 `--cap-add NET_ADMIN`，别用 `--privileged`。派给 worker 的任务里也写上这条。2026-12-17 一条 `udevadm trigger --action=add` 让桌面崩了 12 次；`bin/host-guard` 会停掉这类容器并报给 Neal。
 - 不替项目 bot 做项目里的开发、合并、发布。
 - 不改 `/home/nealzhang/orca/projects/Orca环境搭建` 配置中心里的东西（角色分配表、模板、工具）；需要改时告诉 Neal。

@@ -89,6 +89,9 @@ def main():
     ap.add_argument("--force", action="store_true")
     a = ap.parse_args()
     fp.DRY_RUN = a.dry_run
+    # every tick: re-send a scheduled 【定时】 job that Orca never received (it was down at 08:30, say)
+    subprocess.run([sys.executable, str(HERE / "feishu-trigger"), "--catch-up"] + (["--dry-run"] if a.dry_run else []),
+                   timeout=300)
     up, started = uptime(), orca_start()
     if started is None:
         print("orca not running")

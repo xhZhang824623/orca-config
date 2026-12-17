@@ -6,6 +6,11 @@ so scheduled jobs are started the way a person would start them: a message in th
 bot's Feishu DM or group. The bot then answers natively in that Feishu conversation.
 
 Usage: feishu-trigger <job> [--dry-run] [--force]
+       feishu-trigger --catch-up [--dry-run]   (every few minutes, from resume-after-boot's timer)
+
+--catch-up: a job sent today that Orca never received (its message id is not in Orca's lark-state
+seenMessages after 10 minutes, e.g. Orca was down at 08:30) is sent once more, if it is still before
+the job's "until" hour. Only one retry per job and day.
 """
 import argparse
 import datetime as dt
@@ -26,11 +31,13 @@ JOBS = {
     # Assistant DM (OrcaAssistant)
     "morning-brief": {
         "chat_id": "oc_49880fda30810a9e2affd9839fa01431",
+        "until": 11,
         "text": f"【定时】早报：读取 {CONFIG}/automations/morning-brief.md 并按要求写今天的早报。",
     },
     # Patrol group, @Neal的DS开发伙伴 (DigitalSurgery)
     "feedback-patrol": {
         "chat_id": "oc_34ef6dec37e974f82e267cd790037b47",
+        "until": 17,
         "at": ("ou_ee68d615d7d867241f8594007ef1d1c8", "Neal的DS开发伙伴"),
         "text": " 【定时】请按 feedback-patrol skill 执行今天的每日反馈巡检。先把结论写进今天的 patrol/<日期>/summary.md；"
                 "没有新反馈、也没有要批准的条目就不在群里发卡，回复只写 NO_REPLY。",
@@ -39,6 +46,10 @@ JOBS = {
 
 
 def build(job):
+    # Stamp the send time: Feishu re-delivers an event Orca did not take (15 s, 5 min, 1 h, 6 h later),
+    # so a 08:30 job can reach the bot at 15:36. Bots skip 【定时】 messages more than 2 hours old.
+    sent = dt.datetime.now(TZ).strftime("%m-%d %H:%M")
+    job = dict(job, text=job["text"].replace("【定时】", f"【定时 · {sent} 发出】", 1))
     if "at" in job:
         uid, name = job["at"]
         content = {"zh_cn": {"content": [[
@@ -49,7 +60,36 @@ def build(job):
     return "text", {"text": job["text"]}
 
 
+LARK_STATE = Path.home() / ".config/orca/lark-state.json"
+
+
+def catch_up(dry_run):
+    now = dt.datetime.now(TZ)
+    today = now.date().isoformat()
+    try:
+        seen = {m["messageId"] for m in json.loads(LARK_STATE.read_text()).get("seenMessages", [])}
+    except (OSError, ValueError, KeyError):
+        return 0  # cannot tell what Orca received: do nothing
+    for name, job in JOBS.items():
+        sent = STATE / f"{name}-{today}.json"
+        retried = STATE / f"{name}-{today}.retried"
+        if not sent.exists() or retried.exists() or now.hour >= job.get("until", 12):
+            continue
+        if now.timestamp() - sent.stat().st_mtime < 600:
+            continue
+        if json.loads(sent.read_text()).get("message_id") in seen:
+            continue
+        print(f"{today} {name}: Orca never received it; sending once more")
+        if dry_run:
+            continue
+        retried.write_text(now.isoformat() + "\n")
+        subprocess.run([sys.executable, __file__, name, "--force"], timeout=180)
+    return 0
+
+
 def main():
+    if "--catch-up" in sys.argv:
+        return catch_up("--dry-run" in sys.argv)
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("job", choices=sorted(JOBS))
     ap.add_argument("--dry-run", action="store_true")
