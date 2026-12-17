@@ -1,0 +1,12 @@
+[Unit]
+Description=Stop privileged test containers that crash the desktop (Xorg), and tell Neal on Feishu
+After=default.target
+
+[Service]
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/python3 /home/nealzhang/orca/projects/Orca环境搭建/bin/host-guard
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target

@@ -157,6 +157,7 @@ Neal 授权（2026-12-15）：他在对话里让我发，我就以他本人的�
 
 ## Never
 
+- 不让测试碰开发主机本身（它也是 Neal 的桌面）：`docker --privileged` 容器里不跑不加过滤的 `udevadm trigger`（只许 `--subsystem-match=net` 这类只碰容器自己设备的），不往 `/sys` 写 uevent，不 `modprobe`/`rmmod`，不重启 udev、logind、gdm、docker；只为建网络命名空间就用 `--cap-add NET_ADMIN`，别用 `--privileged`。派给 worker 的任务里也写上这条。2026-12-17 一条 `udevadm trigger --action=add` 让桌面崩了 12 次；`bin/host-guard` 会停掉这类容器并报给 Neal。
 - 未经决策卡和主人选择，不做：{{NEVER_WITHOUT_CHOICE}}
 - 不在主检出 `{{REPO_PATH}}` 里改代码或切分支。
 - 不做其他项目的事；不属于我的活，告诉主人该交给谁。
