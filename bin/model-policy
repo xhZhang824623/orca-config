@@ -17,8 +17,9 @@ Each run (model-policy.timer, every 2 minutes):
   1. reads Orca's usage readings (~/.config/orca/orca-usage-readings.json) and projects them 15 min ahead,
      because Orca writes them irregularly (none from 18:58 to 20:39 on 2026-12-17);
   2. scans the bots' Claude chat logs for the refusal "You've hit your … limit" written since the last run:
-     the backstop when the readings were too late. Each refused message gets a card in its chat:
-     「这条被额度打断了，要重发吗？」 (Neal chose to resend by hand, so nothing is done twice);
+     the backstop when the readings were too late. Each refused turn is continued automatically on the new
+     model: the bot is woken with what it was doing and told to check what is already done first (Neal
+     2026-12-18: being stopped by quota is a design failure). Neal gets a quiet note 「已自动续上，不用重发」;
   3. moves the bots when the tier changes (bots.update via bin/orca-rpc; a new agent takes over the Home Chat
      on its next turn, and gets a handover note because it cannot see the old conversation),
      and tells Neal on Feishu.
@@ -333,18 +334,29 @@ def move(target, why, every_bot):
     return moved, failed
 
 
-def card_for_refusal(r, names_by_folder):
-    """4B: a card in the bot's DM with Neal: this Feishu message was cut off, resend it."""
+def resume_after_refusal(r, names_by_folder, now_tier):
+    """A refused turn is continued automatically on the model the bot has now (Neal 2026-12-18: 「如果你让任务被额度
+    问题打断，那你就是失败的设计」). The bot is woken with the message it was handling and told to check what is
+    already done first, so nothing runs twice; Neal gets a quiet note, not a chore."""
     name = names_by_folder.get(r["folder"])
-    key = push_key(name) if name else None
-    if not key or not r["asked"]:
+    if not name:
         return
-    where, asked = r["asked"]
-    where = "" if where.strip() == "direct message" else "（原消息在群里）"
-    asked = " ".join(asked.split())[:60]
-    push(["--as", key, "--to", "dm", "--urgent", "--title", "这条消息被额度打断了",
-          "--text", f"{hm(r['at'])} 你发的这条没有处理完{where}：\n> {asked}\n\n"
-                    "模型已自动换好，**要继续的话请把原话重发一次**（为免重复执行，不会自动重做）。"])
+    asked = " ".join(r["asked"][1].split())[:300] if r["asked"] else ""
+    body = (f"【额度打断后自动接着做】{hm(r['at'])} 你这一轮被额度打断了，现在已换到 {NAMES.get(now_tier, now_tier)}。"
+            "先看清已经做了哪些（日志、实时卡片、git、已发的消息），不要重复已完成的步骤，然后接着做完。"
+            + (f"当时在处理 Neal 的这条消息：\n> {asked}" if asked else "当时在处理的是后台任务（自动任务、worker 回报或交接），按 NOW.md 和实时卡片接着做。")
+            + "\n做完照常汇报；不用回复这条。")
+    if DRY_RUN:
+        print(f"[dry-run] resume {name}: {body}")
+    else:
+        subprocess.run(["orca", "orchestration", "send", "--to", f"bot:{name}", "--type", "status",
+                        "--subject", "额度打断后接着做", "--body", body], capture_output=True, text=True, timeout=60)
+    key = push_key(name)
+    if key and r["asked"]:
+        where = "" if r["asked"][0].strip() == "direct message" else "（原消息在群里）"
+        push(["--as", key, "--to", "dm", "--title", "额度打断，已自动续上",
+              "--text", f"{hm(r['at'])} 你发的这条处理到一半被额度打断{where}：\n> {asked[:60]}\n\n"
+                        f"已换到 {NAMES.get(now_tier, now_tier)} 并自动接着做，**不用重发**。"])
 
 
 def main():
@@ -429,16 +441,16 @@ def main():
               "--title", "额度切换：已切回 Fable" if want == "fable" else f"额度切换：bot 改用 {SHORT[want]}",
               "--text", text])
 
-    # 4B: a card for each refused message
-    asked = [h for h in hits if h["asked"]]
-    if asked:
+    # every refused turn is continued on the new model (one wake per bot session per run)
+    if hits:
         names = {b["folder"]: b["name"] for b in bots()}
         seen = set()
-        for h in asked:
-            if (h["session"], h["asked"]) in seen:
+        now_tier = want if not failed else tier
+        for h in reversed(hits):           # the latest refusal of a session carries what it was doing
+            if h["session"] in seen:
                 continue
-            seen.add((h["session"], h["asked"]))
-            card_for_refusal(h, names)
+            seen.add(h["session"])
+            resume_after_refusal(h, names, now_tier)
 
     if not DRY_RUN:
         new_tier = tier if failed and want != tier else want

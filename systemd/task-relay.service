@@ -1,0 +1,8 @@
+[Unit]
+Description=Continue long tasks whose agent went quiet (quota, crash): Codex does one round from the journal
+
+[Service]
+Type=oneshot
+Environment=PATH=/home/nealzhang/.nvm/versions/node/v20.20.1/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/python3 /home/nealzhang/orca/projects/Orca环境搭建/bin/task-relay check
+TimeoutStartSec=55min
