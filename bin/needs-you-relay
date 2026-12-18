@@ -94,6 +94,59 @@ def shown_in_dm(key, ts, questions):
                                and probe in (m.get("content") or "") for m in msgs)
 
 
+OPTION = re.compile(r"^\s*[-*•]\s+(.+?)\s*$")
+NUMBERED = re.compile(r"^\s*(\d+)[.、)）]\s*(.+?)\s*$")
+
+
+def parse_comment(text):
+    """A needs_you comment as the bots write it: background paragraphs, then questions
+    (「1. …？」 or a line ending in ？) each followed by 「   - option (recommended)」 lines.
+    Returns (background, [{"ask", "options": [(label, rec)]}]); a question may have no options."""
+    lines = (text or "").strip().splitlines()
+    nxt = lambda i: next((l for l in lines[i + 1:] if l.strip()), "")
+    is_q = lambda i: (lines[i].strip().rstrip("*").endswith(("？", "?"))
+                      and (OPTION.match(nxt(i)) or NUMBERED.match(nxt(i).strip()) or not nxt(i)))
+    start = next((i for i in range(len(lines)) if is_q(i)), None)
+    if start is None:
+        return (text or "").strip(), []
+    qs = []
+    for i in range(start, len(lines)):
+        m = OPTION.match(lines[i])
+        if m and qs:
+            label = m.group(1)
+            rec = bool(oa.RECOMMENDED.search(label))
+            label = re.sub(r"\s*[（(](推荐|建议|recommended)[)）]\s*$", "", label, flags=re.I).strip()
+            qs[-1]["options"].append((label, rec))
+        elif is_q(i):
+            n = NUMBERED.match(lines[i].strip())
+            qs.append({"ask": (n.group(2) if n else lines[i]).strip().strip("*").strip(), "options": []})
+    return "\n".join(lines[:start]).strip(), qs
+
+
+def card_item(bot, number, title, question, ts):
+    """A needs_you item as the yellow question card; Neal's reply goes to the bot as an ordinary message."""
+    background, parsed = parse_comment(question)
+    qs, room = [], 30 if len(parsed) == 1 else 60  # one question: it is the header; several: each a bold line
+    for n, q in enumerate(parsed, 1):
+        ask = q["ask"]
+        short = ask if len(ask) <= room else ask[:room - 1] + "…"
+        opts = [{"letter": chr(ord("A") + j), "text": label, "chips": [], "rec": rec}
+                for j, (label, rec) in enumerate(q["options"])]
+        qs.append({"n": n, "ask": short, "detail": ask if ask != short else "", "options": opts})
+    if not qs:
+        qs = [{"n": 1, "ask": title if len(title) <= 30 else title[:29] + "…", "options": []}]
+    first = next((p.strip() for p in background.split("\n\n") if p.strip()), "")
+    first = re.sub(r"\*\*", "", first)
+    now_line = first if len(first) <= 120 else first[:119] + "…"
+    t = {"title": f"#{number} {title}" if len(title) <= 20 else f"#{number} {title[:19]}…",
+         "questions": qs, "asked_ts": ts, "updated_ts": ts,
+         "about": f"#{number}「{title}」" if len(qs) == 1 else "",  # several: the header names the item
+         "now": now_line}
+    if background and background != first:
+        t["q_details"], t["q_details_title"] = background, "背景"
+    return t
+
+
 def card_task(bot, questions, ts):
     """The same yellow question card feishu-push --ask sends, built from Orca's question."""
     qs = []
@@ -176,6 +229,20 @@ def close_card(entry, picks, by, now):
                 "body": {"elements": [fp.footer(f"{bot['name']} · {time.strftime('%H:%M', time.localtime(now))}")]}}
     if entry.get("msg"):
         fp.patch(bot, entry["msg"], card)
+
+
+def brief_bot(key, number, t):
+    """The bot never saw the card: tell it how Neal's short reply maps onto its own question, before the reply arrives."""
+    rows = []
+    for q in t["questions"]:
+        full = q.get("detail") or q["ask"]
+        opts = "；".join(f"{q['n']}{o['letter']}={re.sub(r'<[^>]+>', '', o['text'])}" for o in q["options"])
+        rows.append(f"{q['n']}. {full}" + (f"（{opts}）" if opts else ""))
+    body = (f"你在 #{number} 等 Neal 决定的问题已经作为问题卡发到飞书。Neal 的回复按卡上的编号来："
+            + " ".join(rows) + "。「都按建议」= 每题选你标 recommended 的那个。收到回复后照常处理，不用回复这条。")
+    subprocess.run(["orca", "orchestration", "send", "--to", f"bot:{fp.BOTS[key]['name']}", "--type", "status",
+                    "--subject", f"#{number} 的问题已发到飞书", "--body", body[:1800]],
+                   capture_output=True, text=True, timeout=60)
 
 
 def tell_bot(key, text):
@@ -274,20 +341,19 @@ def main():
         if len(question) > 900:
             question = question[:900] + "…"
         bot = fp.BOTS[key]
-        text = (f"🔶 {bot['name']} 在 Orca 里等你决定：{title}（#{number}）\n\n{question or '（问题内容见 Orca）'}\n\n"
-                "在 Orca 里回答，或者直接在这里回复（例如「1A 2B」）。")
+        t = card_item(bot, number, title, question, ts)
+        card = fp.render_decision(bot, t, now)
         if dry:
-            print(f"[dry-run] {key} #{number}: {title}\n{text}\n")
+            print(f"[dry-run] {key} #{number}: {title}\n{json.dumps(card, ensure_ascii=False)[:600]}\n")
             continue
-        chat = bot["chats"]["dm"]
-        target = ["--user-id", chat] if chat.startswith("ou_") else ["--chat-id", chat]
-        _, err = fp.lark(["--profile", bot["profile"], "im", "+messages-send", "--as", "bot", *target,
-                          "--text", text, "--idempotency-key", f"ny-{ev_id}"[:50]])
-        if err:
-            print(f"{key} #{number}: send failed: {err}", file=sys.stderr)
+        data, err = fp.send(bot, bot["chats"]["dm"], card, key=f"ny-{ev_id}"[:50])
+        if data is None:
+            print(f"{key} #{number}: send failed: {(err or '')[:200]}", file=sys.stderr)
             rc = 1
             continue
         done[mark] = now
+        if any(q["options"] for q in t["questions"]):
+            brief_bot(key, number, t)
         print(f"{key} #{number}: relayed")
     rc = relay_questions(done, now, dry) or rc
     if not dry:

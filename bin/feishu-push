@@ -521,7 +521,9 @@ def answer_hint(qs, did=None):
         if not letters:
             return f"直接回复{'（开头写 ' + did + '）' if did else ''}即可"
         return "回复" + "或".join(f"「{pre}{x}」" for x in letters) if did else "回复 " + " 或 ".join(letters)
-    example = " ".join(f"{q['n']}{rec_of(q) or (q['options'][0]['letter'] if q['options'] else '')}" for q in qs)
+    if not any(q["options"] for q in qs):
+        return f"{pre}按题号逐条回复，如「1. … 2. …」"
+    example = " ".join(f"{q['n']}{rec_of(q) or (q['options'][0]['letter'] if q['options'] else '…')}" for q in qs)
     hint = f"逐条回复，如「{pre}{example}」"
     if all(rec_of(q) for q in qs):
         hint += f"，或回复「{pre}都按建议」"
@@ -678,7 +680,7 @@ def decided_element(d):
 def folds(t, key="details"):
     """Collapsed panel at the bottom: evidence / logs (q_details: the question's own, gone with the question)."""
     out = []
-    for key, title in ((key, "证据和日志"),):
+    for key, title in ((key, t.get(f"{key}_title") or "证据和日志"),):
         if t.get(key):
             out.append({"tag": "collapsible_panel", "expanded": False,
                         "header": {"title": {"tag": "markdown", "content": f"<font color='blue'>{title}</font>"},

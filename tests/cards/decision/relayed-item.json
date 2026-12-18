@@ -1,0 +1,52 @@
+{
+ "bot": "assistant",
+ "data": {
+  "title": "#12 示例页面上线",
+  "questions": [
+   {
+    "n": 1,
+    "ask": "线上开关什么时候打开？",
+    "detail": "",
+    "options": [
+     {
+      "letter": "A",
+      "text": "下周一早上打开",
+      "chips": [],
+      "rec": true
+     },
+     {
+      "letter": "B",
+      "text": "等引导文案定了再开",
+      "chips": [],
+      "rec": false
+     }
+    ]
+   },
+   {
+    "n": 2,
+    "ask": "引导文案谁来写？",
+    "detail": "",
+    "options": [
+     {
+      "letter": "A",
+      "text": "助理起草，你过目",
+      "chips": [],
+      "rec": true
+     },
+     {
+      "letter": "B",
+      "text": "你自己写",
+      "chips": [],
+      "rec": false
+     }
+    ]
+   }
+  ],
+  "asked_ts": 1797550200.0,
+  "updated_ts": 1797550200.0,
+  "about": "Assistant 07:30 起停下来等你定",
+  "now": "示例页面已上测试环境，筛选和空状态都改好了，截图已发。",
+  "q_details": "示例页面已上测试环境，筛选和空状态都改好了，截图已发。\n\n**还差一步**：线上开关默认关着。\n\n- 开关打开后，老用户第一次进来会看到引导。\n- 引导文案还没定。",
+  "q_details_title": "背景"
+ }
+}

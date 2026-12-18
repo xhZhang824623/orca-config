@@ -1,0 +1,30 @@
+{
+ "bot": "assistant",
+ "data": {
+  "title": "#7 示例申请表定稿",
+  "questions": [
+   {
+    "n": 1,
+    "ask": "项目英文名用哪个？",
+    "detail": "",
+    "options": []
+   },
+   {
+    "n": 2,
+    "ask": "有没有截止前要先给谁看？",
+    "detail": "",
+    "options": []
+   },
+   {
+    "n": 3,
+    "ask": "附件要不要带上上次的评审记录？",
+    "detail": "",
+    "options": []
+   }
+  ],
+  "asked_ts": 1797550200.0,
+  "updated_ts": 1797550200.0,
+  "about": "Assistant 07:30 起停下来等你定",
+  "now": "草稿 v2 按模板逐栏填好了，有 3 处要你补充。"
+ }
+}

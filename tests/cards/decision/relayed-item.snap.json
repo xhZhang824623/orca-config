@@ -1,0 +1,178 @@
+{
+ "body": {
+  "elements": [
+   {
+    "content": "<font color='grey'>这是什么</font>　Assistant 07:30 起停下来等你定\n<font color='grey'>现在</font>　示例页面已上测试环境，筛选和空状态都改好了，截图已发。",
+    "tag": "markdown"
+   },
+   {
+    "columns": [
+     {
+      "background_style": "yellow-50",
+      "elements": [
+       {
+        "content": "**最快：回复「都按建议」**<font color='grey'>（= 1A 2A）</font>",
+        "tag": "markdown"
+       }
+      ],
+      "padding": "6px 10px",
+      "tag": "column",
+      "vertical_spacing": "6px",
+      "weight": 1,
+      "width": "weighted"
+     }
+    ],
+    "flex_mode": "none",
+    "margin": "2px 0px",
+    "tag": "column_set"
+   },
+   {
+    "content": "**1. 线上开关什么时候打开？**",
+    "tag": "markdown"
+   },
+   {
+    "columns": [
+     {
+      "background_style": "blue-50",
+      "elements": [
+       {
+        "content": "**A ★ 建议** · 下周一早上打开",
+        "tag": "markdown"
+       }
+      ],
+      "padding": "6px 10px",
+      "tag": "column",
+      "vertical_spacing": "6px",
+      "weight": 1,
+      "width": "weighted"
+     }
+    ],
+    "flex_mode": "none",
+    "margin": "2px 0px",
+    "tag": "column_set"
+   },
+   {
+    "columns": [
+     {
+      "background_style": "bg-white",
+      "elements": [
+       {
+        "content": "**B** · 等引导文案定了再开",
+        "tag": "markdown"
+       }
+      ],
+      "padding": "6px 10px",
+      "tag": "column",
+      "vertical_spacing": "6px",
+      "weight": 1,
+      "width": "weighted"
+     }
+    ],
+    "flex_mode": "none",
+    "margin": "2px 0px",
+    "tag": "column_set"
+   },
+   {
+    "content": "**2. 引导文案谁来写？**",
+    "tag": "markdown"
+   },
+   {
+    "columns": [
+     {
+      "background_style": "blue-50",
+      "elements": [
+       {
+        "content": "**A ★ 建议** · 助理起草，你过目",
+        "tag": "markdown"
+       }
+      ],
+      "padding": "6px 10px",
+      "tag": "column",
+      "vertical_spacing": "6px",
+      "weight": 1,
+      "width": "weighted"
+     }
+    ],
+    "flex_mode": "none",
+    "margin": "2px 0px",
+    "tag": "column_set"
+   },
+   {
+    "columns": [
+     {
+      "background_style": "bg-white",
+      "elements": [
+       {
+        "content": "**B** · 你自己写",
+        "tag": "markdown"
+       }
+      ],
+      "padding": "6px 10px",
+      "tag": "column",
+      "vertical_spacing": "6px",
+      "weight": 1,
+      "width": "weighted"
+     }
+    ],
+    "flex_mode": "none",
+    "margin": "2px 0px",
+    "tag": "column_set"
+   },
+   {
+    "content": "<font color='grey'>↩ 逐条回复，如「1A 2A」，或回复「都按建议」 · 不回复就等着</font>",
+    "tag": "markdown"
+   },
+   {
+    "elements": [
+     {
+      "content": "示例页面已上测试环境，筛选和空状态都改好了，截图已发。\n\n**还差一步**：线上开关默认关着。\n\n- 开关打开后，老用户第一次进来会看到引导。\n- 引导文案还没定。",
+      "tag": "markdown"
+     }
+    ],
+    "expanded": false,
+    "header": {
+     "icon": {
+      "color": "blue",
+      "size": "16px 16px",
+      "tag": "standard_icon",
+      "token": "right-small-ccm_outlined"
+     },
+     "icon_expanded_angle": 90,
+     "icon_position": "left",
+     "title": {
+      "content": "<font color='blue'>背景</font>",
+      "tag": "markdown"
+     },
+     "vertical_align": "center"
+    },
+    "padding": "2px 0px 2px 0px",
+    "tag": "collapsible_panel",
+    "vertical_spacing": "6px"
+   },
+   {
+    "content": "<font color='grey'>Assistant · 07:30</font>",
+    "tag": "markdown",
+    "text_size": "notation"
+   }
+  ],
+  "vertical_spacing": "6px"
+ },
+ "config": {
+  "summary": {
+   "content": "🔶 2 件事等你定：线上开关什么时候打开？；引导文案谁来写？"
+  },
+  "update_multi": true
+ },
+ "header": {
+  "subtitle": {
+   "content": "Assistant",
+   "tag": "plain_text"
+  },
+  "template": "yellow",
+  "title": {
+   "content": "🔶 #12 示例页面上线：2 件事等你定",
+   "tag": "plain_text"
+  }
+ },
+ "schema": "2.0"
+}
