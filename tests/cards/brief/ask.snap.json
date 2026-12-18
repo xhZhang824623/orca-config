@@ -1,0 +1,132 @@
+{
+ "body": {
+  "elements": [
+   {
+    "columns": [
+     {
+      "background_style": "yellow-50",
+      "elements": [
+       {
+        "content": "👉 **确认参会人数**\n去「会务助理」的对话里，回复人数\n**建议 上午**",
+        "tag": "markdown"
+       }
+      ],
+      "padding": "8px 10px",
+      "tag": "column",
+      "vertical_spacing": "6px",
+      "weight": 1,
+      "width": "weighted"
+     }
+    ],
+    "flex_mode": "none",
+    "margin": "2px 0px",
+    "tag": "column_set"
+   },
+   {
+    "content": "🌙 <font color='grey'>夜里自动处理：已自动续上 1 项任务</font>",
+    "tag": "markdown",
+    "text_size": "notation"
+   },
+   {
+    "content": "**① 各助理进展** <font color='grey'>1 个在忙 · 1 件等你</font>",
+    "margin": "8px 0px 0px 0px",
+    "tag": "markdown"
+   },
+   {
+    "content": "<text_tag color='yellow'>等你</text_tag> **会务助理**",
+    "tag": "markdown"
+   },
+   {
+    "columns": [
+     {
+      "background_style": "grey-50",
+      "elements": [
+       {
+        "content": "💬 **确认参会人数**\n<font color='grey'>回复人数 · 去 会务助理 的对话里回</font>",
+        "tag": "markdown"
+       }
+      ],
+      "padding": "6px 10px",
+      "tag": "column",
+      "vertical_spacing": "6px",
+      "weight": 1,
+      "width": "weighted"
+     }
+    ],
+    "flex_mode": "none",
+    "margin": "2px 0px",
+    "tag": "column_set"
+   },
+   {
+    "margin": "6px 0px",
+    "tag": "hr"
+   },
+   {
+    "content": "**② 今日建议安排** <font color='grey'>按这个顺序做</font>",
+    "margin": "8px 0px 0px 0px",
+    "tag": "markdown"
+   },
+   {
+    "columns": [
+     {
+      "background_style": "blue-50",
+      "elements": [
+       {
+        "content": "**上午**\n<text_tag color='turquoise'>验收</text_tag>",
+        "tag": "markdown",
+        "text_align": "center",
+        "text_size": "notation"
+       }
+      ],
+      "padding": "6px 6px",
+      "tag": "column",
+      "vertical_align": "center",
+      "width": "84px"
+     },
+     {
+      "elements": [
+       {
+        "content": "**确认参会人数**",
+        "tag": "markdown"
+       }
+      ],
+      "padding": "4px 0px",
+      "tag": "column",
+      "vertical_align": "center",
+      "weight": 1,
+      "width": "weighted"
+     }
+    ],
+    "flex_mode": "none",
+    "horizontal_spacing": "8px",
+    "margin": "2px 0px",
+    "tag": "column_set"
+   },
+   {
+    "content": "<font color='grey'>Assistant · 08:45 生成 · 只读汇总，没有派活</font>",
+    "tag": "markdown",
+    "text_size": "notation"
+   }
+  ],
+  "padding": "10px 12px 12px 12px",
+  "vertical_spacing": "6px"
+ },
+ "config": {
+  "summary": {
+   "content": "☀️ 早报 · 确认参会人数 · 建议 上午"
+  },
+  "update_multi": true
+ },
+ "header": {
+  "subtitle": {
+   "content": "有 1 件事等你回复",
+   "tag": "plain_text"
+  },
+  "template": "yellow",
+  "title": {
+   "content": "☀️ 早报 · 12月18日 周五",
+   "tag": "plain_text"
+  }
+ },
+ "schema": "2.0"
+}

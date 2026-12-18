@@ -36,8 +36,7 @@ def load(name, file):
 bc = load("brief_card", "brief-card")
 wc = load("worklog_card", "worklog-card")
 fp = bc.fp
-md, footer = fp.md, fp.footer
-WEEK = "一二三四五六日"
+md = fp.md
 DAY_DIR = fp.STATE_DIR.parent / "day"
 
 
@@ -59,83 +58,7 @@ def folded(title, elements):
             "vertical_spacing": "6px", "elements": flat}
 
 
-def timing(plan, first):
-    """Keep a time attached to its own task. The first suggestion need not be the deadline."""
-    timed = [p for p in plan[:6] if p.get("time") and p["time"] != "—"]
-    if not timed:
-        return []
-    lead = next((p for p in timed if p["what"] == first), timed[0])
-    due = next((p for p in timed if p.get("kind") == "due"), None)
-    rows = [lead]
-    if due and due != lead:
-        rows.append(due)
-    lines = []
-    for p in rows:
-        when = bc.label(p["time"], 14)
-        label = {"due": f"{when} 截止", "meeting": f"会议 {when}"}.get(p.get("kind"), f"建议 {when}")
-        what = bc.zh("plan", p["what"], 40)
-        lines.append(label if what == first else f"{what} · {label}")
-    return lines
-
-
-def morning(brief, status):
-    bots, plan = brief.get("bots") or [], brief.get("plan") or []
-    decisions = [d for b in bots for d in b.get("decide") or []]
-    owners = [b for b in bots if b.get("ask")]
-    first = brief.get("first")
-    if not first:
-        pending = decisions or (owners[0]["ask"] if owners else []) or plan
-        first = pending[0]["what"] if pending else ""
-    first = bc.zh("first", first, 40) if first else ""
-    times = timing(plan, first)
-    summary = f"☀️ 早报 · {first or status}"
-    for line in times:
-        if len(summary) + 3 + len(line) <= 80:
-            summary += f" · {line}"
-
-    states = {b.get("state") for b in bots}
-    colour = "grey"
-    if decisions or owners or "wait" in states:
-        colour = "yellow"
-    elif "warn" in states:
-        colour = "red"
-    elif first:
-        colour = "yellow"
-    elif "run" in states:
-        colour = "orange"
-
-    lines = [f"👉 **{first}**"] if first else []
-    hint = ""
-    if decisions:
-        hint = " ".join(str(brief.get("reply_hint") or "").split())
-        # Never truncate a reply into a different (but still valid) partial answer.
-        if len(hint) > 40:
-            lines.append("编号事项在这里回，完整回法见助理进展下方")
-        else:
-            lines.append(f"在这里回复，例如「**{hint}**」" if hint else "在这里回复编号和选项")
-            if len(decisions) > 1:
-                lines[-1] += "，可以分开回"
-            hint = ""
-    if owners:
-        who = bc.label(owners[0]["bot"], 20) if len(owners) == 1 else "对应助理"
-        route = f"去 {who} 的对话里"
-        how = owners[0]["ask"][0].get("how") if len(owners) == 1 and len(owners[0]["ask"]) == 1 else ""
-        if not decisions and how and len(how) <= 40:
-            lines.append(f"{route}，{bc.zh('how', how, 40)}")
-        else:
-            lines.append(("没编号的事请" if decisions else "") + route + "回")
-    lines.extend(f"**{line}**" for line in times)
-    els = [fp.boxed([md("\n".join(lines))], "yellow-50")] if lines else []
-    if brief.get("night"):
-        els.append(md(f"🌙 <font color='grey'>夜里自动处理：{bc.zh('night', brief['night'], 120)}</font>",
-                      text_size="notation"))
-    els += bc.bots_block(dict(brief, reply_hint=hint)) + bc.plan_block(brief)
-    els += bc.tiles_block(brief) + bc.more_block(brief)
-    return colour, summary, els
-
-
 def render(bot, day, now):
-    lt = time.localtime(now)
     brief, wl = day.get("brief"), day.get("worklog")
     if wl:
         wcard = wc.render(bot, wl, now)
@@ -145,16 +68,7 @@ def render(bot, day, now):
             wcard["body"]["elements"].insert(-1, earlier)  # before the worklog footer
         return wcard
 
-    title = "☀️ 今日早报"
-    status = bc.zh("status", brief["status"], 40)
-    colour, summary, els = morning(brief, status)
-    foot = f"{bot['name']} · {fp.hm(now)} 只读汇总 · 预计 18:30 更新日报草稿"
-    els.append(footer(foot))
-    return {"schema": "2.0",
-            "config": {"update_multi": True, "summary": {"content": summary}},
-            "header": {"title": {"tag": "plain_text", "content": f"{title} · {lt.tm_mon}月{lt.tm_mday}日 周{WEEK[lt.tm_wday]}"},
-                       "subtitle": {"tag": "plain_text", "content": status}, "template": colour},
-            "body": {"elements": els, "vertical_spacing": "6px", "padding": "10px 12px 12px 12px"}}
+    return bc.render(bot, brief, now, daily=True)
 
 
 def stub(now):

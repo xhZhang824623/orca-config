@@ -7,7 +7,7 @@
       "background_style": "yellow-50",
       "elements": [
        {
-        "content": "👉 **确认样机数量**\n去 采购助理 的对话里，回复台数\n**建议 上午**\n**交评审记录 · 16:00 截止**",
+        "content": "👉 **确认样机数量**\n去「采购助理」的对话里，回复台数\n**建议 上午**\n**交评审记录 · 16:00 截止**",
         "tag": "markdown"
        }
       ],
@@ -33,7 +33,7 @@
     "tag": "markdown"
    },
    {
-    "content": "<text_tag color='orange'>等你</text_tag> **采购助理**　等你确认数量后下单",
+    "content": "<text_tag color='yellow'>等你</text_tag> **采购助理**　等你确认数量后下单",
     "tag": "markdown"
    },
    {
@@ -72,7 +72,7 @@
       "background_style": "blue-50",
       "elements": [
        {
-        "content": "**上午**\n<text_tag color='orange'>决定</text_tag>",
+        "content": "**上午**\n<text_tag color='yellow'>决定</text_tag>",
         "tag": "markdown",
         "text_align": "center",
         "text_size": "notation"

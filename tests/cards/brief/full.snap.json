@@ -4,10 +4,10 @@
    {
     "columns": [
      {
-      "background_style": "orange-50",
+      "background_style": "yellow-50",
       "elements": [
        {
-        "content": "👉 **今天先做：回 #1 #2 两个决定（甲、乙在等）**",
+        "content": "👉 **定验证安排（#1）**\n在这里回复，例如「**#1 1A 2A**」\n没编号的去 DigitalSurgery 对话里回\n**建议 09:30**",
         "tag": "markdown"
        }
       ],
@@ -33,7 +33,7 @@
     "tag": "markdown"
    },
    {
-    "content": "<text_tag color='orange'>等你</text_tag> **DigitalSurgery** <font color='grey'>4/7</font>　示例重构第一期写完、审过，等你本地验证",
+    "content": "<text_tag color='yellow'>等你</text_tag> **DigitalSurgery** <font color='grey'>4/7</font>　示例重构第一期写完、审过，等你本地验证",
     "tag": "markdown"
    },
    {
@@ -89,7 +89,7 @@
     "tag": "hr"
    },
    {
-    "content": "<text_tag color='blue'>进行中</text_tag> **TeleSurgery** <font color='grey'>2/5</font>　示例方案第二版在改",
+    "content": "<text_tag color='orange'>进行中</text_tag> **TeleSurgery** <font color='grey'>2/5</font>　示例方案第二版在改",
     "tag": "markdown"
    },
    {
@@ -101,11 +101,6 @@
    {
     "content": "<text_tag color='neutral'>空闲</text_tag> <font color='grey'>CUHK-Assistant（没有在跑的活）</font>",
     "margin": "4px 0px 0px 0px",
-    "tag": "markdown",
-    "text_size": "notation"
-   },
-   {
-    "content": "↩️ 编号的可直接在这里回：**#1 1A 2A**　<font color='grey'>回一部分也行；「都按建议」= 全选建议</font>",
     "tag": "markdown",
     "text_size": "notation"
    },
@@ -124,7 +119,7 @@
       "background_style": "blue-50",
       "elements": [
        {
-        "content": "**09:30**\n<text_tag color='orange'>决定</text_tag>",
+        "content": "**09:30**\n<text_tag color='yellow'>决定</text_tag>",
         "tag": "markdown",
         "text_align": "center",
         "text_size": "notation"
@@ -138,7 +133,7 @@
      {
       "elements": [
        {
-        "content": "**回 #1 示例决定**\n<font color='grey'>已等 10 小时</font>",
+        "content": "**定验证安排（#1）**\n<font color='grey'>已等 10 小时</font>",
         "tag": "markdown"
        }
       ],
@@ -305,7 +300,7 @@
     "text_size": "notation"
    },
    {
-    "content": "<font color='grey'>Assistant · 09:30 生成 · 只读汇总，没有派活</font>",
+    "content": "<font color='grey'>Assistant · 08:45 生成 · 只读汇总，没有派活</font>",
     "tag": "markdown",
     "text_size": "notation"
    }
@@ -315,16 +310,16 @@
  },
  "config": {
   "summary": {
-   "content": "☀️ 早报：2 个助理在忙 · 2 件等你 · 3 个会"
+   "content": "☀️ 早报 · 定验证安排（#1） · 建议 09:30"
   },
   "update_multi": true
  },
  "header": {
   "subtitle": {
-   "content": "2 个助理在忙 · 2 件等你 · 3 个会",
+   "content": "2 个助理在忙 · 2 件等你 · 1 个会",
    "tag": "plain_text"
   },
-  "template": "orange",
+  "template": "yellow",
   "title": {
    "content": "☀️ 早报 · 12月18日 周五",
    "tag": "plain_text"

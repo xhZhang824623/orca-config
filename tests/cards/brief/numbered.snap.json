@@ -1,0 +1,156 @@
+{
+ "body": {
+  "elements": [
+   {
+    "columns": [
+     {
+      "background_style": "yellow-50",
+      "elements": [
+       {
+        "content": "👉 **定会场和午餐**\n在这里回复，可以分开回\n例如「**#3 A #7 B**」\n**11:00 截止**",
+        "tag": "markdown"
+       }
+      ],
+      "padding": "8px 10px",
+      "tag": "column",
+      "vertical_spacing": "6px",
+      "weight": 1,
+      "width": "weighted"
+     }
+    ],
+    "flex_mode": "none",
+    "margin": "2px 0px",
+    "tag": "column_set"
+   },
+   {
+    "content": "**① 各助理进展** <font color='grey'>2 个在忙 · 2 件等你</font>",
+    "margin": "8px 0px 0px 0px",
+    "tag": "markdown"
+   },
+   {
+    "content": "<text_tag color='yellow'>等你</text_tag> **会务助理**",
+    "tag": "markdown"
+   },
+   {
+    "columns": [
+     {
+      "background_style": "yellow-50",
+      "elements": [
+       {
+        "content": "🔶 **#3 选哪个会场**\n<font color='grey'>甲厅（A）或乙厅（B）</font>\n建议 <text_tag color='green'>A</text_tag> 甲厅离车站近",
+        "tag": "markdown"
+       }
+      ],
+      "padding": "6px 10px",
+      "tag": "column",
+      "vertical_spacing": "6px",
+      "weight": 1,
+      "width": "weighted"
+     }
+    ],
+    "flex_mode": "none",
+    "margin": "2px 0px",
+    "tag": "column_set"
+   },
+   {
+    "margin": "4px 0px",
+    "tag": "hr"
+   },
+   {
+    "content": "<text_tag color='yellow'>等你</text_tag> **后勤助理**",
+    "tag": "markdown"
+   },
+   {
+    "columns": [
+     {
+      "background_style": "yellow-50",
+      "elements": [
+       {
+        "content": "🔶 **#7 午餐怎么安排**\n<font color='grey'>自理（A）或订餐（B）</font>\n建议 <text_tag color='green'>B</text_tag> 午休只有半小时",
+        "tag": "markdown"
+       }
+      ],
+      "padding": "6px 10px",
+      "tag": "column",
+      "vertical_spacing": "6px",
+      "weight": 1,
+      "width": "weighted"
+     }
+    ],
+    "flex_mode": "none",
+    "margin": "2px 0px",
+    "tag": "column_set"
+   },
+   {
+    "margin": "6px 0px",
+    "tag": "hr"
+   },
+   {
+    "content": "**② 今日建议安排** <font color='grey'>按这个顺序做</font>",
+    "margin": "8px 0px 0px 0px",
+    "tag": "markdown"
+   },
+   {
+    "columns": [
+     {
+      "background_style": "blue-50",
+      "elements": [
+       {
+        "content": "**11:00**\n<text_tag color='red'>截止</text_tag>",
+        "tag": "markdown",
+        "text_align": "center",
+        "text_size": "notation"
+       }
+      ],
+      "padding": "6px 6px",
+      "tag": "column",
+      "vertical_align": "center",
+      "width": "84px"
+     },
+     {
+      "elements": [
+       {
+        "content": "**定会场和午餐**",
+        "tag": "markdown"
+       }
+      ],
+      "padding": "4px 0px",
+      "tag": "column",
+      "vertical_align": "center",
+      "weight": 1,
+      "width": "weighted"
+     }
+    ],
+    "flex_mode": "none",
+    "horizontal_spacing": "8px",
+    "margin": "2px 0px",
+    "tag": "column_set"
+   },
+   {
+    "content": "<font color='grey'>Assistant · 08:45 生成 · 只读汇总，没有派活</font>",
+    "tag": "markdown",
+    "text_size": "notation"
+   }
+  ],
+  "padding": "10px 12px 12px 12px",
+  "vertical_spacing": "6px"
+ },
+ "config": {
+  "summary": {
+   "content": "☀️ 早报 · 定会场和午餐 · 11:00 截止"
+  },
+  "update_multi": true
+ },
+ "header": {
+  "subtitle": {
+   "content": "2 件等你定 · 今天截止",
+   "tag": "plain_text"
+  },
+  "template": "yellow",
+  "title": {
+   "content": "☀️ 早报 · 12月18日 周五",
+   "tag": "plain_text"
+  }
+ },
+ "schema": "2.0"
+}

@@ -1,0 +1,22 @@
+{
+ "bot": "assistant",
+ "now": 1797554700,
+ "data": {
+  "status": "2 件等你定 · 今天截止",
+  "first": "定会场和午餐",
+  "bots": [
+   {
+    "bot": "会务助理",
+    "state": "wait",
+    "decide": [{"n": 3, "what": "选哪个会场", "detail": "甲厅（A）或乙厅（B）", "suggest": "A", "why": "甲厅离车站近"}]
+   },
+   {
+    "bot": "后勤助理",
+    "state": "wait",
+    "decide": [{"n": 7, "what": "午餐怎么安排", "detail": "自理（A）或订餐（B）", "suggest": "B", "why": "午休只有半小时"}]
+   }
+  ],
+  "reply_hint": "#3 A #7 B",
+  "plan": [{"time": "11:00", "kind": "due", "what": "定会场和午餐"}]
+ }
+}

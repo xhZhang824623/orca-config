@@ -4,14 +4,14 @@
    {
     "columns": [
      {
-      "background_style": "green-50",
+      "background_style": "yellow-50",
       "elements": [
        {
-        "content": "✅ **各助理都没有在跑的活，也没有等你的事**",
+        "content": "👉 **示例专注时间**\n**建议 上午**",
         "tag": "markdown"
        }
       ],
-      "padding": "6px 10px",
+      "padding": "8px 10px",
       "tag": "column",
       "vertical_spacing": "6px",
       "weight": 1,
@@ -27,7 +27,7 @@
     "tag": "hr"
    },
    {
-    "content": "**② 今日建议安排** <font color='grey'>按这个顺序做</font>",
+    "content": "**今日建议安排** <font color='grey'>按这个顺序做</font>",
     "margin": "8px 0px 0px 0px",
     "tag": "markdown"
    },
@@ -68,7 +68,7 @@
     "tag": "column_set"
    },
    {
-    "content": "<font color='grey'>Assistant · 09:30 生成 · 只读汇总，没有派活</font>",
+    "content": "<font color='grey'>Assistant · 08:45 生成 · 只读汇总，没有派活</font>",
     "tag": "markdown",
     "text_size": "notation"
    }
@@ -78,7 +78,7 @@
  },
  "config": {
   "summary": {
-   "content": "☀️ 早报：今天没有在跑的活"
+   "content": "☀️ 早报 · 示例专注时间 · 建议 上午"
   },
   "update_multi": true
  },
@@ -87,7 +87,7 @@
    "content": "今天没有在跑的活",
    "tag": "plain_text"
   },
-  "template": "green",
+  "template": "yellow",
   "title": {
    "content": "☀️ 早报 · 12月18日 周五",
    "tag": "plain_text"

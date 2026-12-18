@@ -1,8 +1,9 @@
 {
  "bot": "assistant",
+ "now": 1797554700,
  "data": {
-  "status": "2 个助理在忙 · 2 件等你 · 3 个会",
-  "first": "回 #1 #2 两个决定（甲、乙在等）",
+  "status": "2 个助理在忙 · 2 件等你 · 1 个会",
+  "first": "定验证安排（#1）",
   "bots": [
    {
     "bot": "DigitalSurgery",
@@ -49,7 +50,7 @@
   "plan": [
    {
     "time": "09:30",
-    "what": "回 #1 示例决定",
+    "what": "定验证安排（#1）",
     "why": "已等 10 小时",
     "kind": "decide"
    },

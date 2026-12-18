@@ -1,0 +1,16 @@
+{
+ "bot": "assistant",
+ "now": 1797554700,
+ "data": {
+  "status": "有 1 件事等你回复",
+  "bots": [
+   {
+    "bot": "会务助理",
+    "state": "wait",
+    "ask": [{"what": "确认参会人数", "how": "回复人数"}]
+   }
+  ],
+  "plan": [{"time": "上午", "kind": "check", "what": "确认参会人数"}],
+  "night": "已自动续上 1 项任务"
+ }
+}

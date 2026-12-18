@@ -1,6 +1,6 @@
 #!/usr/bin/python3
-"""Render the morning brief as a Feishu card: first where each assistant stands, then a recommended plan
-for Neal's day, then numbers and the folded small print.
+"""Render the morning brief as a Feishu card: first the action, reply route and timing, then assistant
+updates, the plan for the day, numbers and folded details.
 
 The bot gathers the facts (automations/morning-brief.md), writes them to a JSON file, runs this, and then
 replies NO_REPLY. All text must be Chinese (names such as GitLab are fine in labels).
@@ -10,8 +10,8 @@ Usage:
 
 brief.json (every key optional except "status"):
 {
-  "status": "2 个助理在忙 · 2 件等你 · 3 个会",                    # header subtitle, ≤ 40 chars: the counts
-  "first":  "回 #1 #2 两个决定（DS、Tele 在等）",                     # banner on top: the one thing to do first
+  "status": "1 个助理在忙 · 2 件等你 · 1 个会",                    # header subtitle, ≤ 40 chars: the counts
+  "first":  "定验证安排（#1）",                                     # use the matching plan row's wording
   "bots": [                                                        # one module per assistant, busiest first
     {"bot": "DigitalSurgery", "state": "wait", "progress": "4/7",  # run | wait | done | idle | warn; progress: steps
      "headline": "学苑重构第一期写完、审过，等你本地验证",           # ≤ 40 chars
@@ -20,9 +20,9 @@ brief.json (every key optional except "status"):
                  "suggest": "1A 2A", "why": "DS 先起好环境；旧页加提示", "waited_h": 10}],
      "ask": [{"what": "带宽服务缺服务器权限", "how": "把公钥加到能跑 docker 的账号，回它地址和账号名"}]}
   ],
-  "reply_hint": "#1 1A 2A #2 A",
+  "reply_hint": "#1 1A 2A",                                       # one #number per decision in the example
   "plan": [                                                        # Neal's day, in order, 3–6 rows
-    {"time": "09:30", "what": "回 #1 #2 两个决定", "why": "DS、Tele 已等 10 / 6 小时", "kind": "decide"},
+    {"time": "09:30", "what": "定验证安排（#1）", "why": "助理已等 10 小时", "kind": "decide"},
     {"time": "10:00–12:00", "what": "RSU 工控机 BOM 讨论", "kind": "meeting"},
     {"time": "下午", "what": "学苑第一期本地验证", "why": "DS 上午起好环境", "kind": "work"}
   ],                                                               # kind: decide | meeting | work | check | due
@@ -40,6 +40,7 @@ import hashlib
 import importlib.machinery
 import importlib.util
 import json
+import re
 import sys
 import time
 from pathlib import Path
@@ -53,9 +54,9 @@ _loader.exec_module(fp)
 md, boxed, footer = fp.md, fp.boxed, fp.footer
 WEEK = "一二三四五六日"
 TONE = {"ok": "green", "warn": "orange", "bad": "red"}
-BOT_STATE = {"run": ("blue", "进行中"), "wait": ("orange", "等你"), "done": ("green", "已完成"),
+BOT_STATE = {"run": ("orange", "进行中"), "wait": ("yellow", "等你"), "done": ("green", "已完成"),
              "idle": ("neutral", "空闲"), "warn": ("red", "有问题")}
-PLAN_KIND = {"decide": ("orange", "决定"), "meeting": ("violet", "会议"), "work": ("blue", "动手"),
+PLAN_KIND = {"decide": ("yellow", "决定"), "meeting": ("violet", "会议"), "work": ("blue", "动手"),
              "check": ("turquoise", "验收"), "due": ("red", "截止")}
 
 
@@ -95,7 +96,7 @@ def decision_box(d):
     return boxed([md("\n".join(lines))], "yellow-50", "6px 10px")
 
 
-def bots_block(b):
+def bots_block(b, long_hint):
     bots = b.get("bots") or []
     if not bots:
         return []
@@ -127,9 +128,8 @@ def bots_block(b):
                          for x in idle)
         els.append(md(f"{tag('空闲', 'neutral')} <font color='grey'>{names}</font>", text_size="notation",
                       margin="4px 0px 0px 0px"))
-    if b.get("reply_hint"):
-        els.append(md(f"↩️ 编号的可直接在这里回：**{b['reply_hint']}**　<font color='grey'>回一部分也行；「都按建议」= 全选建议</font>",
-                      text_size="notation"))
+    if long_hint:
+        els.append(md(f"在这里回复，可以分开回\n**{long_hint}**"))
     return els
 
 
@@ -137,7 +137,8 @@ def plan_block(b):
     plan = b.get("plan") or []
     if not plan:
         return []
-    els = [{"tag": "hr", "margin": "6px 0px"}, section("② 今日建议安排", "按这个顺序做")]
+    title = "② 今日建议安排" if b.get("bots") else "今日建议安排"
+    els = [{"tag": "hr", "margin": "6px 0px"}, section(title, "按这个顺序做")]
     for p in plan[:6]:
         colour, word = PLAN_KIND.get(p.get("kind"), ("neutral", "事项"))
         right = f"**{zh('plan', p['what'], 40)}**"
@@ -195,27 +196,111 @@ def more_block(b):
     return els
 
 
-def render(bot, b, now):
+def timing(plan, first):
+    """Keep a time attached to its own task. The first suggestion need not be the deadline."""
+    timed = [p for p in plan[:6] if p.get("time") and p["time"] != "—"]
+    if not timed:
+        return []
+    lead = next((p for p in timed if p["what"] == first), timed[0])
+    due = next((p for p in timed if p.get("kind") == "due"), None)
+    rows = [lead]
+    if due and due != lead:
+        rows.append(due)
+    lines = []
+    for p in rows:
+        when = label(p["time"], 14)
+        when_text = {"due": f"{when} 截止", "meeting": f"会议 {when}"}.get(p.get("kind"), f"建议 {when}")
+        what = zh("plan", p["what"], 40)
+        lines.append(when_text if what == first else f"{what} · {when_text}")
+    return lines
+
+
+def numbered_hint(raw, decisions):
+    """A brief reply needs a #number per card. Never show just the valid half of an example."""
+    hint = " ".join(str(raw or "").split())
+    if not hint.startswith("#"):
+        return ""
+    available = {str(d["n"]) for d in decisions}
+    for part in hint.split("#")[1:]:
+        number = re.match(r"\s*(\d+)", part)
+        if not number or number[1] not in available or not part[number.end():].strip():
+            return ""
+        available.remove(number[1])
+    return hint
+
+
+def morning(brief, status):
+    bots, plan = brief.get("bots") or [], brief.get("plan") or []
+    decisions = [d for b in bots for d in b.get("decide") or []]
+    owners = [b for b in bots if b.get("ask")]
+    first = brief.get("first")
+    if not first:
+        pending = decisions or (owners[0]["ask"] if owners else []) or plan
+        first = pending[0]["what"] if pending else ""
+    first = zh("first", first, 40) if first else ""
+    times = timing(plan, first)
+    summary = f"☀️ 早报 · {first or status}"
+    for line in times:
+        if len(summary) + 3 + len(line) <= 80:
+            summary += f" · {line}"
+
+    states = {b.get("state") for b in bots}
+    colour = "grey"
+    if decisions or owners or "wait" in states:
+        colour = "yellow"
+    elif "warn" in states:
+        colour = "red"
+    elif first:
+        colour = "yellow"
+    elif "run" in states:
+        colour = "orange"
+
+    lines = [f"👉 **{first}**"] if first else []
+    hint = ""
+    if decisions:
+        hint = numbered_hint(brief.get("reply_hint"), decisions)
+        # Never truncate a reply into a different (but still valid) partial answer.
+        if len(hint) > 40:
+            lines.append("编号事项在这里回，完整回法见助理进展下方")
+        else:
+            multiple = len(decisions) > 1
+            route = "在这里回复" if hint else "在这里回复编号和选项"
+            if multiple:
+                route += "，可以分开回"
+            if hint:
+                route += ("\n" if multiple or len(hint) > 10 else "，") + f"例如「**{hint}**」"
+            lines.append(route)
+            hint = ""
+    if owners:
+        who = label(owners[0]["bot"], 20) if len(owners) == 1 else "对应助理"
+        how = owners[0]["ask"][0].get("how") if len(owners) == 1 and len(owners[0]["ask"]) == 1 else ""
+        if decisions:
+            lines.append(f"没编号的去 {who} 对话里回")
+        elif how and len(how) <= 40:
+            lines.append(f"去「{who}」的对话里，{zh('how', how, 40)}")
+        else:
+            lines.append(f"去{who}的对话里回")
+    lines.extend(f"**{line}**" for line in times)
+    els = [boxed([md("\n".join(lines))], "yellow-50")] if lines else []
+    if brief.get("night"):
+        els.append(md(f"🌙 <font color='grey'>夜里自动处理：{zh('night', brief['night'], 120)}</font>",
+                      text_size="notation"))
+    els += bots_block(brief, hint) + plan_block(brief)
+    els += tiles_block(brief) + more_block(brief)
+    return colour, summary, els
+
+
+def render(bot, b, now, *, daily=False):
     lt = time.localtime(now)
     status = zh("status", b["status"], 40)
-    bots = b.get("bots") or []
-    deciding = any(x.get("decide") or x.get("ask") for x in bots)
-    broken = any(x.get("state") == "warn" for x in bots)
-    colour = "orange" if deciding else "red" if broken else "blue" if b.get("warn") else "green"
-    els = bots_block(b) + plan_block(b) + tiles_block(b) + more_block(b)
-    if b.get("first"):
-        els.insert(0, boxed([md(f"👉 **今天先做：{zh('first', b['first'], 40)}**")], "orange-50" if deciding else "green-50",
-                            "8px 10px"))
-    if not bots:
-        els.insert(0, boxed([md("✅ **各助理都没有在跑的活，也没有等你的事**")], "green-50", "6px 10px"))
-    if b.get("night"):  # bin/overnight: what the automations did for Neal while he slept; under the first box
-        els.insert(1 if (b.get("first") or not bots) else 0,
-                   md(f"🌙 <font color='grey'>夜里自动处理：{zh('night', b['night'], 120)}</font>", text_size="notation"))
-    els.append(footer(f"{bot['name']} · {fp.hm(now)} 生成 · 只读汇总，没有派活"))
+    colour, summary, els = morning(b, status)
+    title = "☀️ 今日早报" if daily else "☀️ 早报"
+    note = "只读汇总 · 预计 18:30 更新日报草稿" if daily else "生成 · 只读汇总，没有派活"
+    els.append(footer(f"{bot['name']} · {fp.hm(now)} {note}"))
     return {"schema": "2.0",
-            "config": {"update_multi": True, "summary": {"content": f"☀️ 早报：{status}"}},
+            "config": {"update_multi": True, "summary": {"content": summary}},
             "header": {"title": {"tag": "plain_text",
-                                 "content": f"☀️ 早报 · {lt.tm_mon}月{lt.tm_mday}日 周{WEEK[lt.tm_wday]}"},
+                                 "content": f"{title} · {lt.tm_mon}月{lt.tm_mday}日 周{WEEK[lt.tm_wday]}"},
                        "subtitle": {"tag": "plain_text", "content": status}, "template": colour},
             "body": {"elements": els, "vertical_spacing": "6px", "padding": "10px 12px 12px 12px"}}
 
