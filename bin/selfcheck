@@ -1,0 +1,126 @@
+#!/usr/bin/python3
+"""The partner's own tests, in one command: are the automations that act for Neal still doing the right thing?
+
+Runs, all offline (nothing is sent; Orca, Feishu and the bots are stubbed; state goes to temp folders):
+  compile     every Python script in bin/ still parses
+  cards       bin/card-render --check: every card fixture renders and matches its snapshot
+  tests       tests/automation/test_*: relay answers, parsing, model-policy resume, overdue cards,
+              task-relay, partner-core review/apply (each prints PASS/FAIL lines)
+  lint        no automation calls a bare `orca`: outside Orca's terminals that is the GNOME screen reader
+              (/usr/bin/orca); scripts use the Orca CLI shim explicitly or put it on PATH themselves
+
+Usage:
+  selfcheck            details; exit 1 on any failure
+  selfcheck --brief    one Chinese line for the morning brief's 底座
+"""
+import os
+import py_compile
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+BIN, TESTS = ROOT / "bin", ROOT / "tests/automation"
+SHIM = "linux-orca-cli-shim"
+INTERACTIVE = "selfcheck: orca from Orca terminals only"   # marker for scripts only agents run inside Orca
+BARE_ORCA = re.compile(r"""\[\s*["']orca["']\s*,""")
+
+
+def python_scripts():
+    for f in sorted(BIN.iterdir()):
+        if f.is_file():
+            try:
+                first = f.open("rb").readline()
+            except OSError:
+                continue
+            if b"python" in first:
+                yield f
+
+
+def run_compile():
+    bad = []
+    with tempfile.TemporaryDirectory() as tmp:
+        for f in python_scripts():
+            try:
+                py_compile.compile(str(f), cfile=str(Path(tmp) / (f.name + ".pyc")), doraise=True)
+            except py_compile.PyCompileError as e:
+                bad.append(f"{f.name}: {str(e).splitlines()[-1][:120]}")
+    return bad
+
+
+def run_cards():
+    r = subprocess.run([sys.executable, str(BIN / "card-render"), "--check"], capture_output=True, text=True,
+                       timeout=300)
+    return [] if r.returncode == 0 else [ln for ln in r.stdout.splitlines() if not ln.startswith("ok")][:5] or \
+        [(r.stderr or "card-render failed").strip()[:200]]
+
+
+def run_tests():
+    out, fails = [], []
+    for t in sorted(TESTS.glob("test_*")):
+        cmd = [sys.executable, str(t)] if t.suffix == ".py" else ["bash", str(t)]
+        env = dict(os.environ, XDG_STATE_HOME=tempfile.mkdtemp(prefix="selfcheck-"))
+        start = time.time()
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=600, env=env, cwd=str(ROOT))
+            lines = r.stdout.splitlines()
+            passed = sum(1 for ln in lines if ln.startswith("PASS"))
+            failed = [ln for ln in lines if ln.startswith("FAIL")]
+            if r.returncode and not failed:
+                failed = [f"exit {r.returncode}: {(r.stderr or r.stdout).strip().splitlines()[-1][:160] if (r.stderr or r.stdout).strip() else ''}"]
+        except subprocess.TimeoutExpired:
+            passed, failed = 0, ["timed out"]
+        out.append((t.name, passed, failed, time.time() - start))
+        fails += [f"{t.name}: {f[:160]}" for f in failed]
+    return out, fails
+
+
+def run_lint():
+    bad = []
+    for f in sorted(BIN.iterdir()):
+        if not f.is_file():
+            continue
+        try:
+            text = f.read_text(errors="ignore")
+        except OSError:
+            continue
+        if BARE_ORCA.search(text) and SHIM not in text and INTERACTIVE not in text:
+            bad.append(f"{f.name}: calls a bare `orca` (the screen reader outside Orca); use the CLI shim")
+    return bad
+
+
+def main():
+    brief = "--brief" in sys.argv[1:]
+    fails = []
+    comp = run_compile()
+    fails += [f"compile {x}" for x in comp]
+    cards = run_cards()
+    fails += [f"cards {x}" for x in cards]
+    results, tfails = run_tests()
+    fails += tfails
+    lint = run_lint()
+    fails += lint
+    n_tests = sum(p for _, p, _, _ in results)
+    if brief:
+        if fails:
+            print(f"伙伴自检：{len(fails)} 项没过，要查（{fails[0][:60]}）")
+        else:
+            print(f"伙伴自检：全部通过（{n_tests} 个场景、卡片快照、脚本语法、调用检查）")
+        return 1 if fails else 0
+    print(f"compile  {'ok' if not comp else 'FAIL'}  ({sum(1 for _ in python_scripts())} scripts)")
+    print(f"cards    {'ok' if not cards else 'FAIL'}")
+    for name, passed, failed, secs in results:
+        print(f"{'ok  ' if not failed else 'FAIL'}     {name}: {passed} passed" + (f", {len(failed)} failed" if failed else "")
+              + f" ({secs:.0f}s)")
+    print(f"lint     {'ok' if not lint else 'FAIL'}")
+    for f in fails:
+        print(f"  ✗ {f}")
+    print("all good" if not fails else f"{len(fails)} problem(s)")
+    return 1 if fails else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

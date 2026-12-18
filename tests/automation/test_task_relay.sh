@@ -1,0 +1,40 @@
+#!/bin/bash
+# task-relay: no round while the agent (or its transcript) is busy, one round when quiet, none after
+# TASK COMPLETE / done, and none for a task marked done while another round runs. Sandbox HOME, stub agent.
+set -u
+HERE=$(cd "$(dirname "$0")/../.." && pwd)
+export TR=$HERE/bin/task-relay
+S=$(mktemp -d); mkdir -p $S/home $S/work; export HOME=$S/home
+cat > $S/agent.sh <<'A'
+#!/bin/bash
+# stub Codex: record that it ran and whether the relaying marker existed
+ls $HOME/.local/state/task-relay/*.relaying >/dev/null 2>&1 && echo "marker-present" >> $S_LOG || echo "marker-missing" >> $S_LOG
+echo "ran" >> $S_LOG
+A
+chmod +x $S/agent.sh; export TASK_RELAY_AGENT=$S/agent.sh S_LOG=$S/agent.log; touch $S/agent.log
+echo "brief" > $S/brief.md; echo "j" > $S/journal.md; echo "t" > $S/transcript.jsonl
+pass() { if eval "$2"; then echo "PASS $1"; else echo "FAIL $1"; fi; }
+old() { touch -d "-$1 minutes" "$2"; }
+python3 $TR add night --journal $S/journal.md --brief $S/brief.md --cwd $S/work --until $(( $(date +%s) + 7200 )) --watch $S/transcript.jsonl >/dev/null
+old 40 $S/journal.md; old 1 $S/transcript.jsonl
+python3 $TR check >/dev/null; pass "quiet journal but transcript busy → no round" '[ ! -s $S/agent.log ]'
+old 40 $S/transcript.jsonl; old 40 $S/journal.md
+python3 $TR check >/dev/null; pass "both quiet → one round, marker present during it" 'grep -q marker-present $S/agent.log && [ $(grep -c ran $S/agent.log) = 1 ]'
+pass "marker removed after round" '! ls $HOME/.local/state/task-relay/*.relaying 2>/dev/null'
+echo "TASK COMPLETE" >> $S/journal.md; old 40 $S/journal.md
+python3 $TR check | grep -q finished; pass "TASK COMPLETE → removed, no round" '[ $(grep -c ran $S/agent.log) = 1 ] && [ -z "$(python3 $TR list)" ]'
+python3 $TR add t2 --journal $S/journal.md --brief $S/brief.md --cwd $S/work --until 23:59 >/dev/null; python3 $TR done t2 >/dev/null
+pass "done command" '[ -z "$(python3 $TR list)" ]'
+# --- second review #9: done while another task's round runs ---
+cat > $S/agent2.sh <<'A'
+#!/bin/bash
+echo "ran $*" >> $S_LOG
+python3 $TR done b >/dev/null
+A
+chmod +x $S/agent2.sh; export TASK_RELAY_AGENT=$S/agent2.sh; : > $S/agent.log
+echo j > $S/ja.md; echo j > $S/jb.md
+python3 $TR add a --journal $S/ja.md --brief $S/brief.md --cwd $S/work --until $(( $(date +%s) + 7200 )) >/dev/null
+python3 $TR add b --journal $S/jb.md --brief $S/brief.md --cwd $S/work --until $(( $(date +%s) + 7200 )) >/dev/null
+old 40 $S/ja.md; old 40 $S/jb.md
+python3 $TR check >/dev/null
+pass "#9 task marked done during an earlier round gets no round" '[ $(grep -c ran $S/agent.log) = 1 ] && grep -q "ja.md" $S/agent.log'

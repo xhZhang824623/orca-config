@@ -84,7 +84,7 @@ def main():
                       "等 Gemini 额度重置或出决策卡问 Neal；赛马就少这一路。", file=sys.stderr)
                 return 3
             extra = ["--model", model]
-    cmd = ["orca", "orchestration", "worker-start", *args, *extra]
+    cmd = ["orca", "orchestration", "worker-start", *args, *extra]  # selfcheck: orca from Orca terminals only
     print("worker-start: " + " ".join(extra or ["(model unchanged)"]), file=sys.stderr)
     os.execvp(cmd[0], cmd)
 
