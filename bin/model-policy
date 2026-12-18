@@ -65,7 +65,7 @@ LAUNCH = {
 SHORT = {"fable": "Fable", "opus": "Opus", "agy": "AGY", "codex": "Codex"}
 NAMES = {"fable": "Claude Fable 5.2", "opus": "Claude Opus 5.5", "agy": "AGY（Gemini 4 Carbon）", "codex": "Codex"}
 USER_RE = re.compile(r'"type":\s*"user"')
-FEISHU_RE = re.compile(r"\[Orca: Feishu / Lark · ([^·\]]+?) · from [^\]]*\][\s\S]*?<<<\n([\s\S]*?)\n>>>")
+FEISHU_RE = re.compile(r"\[Orca: Feishu / Lark · ([^·\]]+?) · from ([^\]]*)\][\s\S]*?<<<\n([\s\S]*?)\n>>>")
 LIMIT_RE = re.compile(r"(?:You've|You have) hit your (?:(\w+) )?limit(?: · resets ([^.\n\"]+?))?(?:\.|\"|\\n| ·|$)")
 DRY_RUN = False
 
@@ -218,8 +218,8 @@ def refusals(since, now):
                 text = c if isinstance(c, str) else "\n".join(
                     b.get("text", "") for b in c or [] if isinstance(b, dict) and b.get("type") == "text")
                 m = FEISHU_RE.search(text)
-                if m:
-                    asked = (m.group(1), m.group(2).strip())
+                if m and "(your owner)" in m.group(2):
+                    asked = (m.group(1), m.group(3).strip())  # only what Neal himself typed is "his request"
                 elif text.strip() and "tool_result" not in line:
                     asked = None            # an automation, worker mail or note: not something Neal typed
                 continue
@@ -291,22 +291,33 @@ def push(args):
     return r.returncode == 0
 
 
-def handover(name, old, new, why):
-    body = (f"【模型切换】{why}，你从 {NAMES.get(old, old)} 换到了 {NAMES[new]}。新的 Agent 看不到之前的对话：\n"
+def handover_text(old, new, why):
+    return (f"【模型切换】{why}，你从 {NAMES.get(old, old)} 换到了 {NAMES[new]}。新的 Agent 看不到之前的对话：\n"
             "先读你文件夹里的 SOUL.md、NOW.md 和 memory，再用 feishu-push --as <你的 key> --list-tasks 看自己进行中的实时卡片，"
-            "接着把没做完的活做完。不用回复这条。")
+            "接着把没做完的活做完。")
+
+
+def wake(name, subject, body):
+    """One orchestration message to a bot; True only when Orca took it."""
     if DRY_RUN:
-        print(f"[dry-run] handover to {name}: {body}")
-        return
-    subprocess.run(["orca", "orchestration", "send", "--to", f"bot:{name}", "--type", "status",
-                    "--subject", "模型切换交接", "--body", body], capture_output=True, text=True, timeout=60)
+        print(f"[dry-run] {subject} -> {name}: {body}")
+        return True
+    try:
+        r = subprocess.run(["orca", "orchestration", "send", "--to", f"bot:{name}", "--type", "status",
+                            "--subject", subject, "--body", body], capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError) as e:
+        print(f"{name}: wake failed: {e}", file=sys.stderr)
+        return False
+    if r.returncode:
+        print(f"{name}: wake failed: {(r.stderr or r.stdout).strip()[:200]}", file=sys.stderr)
+    return r.returncode == 0
 
 
 def move(target, why, every_bot):
     """Put bots on `target`. every_bot: all bots (going back to Fable); otherwise only the bots the change is
     about (on Fable for opus; on Claude for agy/codex; on agy/codex when swapping between those two)."""
     agent, launch = LAUNCH[target]
-    moved, failed = [], []
+    moved, failed, handed = [], [], {}   # handed: bots on a new Agent, which need a hand-over note (sent by main)
     for b in bots():
         cur = tier_of(b)
         if cur == target:
@@ -330,33 +341,42 @@ def move(target, why, every_bot):
         moved.append(b["name"])
         print(f"{b['name']}: {cur} -> {target} ({why})")
         if b.get("agent") != agent:
-            handover(b["name"], cur, target, why)
-    return moved, failed
+            handed[b["name"]] = (cur, target, why)
+    return moved, failed, handed
 
 
-def resume_after_refusal(r, names_by_folder, now_tier):
+def resume_after_refusal(r, name, now_tier, handover=""):
     """A refused turn is continued automatically on the model the bot has now (Neal 2026-12-18: 「如果你让任务被额度
     问题打断，那你就是失败的设计」). The bot is woken with the message it was handling and told to check what is
-    already done first, so nothing runs twice; Neal gets a quiet note, not a chore."""
-    name = names_by_folder.get(r["folder"])
-    if not name:
-        return
-    asked = " ".join(r["asked"][1].split())[:300] if r["asked"] else ""
-    body = (f"【额度打断后自动接着做】{hm(r['at'])} 你这一轮被额度打断了，现在已换到 {NAMES.get(now_tier, now_tier)}。"
+    already done first, so nothing runs twice; Neal gets a quiet note, not a chore. A bot that also changed Agent
+    gets one message with the hand-over in front, not two competing wakes. True once the bot was woken."""
+    full = " ".join(r["asked"][1].split()) if r["asked"] else ""
+    asked = full if len(full) <= 1500 else full[:1500] + "…（后面还有，见对话记录里的原消息）"
+    body = (handover + "\n\n" if handover else "") + (
+            f"【额度打断后自动接着做】{hm(r['at'])} 你这一轮被额度打断了，现在已换到 {NAMES.get(now_tier, now_tier)}。"
             "先看清已经做了哪些（日志、实时卡片、git、已发的消息），不要重复已完成的步骤，然后接着做完。"
-            + (f"当时在处理 Neal 的这条消息：\n> {asked}" if asked else "当时在处理的是后台任务（自动任务、worker 回报或交接），按 NOW.md 和实时卡片接着做。")
+            + (f"当时在处理 Neal 的这条消息（按原消息的全部要求做，包括其中的限制）：\n> {asked}" if asked else
+               "当时在处理的是后台任务（自动任务、worker 回报或交接），按 NOW.md 和实时卡片接着做。")
             + "\n做完照常汇报；不用回复这条。")
-    if DRY_RUN:
-        print(f"[dry-run] resume {name}: {body}")
-    else:
-        subprocess.run(["orca", "orchestration", "send", "--to", f"bot:{name}", "--type", "status",
-                        "--subject", "额度打断后接着做", "--body", body], capture_output=True, text=True, timeout=60)
+    if not wake(name, "额度打断后接着做", body):
+        return False
     key = push_key(name)
     if key and r["asked"]:
         where = "" if r["asked"][0].strip() == "direct message" else "（原消息在群里）"
+        short = full if len(full) <= 60 else full[:59] + "…"
         push(["--as", key, "--to", "dm", "--title", "额度打断，已自动续上",
-              "--text", f"{hm(r['at'])} 你发的这条处理到一半被额度打断{where}：\n> {asked[:60]}\n\n"
+              "--text", f"{hm(r['at'])} 你发的这条处理到一半被额度打断{where}：\n> {short}\n\n"
                         f"已换到 {NAMES.get(now_tier, now_tier)} 并自动接着做，**不用重发**。"])
+    return True
+
+
+def save_state(st):
+    if DRY_RUN:
+        return
+    STATE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = STATE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(st, indent=1, ensure_ascii=False))
+    tmp.replace(STATE)
 
 
 def main():
@@ -425,9 +445,9 @@ def main():
             until = max([h["reset"] for h in fable_hit if h["reset"]] + [q.get("reset") or 0, until or 0]) or None
 
     # 3. move the bots when the tier changes
-    failed = []
+    failed, handed = [], {}
     if want != tier:
-        moved, failed = move(want, why, every_bot=(want == "fable"))
+        moved, failed, handed = move(want, why, every_bot=(want == "fable"))
         if want == "fable":
             text = f"{why}，{len(moved)} 个 bot 已全部切回 Claude Fable 5.2。"
         else:
@@ -441,22 +461,36 @@ def main():
               "--title", "额度切换：已切回 Fable" if want == "fable" else f"额度切换：bot 改用 {SHORT[want]}",
               "--text", text])
 
-    # every refused turn is continued on the new model (one wake per bot session per run)
-    if hits:
-        names = {b["folder"]: b["name"] for b in bots()}
-        seen = set()
-        now_tier = want if not failed else tier
-        for h in reversed(hits):           # the latest refusal of a session carries what it was doing
-            if h["session"] in seen:
-                continue
-            seen.add(h["session"])
-            resume_after_refusal(h, names, now_tier)
-
-    if not DRY_RUN:
-        new_tier = tier if failed and want != tier else want
-        STATE.parent.mkdir(parents=True, exist_ok=True)
-        STATE.write_text(json.dumps({"tier": new_tier, "why": why, "until": until, "scanned": now,
-                                     "at": now, "model": OPUS if new_tier != "fable" else FABLE}, indent=1))
+    # every refused turn is continued on the new model: one wake per bot session, remembered so a crash or a
+    # failed wake neither repeats nor loses it (retried up to 3 runs; a bot whose model change failed waits too)
+    new_tier = tier if failed and want != tier else want
+    st = {"tier": new_tier, "why": why, "until": until, "scanned": now, "at": now,
+          "model": OPUS if new_tier != "fable" else FABLE,
+          "resumed": {k: v for k, v in (state.get("resumed") or {}).items() if now - v < 7 * 86400},
+          "retry": []}
+    todo = (state.get("retry") or []) + hits
+    names = {b["folder"]: b["name"] for b in bots()} if (todo or handed) else {}
+    seen = set()
+    for h in sorted(todo, key=lambda x: x["at"], reverse=True):  # a session's latest refusal says what it was doing
+        rid = f"{h['session']}:{h['at']}"
+        name = names.get(h["folder"])
+        if h["session"] in seen or rid in st["resumed"] or not name:
+            continue
+        seen.add(h["session"])
+        if name in failed:
+            st["retry"].append(h)
+            continue
+        note = handover_text(*handed.pop(name)) if name in handed else ""
+        if resume_after_refusal(h, name, new_tier, note):
+            st["resumed"][rid] = now
+        else:
+            h["tries"] = h.get("tries", 0) + 1
+            if h["tries"] < 3:
+                st["retry"].append(h)
+        save_state(st)
+    for name, (old, new, why_) in handed.items():  # moved bots with no refused turn: the hand-over alone
+        wake(name, "模型切换交接", handover_text(old, new, why_) + "不用回复这条。")
+    save_state(st)
     return 1 if failed else 0
 
 
