@@ -74,7 +74,8 @@ def orca_settings():
                            for a in b.get("larkApps") or []]
         keep.append(row)
     (out / "bots.json").write_text(json.dumps(keep, ensure_ascii=False, indent=1) + "\n")
-    autos = json.loads(sh(["orca", "automations", "list", "--json"]))
+    shim = HOME / ".config/orca/linux-orca-cli-shim/orca"
+    autos = json.loads(sh([str(shim), "automations", "list", "--json"]))
     autos = autos.get("result", autos)
     (out / "automations.json").write_text(json.dumps(autos, ensure_ascii=False, indent=1) + "\n")
     lark_profiles(out)

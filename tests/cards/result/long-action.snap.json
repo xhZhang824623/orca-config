@@ -1,0 +1,51 @@
+{
+ "body": {
+  "elements": [
+   {
+    "columns": [
+     {
+      "background_style": "yellow-50",
+      "elements": [
+       {
+        "content": "👉 **待你：今天下午三点前回复「今晚」或「明早」，确认上线时间**",
+        "tag": "markdown"
+       }
+      ],
+      "padding": "6px 10px",
+      "tag": "column",
+      "vertical_spacing": "6px",
+      "weight": 1,
+      "width": "weighted"
+     }
+    ],
+    "flex_mode": "none",
+    "margin": "2px 0px",
+    "tag": "column_set"
+   },
+   {
+    "content": "<font color='grey'>DigitalSurgery · 09:29 完成</font>",
+    "tag": "markdown",
+    "text_size": "notation"
+   }
+  ],
+  "vertical_spacing": "6px"
+ },
+ "config": {
+  "summary": {
+   "content": "✅ 示例门店预约页面和消息… · 待你：今天下午三点前回复「今晚」或「明早」，确认上线时间"
+  },
+  "update_multi": true
+ },
+ "header": {
+  "subtitle": {
+   "content": "预约页面和消息提醒已在测试环境逐项核对完成，检查结果已放进今天的工作记录 · 用时 1 小时 59 分",
+   "tag": "plain_text"
+  },
+  "template": "green",
+  "title": {
+   "content": "✅ 示例门店预约页面和消息提醒上线前的最后一次…",
+   "tag": "plain_text"
+  }
+ },
+ "schema": "2.0"
+}

@@ -1,29 +1,42 @@
 #!/usr/bin/python3
 """model-policy: a quota-refused bot turn is resumed once, by one message, reported only when it worked, and
 never lost or repeated across crashes; nothing rings at night. Orca, Feishu and the bots are stubbed."""
-import os, tempfile
+import os, sqlite3, tempfile
 os.environ["XDG_STATE_HOME"] = tempfile.mkdtemp()   # before feishu-push loads: nothing touches real state
 from pathlib import Path
 BIN = Path(__file__).resolve().parents[2] / "bin"
-import importlib.machinery, importlib.util, json, tempfile, time, sys, types
-from pathlib import Path
+import importlib.machinery, importlib.util, json, time, sys
 L=importlib.machinery.SourceFileLoader("mp",str(BIN/"model-policy"))
 sp=importlib.util.spec_from_loader("mp",L); mp=importlib.util.module_from_spec(sp); L.exec_module(mp)
 now=time.time(); iso=lambda t: time.strftime('%Y-%m-%dT%H:%M:%S.000Z', time.gmtime(t))
 def setup(sender="someone (your owner)", msg="把测线页改成手机优先", tier="opus"):
     root=Path(tempfile.mkdtemp()); mp.CLAUDE_LOGS=root; mp.STATE=root/'state.json'
+    mp.fp_mod().EVENTS=root/'events.jsonl'
+    mp.ORCHESTRATION_DB=root/'mail.db'
+    with sqlite3.connect(mp.ORCHESTRATION_DB) as db:
+        db.execute('create table messages(subject text, body text, type text)')
+    fleet[:] = [bot("TeleSurgery", "telesurgery", tier)]
     d=root/'-home-nealzhang--orca-bots-telesurgery'; d.mkdir()
     lines=[{"type":"user","timestamp":iso(now-60),"message":{"content":f"[Orca: Feishu / Lark · direct message · from {sender}]\nx\n[Orca: their message]\n<<<\n{msg}\n>>>"}},
            {"type":"assistant","timestamp":iso(now-30),"message":{"model":"<synthetic>","content":[{"type":"text","text":"You've hit your limit · resets 9am (Asia/Shanghai)"}]}}]
     (d/'s1.jsonl').write_text("\n".join(json.dumps(x,ensure_ascii=False) for x in lines)+"\n")
     mp.STATE.write_text(json.dumps({"tier":tier,"scanned":now-120,"until":now+86400}))
 calls=[]; SEND_OK=[True]; MOVE_FAIL=[False]
-mp.bots=lambda:[{"name":"TeleSurgery","folder":"telesurgery","agent":"claude","launch":{"model":mp.OPUS}}]
-def move(target,why,every_bot):
-    calls.append(("move",target))
-    if MOVE_FAIL[0]: return ([],["TeleSurgery"],{})
-    return (["TeleSurgery"],[],{"TeleSurgery":("opus",target,why)} if target in("agy","codex") else {})
-mp.move=move
+fleet=[]
+def bot(name, folder, tier):
+    agent, launch=mp.LAUNCH[tier]
+    return {"id":folder,"name":name,"folder":folder,"agent":agent,"launch":launch}
+mp.bots=lambda: [dict(b) for b in fleet]
+def update(method, params):
+    assert method=="bots.update"
+    b=next(b for b in fleet if b["id"]==params["botId"])
+    calls.append(("move",b["name"]))
+    if MOVE_FAIL[0]==True or MOVE_FAIL[0]==b["name"]:
+        raise RuntimeError("stub failure")
+    if MOVE_FAIL[0]!="unchanged":
+        b.update(params["updates"])
+mp.orca_rpc=update
+mp.fp_mod().quiet_now=lambda n: False
 mp.push=lambda args:calls.append(("push",args[args.index("--title")+1])) or True
 mp.pick_agy=lambda:("gemini-4-carbon-high","ok")
 mp.quota=lambda k,n: None
@@ -32,10 +45,17 @@ def run(cmd,**k):
     calls.append(("send",cmd[cmd.index("--subject")+1],cmd[cmd.index("--body")+1]))
     r=R(); r.returncode=0 if SEND_OK[0] else 1; r.stderr="boom"; r.stdout=""; return r
 mp.subprocess.run=run
-mp.push_key=lambda n:"tele"
+
 sys.argv=["model-policy","apply"]
 def go(): calls.clear(); rc=mp.main(); return rc, list(calls)
-def check(name, ok, info=""): print("PASS" if ok else "FAIL", name, "" if ok else info)
+failures=[]
+def check(name, ok, info=""):
+    print("PASS" if ok else "FAIL", name, "" if ok else info)
+    if not ok:
+        failures.append(name)
+
+def events():
+    return [json.loads(line) for line in mp.fp_mod().EVENTS.read_text().splitlines()]
 
 setup(); rc,c=go()
 sends=[x for x in c if x[0]=="send"]
@@ -53,7 +73,30 @@ rc,c=go(); check("then done", not [x for x in c if x[0]=="send"], c)
 setup(); MOVE_FAIL[0]=True; rc,c=go()
 check("model change failed → no resume on refused model", not [x for x in c if x[0]=="send" and "额度打断" in x[1]], c)
 st=json.loads(mp.STATE.read_text()); check("kept for retry", len(st["retry"])==1, st)
+check("failed switch recorded as failure only", [e["kind"] for e in events()]==["switch-failed"])
+rc,c=go()
+check("no readings: failed move retried before waking", ("move","TeleSurgery") in c and not any(x[0]=="send" for x in c))
 MOVE_FAIL[0]=False
+rc,c=go()
+check("move recovered: one resume on actual tier", mp.tier_of(fleet[0])=="agy" and sum(x[0]=="send" and mp.NAMES["agy"] in x[2] for x in c)==1)
+
+setup(); MOVE_FAIL[0]="unchanged"; rc,c=go()
+check("successful RPC with stale tier does not wake or report a switch",
+      not any(x[0]=="send" for x in c) and not any(e["kind"]=="switch" for e in events()))
+setup(); MOVE_FAIL[0]="Assistant"; fleet.append(bot("Assistant","assistant","opus"))
+rc,c=go()
+check("partial switch: report the successful bot's actual model",
+      any(x[0]=="send" and "现在已换到 "+mp.NAMES["agy"] in x[2] for x in c)
+      and {e["kind"] for e in events()}=={"switch","switch-failed","resume"})
+MOVE_FAIL[0]=False
+rc,c=go()
+check("partial switch: only the outstanding bot moves next", ("move","Assistant") in c and ("move","TeleSurgery") not in c)
+
+setup(); fleet[0]["name"]="Juan-Assistant"
+rc,c=go()
+check("other tenant: switch and internal resume only, no quoted DM",
+      mp.tier_of(fleet[0])=="agy" and any(x[0]=="send" for x in c)
+      and any(e["kind"]=="resume" for e in events()) and ("push","额度打断，已自动续上") not in c)
 
 setup(sender="someone else"); rc,c=go()
 s=[x for x in c if x[0]=="send"]
@@ -77,29 +120,72 @@ check("night: resume still wakes bot", any(x[0]=="send" for x in c), c)
 check("night: no push at all (no switch card, no 已续上 card)", not [x for x in c if x[0]=="push"], c)
 evs=[__import__('json').loads(l)["kind"] for l in mp.fp_mod().EVENTS.read_text().splitlines()]
 check("night: events logged (resume + switch)", "resume" in evs and "switch" in evs, evs)
-# --- second review: crash safety ---
+# Kill the sender on both sides of the durable Orca write, before model-policy gets its return code.
 mp.fp_mod().quiet_now=lambda n: False
+def crash(cmd, **kwargs):
+    if accepted:
+        with sqlite3.connect(mp.ORCHESTRATION_DB) as db:
+            db.execute("insert into messages values (?,?,?)",
+                       tuple(cmd[cmd.index(k)+1] for k in ("--subject","--body","--type")))
+    raise KeyboardInterrupt("crash")
+for accepted in (True,False):
+    setup()
+    mp.subprocess.run=crash
+    try: go()
+    except KeyboardInterrupt: pass
+    st=json.loads(mp.STATE.read_text())
+    check("crash: refusal kept as pending", len(st["retry"])==1 and st["retry"][0].get("pending"), st)
+    st["retry"][0]["pending"]-=180
+    mp.STATE.write_text(json.dumps(st))
+    mp.subprocess.run=run
+    mp.fp_mod().orca_activity=lambda k,n: None if accepted else {"ts": n-60, "what":"忙", "helpers":0, "idle":False}
+    if not accepted:
+        dbpath=mp.ORCHESTRATION_DB
+        mp.ORCHESTRATION_DB=dbpath.with_name("unreadable.db")
+        rc,c=go(); st=json.loads(mp.STATE.read_text())
+        check("no mail evidence: unrelated activity cannot confirm delivery",
+              st["retry"] and not st["resumed"] and not any(x[0]=="send" for x in c))
+        mp.ORCHESTRATION_DB=dbpath
+        with sqlite3.connect(dbpath) as db:
+            db.execute("insert into messages values ('额度打断后接着做','别的任务','status')")
+    rc,c=go()
+    check("crash after acceptance: no repeat" if accepted else "crash before acceptance: exactly one retry",
+          sum(x[0]=="send" for x in c)==int(not accepted), c)
+    st=json.loads(mp.STATE.read_text())
+    check("then marked resumed", not st["retry"] and st["resumed"], st)
+# Daytime crash after Orca acceptance but before the Feishu notice.
 setup()
 real_push=mp.push
 def crash_push(args):
-    if "额度打断，已自动续上" in args: raise RuntimeError("crash after wake")
+    if "额度打断，已自动续上" in args:
+        raise RuntimeError("crash in notice")
     return True
 mp.push=crash_push
 try: go()
 except RuntimeError: pass
-st=json.loads(mp.STATE.read_text()); check("#3 crash after wake: refusal kept as pending", len(st["retry"])==1 and st["retry"][0].get("pending"), st)
 mp.push=real_push
-mp.fp_mod().orca_activity=lambda k,n: {"ts": time.time()+5, "what":"", "helpers":0, "idle":False}
-rc,c=go(); check("#3 bot journal moved after pending → no second wake", not [x for x in c if x[0]=="send"], c)
-st=json.loads(mp.STATE.read_text()); check("#3 then marked resumed", not st["retry"] and st["resumed"], st)
+rc,c=go()
+check("notice crash never repeats an accepted wake", not any(x[0]=="send" for x in c))
+
+setup()
+def timeout(cmd, **kwargs):
+    raise mp.subprocess.TimeoutExpired(cmd, 60)
+mp.subprocess.run=timeout
+rc,c=go()
+mp.subprocess.run=run
+st=json.loads(mp.STATE.read_text())
+check("timeout keeps wake pending without a success card", st["retry"][0].get("pending")
+      and ("push","额度打断，已自动续上") not in c)
+rc,c=go()
+check("recent pending wake gets a grace period", not any(x[0]=="send" for x in c))
+
 # 3 bots refused together, crash on second wake
 setup()
 root=mp.CLAUDE_LOGS
 for folder in ("digitalsurgery","assistant"):
     d=root/f'-home-nealzhang--orca-bots-{folder}'; d.mkdir()
     (d/f'{folder}.jsonl').write_text((root/'-home-nealzhang--orca-bots-telesurgery'/'s1.jsonl').read_text())
-mp.bots=lambda:[{"name":n,"folder":f,"agent":"claude","launch":{"model":mp.OPUS}} for n,f in (("TeleSurgery","telesurgery"),("DigitalSurgery","digitalsurgery"),("Assistant","assistant"))]
-mp.move=lambda target,why,every_bot:(["TeleSurgery","DigitalSurgery","Assistant"],[],{})
+fleet.extend([bot("DigitalSurgery","digitalsurgery","opus"),bot("Assistant","assistant","opus")])
 n=[0]
 def run2(cmd,**k):
     n[0]+=1
@@ -111,5 +197,9 @@ try: go()
 except KeyboardInterrupt: pass
 st=json.loads(mp.STATE.read_text())
 check("#8 crash mid-queue: the other refusals are still queued", len(st["retry"])==2 and len(st["resumed"])==1, st)
+st["retry"][0]["pending"]-=180
+mp.STATE.write_text(json.dumps(st))
 mp.subprocess.run=run
 rc,c=go(); check("#8 next run resumes the two left", len([x for x in c if x[0]=="send"])==2, c)
+
+sys.exit(bool(failures))

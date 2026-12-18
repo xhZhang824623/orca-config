@@ -208,7 +208,7 @@ def card_task(bot, questions, ts):
 
 def relay_questions(done, now, dry):
     """Orca questions a bot is stopped on: one yellow card each; Neal answers by replying 「1A 2B」 (see answers())."""
-    with qstate_lock():
+    with contextlib.nullcontext() if dry else qstate_lock():
         return _relay_questions(done, now, dry)
 
 
@@ -234,6 +234,8 @@ def _relay_questions(done, now, dry):
         if not bot["chats"]["dm"].startswith("oc_"):  # replies there cannot be read back (no user token)
             t["hint"] = "在 Orca 里点选回答（这个对话里的回复还转不过去）"
         card = fp.render_decision(bot, t, now)
+        if fp.quiet_now(time.time()):
+            continue
         if dry:
             print(f"[dry-run] {key} question card for {item[-12:]}:\n{json.dumps(card, ensure_ascii=False)[:600]}\n")
             continue
@@ -260,24 +262,36 @@ def save_qstate(state, now):
     tmp.replace(QSTATE)
 
 
-def close_card(entry, picks, by, now):
-    """Turn the yellow card green with what was chosen (picks: {question n: letter}; empty: answered in Orca)."""
+def finish_answer(state, entry, picks, now):
+    """Commit the completed answer before any more network calls. Only the silent edit can be retried."""
+    entry["closed"] = now
+    if entry.get("msg"):
+        entry["pending_edit"] = picks
+    save_qstate(state, now)
+    retry_edit(entry)
+
+
+def retry_edit(entry):
+    if "pending_edit" not in entry:
+        return
+    now = entry["closed"]
+    picks = {int(n): letter for n, letter in entry["pending_edit"].items()}
     bot = fp.BOTS[entry["bot"]]
     t = entry["t"]
     for q in t["questions"]:
         if q["n"] in picks:
             q["picked"] = picks[q["n"]]
     if picks:
-        card = fp.render_closed(bot, t, t["questions"], by, now)
-        title = f"✅ 已回答 {len(picks)} 个问题，{bot['name']} 接着做了"
+        card = fp.render_closed(bot, t, t["questions"], "你在飞书回复", now)
+        title = f"✅ 已回答 {len(picks)} 个问题"
         card["header"]["title"]["content"] = card["config"]["summary"]["content"] = title
     else:
         card = {"schema": "2.0", "config": {"update_multi": True, "summary": {"content": "✅ 已在 Orca 里回答"}},
                 "header": {"title": {"tag": "plain_text", "content": "✅ 已在 Orca 里回答"}, "template": "green",
                            "subtitle": {"tag": "plain_text", "content": bot["name"]}},
                 "body": {"elements": [fp.footer(f"{bot['name']} · {time.strftime('%H:%M', time.localtime(now))}")]}}
-    if entry.get("msg"):
-        fp.patch(bot, entry["msg"], card)
+    if fp.patch(bot, entry["msg"], card)[0]:
+        del entry["pending_edit"]
 
 
 def brief_bot(key, number, t):
@@ -303,7 +317,7 @@ def tell_bot(key, text):
 def answers(dry=False):
     """Run by status-truth every 2 minutes: Neal's reply under a relayed Orca question answers it in Orca.
     A question answered in Orca itself just turns its card green. Replies that are not answers are left alone."""
-    with qstate_lock():
+    with contextlib.nullcontext() if dry else qstate_lock():
         return _answers(dry)
 
 
@@ -341,14 +355,17 @@ def _answers(dry):
             e["used"] = list(e["told"])
     used = {mid for e in state.values() for mid in e.get("used", [])}  # a message answers one card, once
     rc = 0
-    quiet = fp.quiet_now(now)
+    # Retiring or answering a sibling card during this pass cannot disambiguate an earlier message.
+    counts = {key: open_cards_in_dm(key, state)
+              for key in {e["bot"] for e in state.values() if not e.get("closed")}}
     for item, e in list(state.items()):
         if e.get("closed"):
+            if not dry:
+                retry_edit(e)
             continue
         if item not in waiting:
             if not dry:
-                close_card(e, {}, "", now)
-                e["closed"] = now
+                finish_answer(state, e, {}, now)
             continue
         if e.get("rev") != waiting[item]["revision"]:
             # the question changed since the card (or the card predates revisions): its letters may now mean other
@@ -358,7 +375,7 @@ def _answers(dry):
                 state[f"{item}#r{e.get('rev')}"] = dict(e, closed=now)
                 del state[item]
             continue
-        crowded, card_pos = None, None
+        crowded = counts[e["bot"]]
         msgs = fp.dm_messages(e["bot"], e["sent"] - 60) or []
         card_pos = next((int(m.get("message_position") or 0) for m in msgs if m.get("message_id") == e.get("msg")), None)
         for m in msgs:
@@ -369,16 +386,13 @@ def _answers(dry):
                 continue  # a reply to some other card or message
             if not m.get("reply_to") and (card_pos is None or int(m.get("message_position") or 0) <= card_pos):
                 continue  # a bare answer counts only when it came after this card (positions order the chat)
-            # at night only answer feedback to a message Neal sent in the last 10 minutes (he is awake right now)
-            speak = not quiet or now - fp.msg_time(m) < 10 * 60
             text = re.sub(r"<[^>]+>", "", m.get("content") or "").strip()
             attempt = bool(re.fullmatch(r"(\d\s*[A-Za-z][\s,，、;；]*)+|[A-Za-z]|(都|全部)?按(推荐|建议).{0,2}", text))
             if not attempt:
                 continue  # an ordinary message, not an answer
             if not m.get("reply_to"):
-                crowded = open_cards_in_dm(e["bot"], state) if crowded is None else crowded
                 if crowded > 1:  # 「1A」 with several cards open: only a reply to this card counts
-                    if not dry and speak:
+                    if not dry and not fp.quiet_now(time.time()):
                         fp.ping(fp.BOTS[e["bot"]], mid, f"这里有 {crowded} 张问题卡在等你，长按要答的那张卡点「回复」再写")
                     used.add(mid)
                     e.setdefault("used", []).append(mid)
@@ -386,7 +400,7 @@ def _answers(dry):
             try:
                 picks = oa.parse(text, waiting[item]["questions"])
             except SystemExit as err:
-                if not dry and speak:  # say what is missing, once per message
+                if not dry and not fp.quiet_now(time.time()):  # say what is missing, once per message
                     fp.ping(fp.BOTS[e["bot"]], mid, f"{err}，补全后再回一次（如「1A 2A 3A 4A」）")
                 used.add(mid)
                 e.setdefault("used", []).append(mid)
@@ -402,22 +416,21 @@ def _answers(dry):
                 oa.answer(e["session"], item, text, revision=e.get("rev"))
             except oa.Changed:
                 fp.patch(fp.BOTS[e["bot"]], e["msg"], changed_card(e, now))
-                if speak:
-                    fp.ping(fp.BOTS[e["bot"]], mid, "这个问题在 Orca 里改过了，没按旧卡回答；新卡马上发到下面")
+                if not fp.quiet_now(time.time()):
+                    fp.ping(fp.BOTS[e["bot"]], mid, "问题改过了，旧卡上的答案没提交。请等新卡再回复")
                 state[f"{item}#r{e.get('rev')}"] = dict(e, closed=now)  # keeps its used messages
                 del state[item]  # the next relay run sends the new version
                 break
-            except SystemExit as err:
-                if speak:
-                    fp.ping(fp.BOTS[e["bot"]], mid, f"没能替你在 Orca 里回答：{str(err)[:60]}，请在 Orca 里点选")
+            except SystemExit:
+                if not fp.quiet_now(time.time()):
+                    fp.ping(fp.BOTS[e["bot"]], mid, "没能提交答案，请在原来的提问框里点选")
                 rc = 1
                 break
-            close_card(e, letters, "你在飞书回复", now)
+            finish_answer(state, e, letters, now)
             tell_bot(e["bot"], text)
-            if not quiet:  # at night the card turning green (a silent edit) is the answer
-                fp.ping(fp.BOTS[e["bot"]], mid, "✅ 已替你在 Orca 里回答，bot 接着做了")
+            if not fp.quiet_now(time.time()):
+                fp.ping(fp.BOTS[e["bot"]], mid, "✅ 已提交答案")
             fp.note_event("answered", e["bot"], "你在飞书回的答案已替你在 Orca 里答掉")
-            e["closed"] = now
             break
     if not dry:
         save_qstate(state, now)
@@ -470,6 +483,8 @@ def main():
         bot = fp.BOTS[key]
         t = card_item(bot, number, title, question, ts)
         card = fp.render_decision(bot, t, now)
+        if fp.quiet_now(time.time()):
+            continue
         if dry:
             print(f"[dry-run] {key} #{number}: {title}\n{json.dumps(card, ensure_ascii=False)[:600]}\n")
             continue

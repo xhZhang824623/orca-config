@@ -12,6 +12,7 @@ Usage:
 """
 import json
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -22,6 +23,8 @@ NAMES = {"assistant": "Assistant", "ds": "DigitalSurgery", "tele": "TeleSurgery"
          "juan": "Juan-Assistant"}
 # kind -> how a group of them reads; n = count, who = bots involved
 WORDS = {
+    "relay-round-failed": lambda n, who: f"接力失败 {n} 次",
+    "switch-failed": lambda n, who: f"切换失败 {n} 次",
     "resume": lambda n, who: f"额度打断 {n} 次，{'都' if n > 1 else ''}已自动续上（{who}）",
     "switch": lambda n, who: f"模型切换 {n} 次",
     "relay": lambda n, who: f"{n} 个卡在 Orca 的问题转到了飞书（{who}）",
@@ -30,7 +33,8 @@ WORDS = {
     "false-alarm": lambda n, who: f"Orca {n} 次说额度用完，其实没有，不用管（{who}）",
     "relay-round": lambda n, who: f"长任务停下 {n} 次，Codex 接着做了",
 }
-ORDER = ("resume", "switch", "relay-round", "relay", "answered", "corrected", "false-alarm")
+ORDER = ("relay-round-failed", "switch-failed", "resume", "switch", "relay-round", "relay", "answered",
+         "corrected", "false-alarm")
 
 
 def window_start(now):
@@ -55,12 +59,25 @@ def events(since, until):
     return out
 
 
+def outcome(e):
+    """Older writers put the result only in the description."""
+    kind, text = e.get("kind"), e.get("text") or ""
+    if kind == "relay-round" and re.search(r"（(?:timed out|exit (?!0）)-?\d+)）$", text):
+        return "relay-round-failed"
+    if kind == "switch" and re.search(r"(?<!\d)0 个 bot 已", text):
+        return "switch-failed"
+    return kind
+
+
 def line(evs, cap=120):
     """One line, at most `cap` characters: the bots' names go first when it is too long."""
+    groups = {}
+    for event in evs:
+        groups.setdefault(outcome(event), []).append(event)
     for named in (True, False):
         parts = []
         for kind in ORDER:
-            group = [e for e in evs if e.get("kind") == kind]
+            group = groups.get(kind)
             if not group:
                 continue
             who = "、".join(dict.fromkeys(NAMES.get(e.get("bot"), e.get("bot") or "?") for e in group))

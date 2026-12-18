@@ -12,8 +12,7 @@ Each run (status-truth.timer, every 2 minutes):
      A real limit, or quota that cannot be read, gets no reply (the card may be true; model-policy handles limits).
   2. answers: Neal's reply 「1A 2B」 under a relayed Orca question card answers it in Orca (needs-you-relay).
   3. heartbeat: `feishu-push --heartbeat` (open progress cards say the bot still works; silent edits).
-Juan-Assistant's chat is in Juan's own tenant and is not read. Replies go out in quiet hours too: they correct
-a card that has just arrived.
+Juan-Assistant's chat is in Juan's own tenant and is not read. During quiet hours only the brief records corrections.
 
 Usage: status-truth [--dry-run]
 """
@@ -110,12 +109,15 @@ def main():
             if not text:
                 seen[mid] = now
                 continue
-            if dry:
-                print(f"[dry-run] reply under {mid}:\n{text}\n")
-                continue
-            if fp.quiet_now(now):  # no reply ringing at night: the morning brief's 🌙 line says it was false
+            if fp.quiet_now(time.time()):
+                if dry:
+                    print(f"[dry-run] quiet hours, event only for {mid}")
+                    continue
                 seen[mid] = now
                 fp.note_event("false-alarm", key, "夜里 Orca 说额度用完，其实没有")
+                continue
+            if dry:
+                print(f"[dry-run] reply under {mid}:\n{text}\n")
                 continue
             _, err = fp.lark(["--profile", bot["profile"], "im", "+messages-reply", "--as", "bot", "--message-id", mid,
                               "--text", text, "--idempotency-key", f"st-{mid}"[:50]])

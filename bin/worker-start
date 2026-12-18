@@ -84,9 +84,12 @@ def main():
                       "等 Gemini 额度重置或出决策卡问 Neal；赛马就少这一路。", file=sys.stderr)
                 return 3
             extra = ["--model", model]
-    cmd = ["orca", "orchestration", "worker-start", *args, *extra]  # selfcheck: orca from Orca terminals only
+    shim = Path.home() / ".config/orca/linux-orca-cli-shim/orca"
+    if not shim.is_file() or not os.access(shim, os.X_OK):
+        sys.exit("worker-start: Orca CLI shim missing or not executable")
+    cmd = [str(shim), "orchestration", "worker-start", *args, *extra]
     print("worker-start: " + " ".join(extra or ["(model unchanged)"]), file=sys.stderr)
-    os.execvp(cmd[0], cmd)
+    os.execv(cmd[0], cmd)
 
 
 if __name__ == "__main__":

@@ -31,10 +31,12 @@ Usage:
   model-policy pick               # Claude model for a Claude worker, e.g. "claude-fable-5-2 high" (worker-start)
   model-policy pick antigravity   # "gemini-4-carbon-high" / "gemini-4-neon-xhigh" / "codex" (worker-start)
 """
+import hashlib
 import importlib.machinery
 import importlib.util
 import json
 import re
+import sqlite3
 import subprocess
 import sys
 import time
@@ -43,6 +45,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 READINGS = Path.home() / ".config/orca/orca-usage-readings.json"
+ORCHESTRATION_DB = Path.home() / ".config/orca/orchestration.db"
 PROFILE_STATE = Path.home() / ".config/orca/profiles/local-default/profile-state.db"
 CLAUDE_LOGS = Path.home() / ".claude/projects"
 STATE = Path.home() / ".orca/model-policy.json"
@@ -149,6 +152,8 @@ def agy_usage():
         usage[key] = (float(cols[2].rstrip("%")), reset)
     if not usage:
         return None
+    if DRY_RUN:
+        return usage
     AGY_CACHE.parent.mkdir(parents=True, exist_ok=True)
     AGY_CACHE.write_text(json.dumps({"at": time.time(), "usage": usage}))
     return usage
@@ -302,26 +307,31 @@ def handover_text(old, new, why):
 def wake(name, subject, body):
     """One orchestration message to a bot; True only when Orca took it."""
     if DRY_RUN:
-        print(f"[dry-run] {subject} -> {name}: {body}")
+        print(f"[dry-run] {subject} -> {name}")
         return True
     try:
         r = subprocess.run([ORCA_CLI, "orchestration", "send", "--to", f"bot:{name}", "--type", "status",
                             "--subject", subject, "--body", body], capture_output=True, text=True, timeout=60)
-    except (OSError, subprocess.SubprocessError) as e:
-        print(f"{name}: wake failed: {e}", file=sys.stderr)
+    except subprocess.TimeoutExpired:
+        print(f"{name}: wake timed out, delivery unknown", file=sys.stderr)
+        return None
+    except (OSError, subprocess.SubprocessError):
+        print(f"{name}: wake failed", file=sys.stderr)
         return False
     if r.returncode:
         print(f"{name}: wake failed: {(r.stderr or r.stdout).strip()[:200]}", file=sys.stderr)
     return r.returncode == 0
 
 
-def move(target, why, every_bot):
+def move(target, why, every_bot, only=None):
     """Put bots on `target`. every_bot: all bots (going back to Fable); otherwise only the bots the change is
     about (on Fable for opus; on Claude for agy/codex; on agy/codex when swapping between those two)."""
     agent, launch = LAUNCH[target]
     moved, failed, handed = [], [], {}   # handed: bots on a new Agent, which need a hand-over note (sent by main)
     for b in bots():
         cur = tier_of(b)
+        if only is not None and b["name"] not in only:
+            continue
         if cur == target:
             continue
         if not every_bot:
@@ -341,10 +351,34 @@ def move(target, why, every_bot):
             print(f"{b['name']}: failed: {e}", file=sys.stderr)
             continue
         moved.append(b["name"])
-        print(f"{b['name']}: {cur} -> {target} ({why})")
         if b.get("agent") != agent:
             handed[b["name"]] = (cur, target, why)
+    if moved and not DRY_RUN:
+        actual = {b["name"]: tier_of(b) for b in bots()}
+        for name in list(moved):
+            if actual.get(name) != target:
+                moved.remove(name)
+                handed.pop(name, None)
+                failed.append(name)
+                print(f"{name}: model change not confirmed", file=sys.stderr)
+            else:
+                print(f"{name}: switched to {target} ({why})")
     return moved, failed, handed
+
+
+def wake_recorded(subject):
+    """The exact per-refusal status message is evidence of acceptance. A heartbeat is not."""
+    if not subject:  # older pending entries have no correlation identifier
+        return None
+    try:
+        db = sqlite3.connect(f"file:{ORCHESTRATION_DB}?mode=ro", uri=True, timeout=5)
+        try:
+            return db.execute("SELECT 1 FROM messages WHERE type='status' AND subject=? LIMIT 1",
+                              (subject,)).fetchone() is not None
+        finally:
+            db.close()
+    except sqlite3.Error:
+        return None
 
 
 def resume_after_refusal(r, name, now_tier, handover=""):
@@ -360,18 +394,42 @@ def resume_after_refusal(r, name, now_tier, handover=""):
             + (f"当时在处理 Neal 的这条消息（按原消息的全部要求做，包括其中的限制）：\n> {asked}" if asked else
                "当时在处理的是后台任务（自动任务、worker 回报或交接），按 NOW.md 和实时卡片接着做。")
             + "\n做完照常汇报；不用回复这条。")
-    if not wake(name, "额度打断后接着做", body):
-        return False
+    return wake(name, r["wake_subject"], body)
+
+
+def report_resume(r, name, now_tier):
     key = push_key(name)
     if not DRY_RUN:
         fp_mod().note_event("resume", key or name, f"{hm(r['at'])} 被额度打断，已换到 {SHORT.get(now_tier, now_tier)} 自动续上")
-    if key and r["asked"] and not fp_mod().quiet_now(time.time()):  # at night: the 🌙 line, not a card at 08:30
-        where = "" if r["asked"][0].strip() == "direct message" else "（原消息在群里）"
-        short = full if len(full) <= 60 else full[:59] + "…"
-        push(["--as", key, "--to", "dm", "--title", "额度打断，已自动续上",
-              "--text", f"{hm(r['at'])} 你发的这条处理到一半被额度打断{where}：\n> {short}\n\n"
-                        f"已换到 {NAMES.get(now_tier, now_tier)} 并自动接着做，**不用重发**。"])
-    return True
+    if not key or fp_mod().BOTS[key].get("other_tenant") or not r["asked"] or fp_mod().quiet_now(time.time()):
+        return
+    where = "" if r["asked"][0].strip() == "direct message" else "（原消息在群里）"
+    full = " ".join(r["asked"][1].split())
+    short = full if len(full) <= 60 else full[:59] + "…"
+    push(["--as", key, "--to", "dm", "--title", "额度打断，已自动续上",
+          "--text", f"{hm(r['at'])} 你发的这条消息处理到一半时额度用完了{where}。\n> {short}\n\n"
+                    "已换好模型接着做，**不用重发**。"])
+
+
+def report_move(moved, failed, target, until):
+    if not (moved or failed):
+        return
+    parts = []
+    if moved:
+        parts.append(f"{len(moved)} 个助手已换好模型。")
+        if not DRY_RUN:
+            fp_mod().note_event("switch", "assistant", f"{parts[-1]} {SHORT[target]}")
+    if failed:
+        parts.append(f"{len(failed)} 个助手没能换好模型，稍后再试。")
+        if not DRY_RUN:
+            fp_mod().note_event("switch-failed", "assistant", parts[-1])
+    if moved and target != "fable" and until:
+        parts.append(f"预计 {hm(until)} 额度重置后自动切回。")
+    if moved and target in ("agy", "codex"):
+        parts.append("群里已有的话题仍用原来的模型，新问题请另开话题。")
+    if not fp_mod().quiet_now(time.time()):
+        push(["--as", "assistant", "--to", "dm", "--title", "模型切换还没完成" if failed else "已换好模型",
+              "--text", "".join(parts)])
 
 
 def save_state(st):
@@ -416,17 +474,21 @@ def main():
     # 2. refusals since the last run (first run: from now, so old refusals are not re-reported)
     since = state.get("scanned", now)
     hits = refusals(since, now)
-    fable_hit = [h for h in hits if h["kind"] == "fable"]
-    claude_hit = [h for h in hits if h["kind"] == "claude"]
+    retry = state.get("retry") or []
+    # Old queues did not store their target. Recover the refusal signal once when upgrading.
+    signals = hits + [h for h in retry if not h.get("target") and not h.get("pending")
+                      and (not h.get("reset") or now < h["reset"])]
+    fable_hit = [h for h in signals if h["kind"] == "fable"]
+    claude_hit = [h for h in signals if h["kind"] == "claude"]
 
     # 1 + 2 -> the tier this run wants
     until = state.get("until")
     if tier != "fable" and not until and fable and fable.get("reset"):
         until = fable["reset"]                     # state from the old policy: it never stored one
-    want, why = tier, state.get("why", "")
-    if tier != "fable" and until and now >= until:
+    want, why = state.get("move_target", tier), state.get("why", "")
+    if want != "fable" and until and now >= until:
         want, why, until = "fable", f"额度已在 {hm(until)} 重置", None
-    elif tier != "fable" and not until and fable and fable["pct"] < 90 and not low(week):
+    elif want != "fable" and not until and fable and fable["pct"] < 90 and not low(week) and not retry:
         want, why = "fable", f"Fable 周额度回到 {fable['pct']}%"
     claude_out = claude_hit or low(week)
     if claude_out:
@@ -437,9 +499,8 @@ def main():
         if want == "codex":
             why += "，AGY 额度也不够"
         until = max([h["reset"] for h in claude_hit if h["reset"]] + [q.get("reset") or 0, until or 0]) or None
-    elif tier in ("agy", "codex"):
-        if want != "fable":                        # still out of Claude: keep the best of agy / codex
-            want = "agy" if pick_agy()[0] != "codex" else "codex"
+    elif want in ("agy", "codex"):
+        want = "agy" if pick_agy()[0] != "codex" else "codex"
     elif fable_hit or low(fable):
         if want == "fable":
             q = fable or {}
@@ -448,67 +509,76 @@ def main():
                    else f"Fable 周额度 {trend(q)}")
             until = max([h["reset"] for h in fable_hit if h["reset"]] + [q.get("reset") or 0, until or 0]) or None
 
-    # 3. move the bots when the tier changes
-    failed, handed = [], {}
+    # A partial switch leaves the global tier unchanged. Keep the target until every move is verified.
+    moved, failed, handed = [], [], {}
     if want != tier:
         moved, failed, handed = move(want, why, every_bot=(want == "fable"))
-        if want == "fable":
-            text = f"{why}，{len(moved)} 个 bot 已全部切回 Claude Fable 5.2。"
-        else:
-            text = (f"{why}，{len(moved)} 个 bot 已切到 {NAMES[want]}，"
-                    f"{hm(until)} 额度重置后自动切回 Fable。")
-            if want in ("agy", "codex"):
-                text += "\n换了 Agent 的 bot 看不到之前的对话，已各自收到交接说明。飞书里已有的话题串仍走原 Agent，新问题请新开话题。"
-        if failed:
-            text += f"\n**没切成功：{'、'.join(failed)}**，下一轮会再试。"
-        if not DRY_RUN:
-            fp_mod().note_event("switch", "assistant", text.split("\n")[0][:80])
-        if not fp_mod().quiet_now(now):  # at night nothing for Neal to do: the brief's 🌙 line reports it
-            push(["--as", "assistant", "--to", "dm",
-                  "--title", "额度切换：已切回 Fable" if want == "fable" else f"额度切换：bot 改用 {SHORT[want]}",
-                  "--text", text])
+    elif retry or hits:
+        # A failed or manually reverted bot may still be on the refused model.
+        folders = {h["folder"] for h in retry + hits if not h.get("pending")}
+        only = {b["name"] for b in bots() if b["folder"] in folders and tier_of(b) != want}
+        if only:
+            moved, failed, handed = move(want, why, every_bot=True, only=only)
+    report_move(moved, failed, want, until)
 
-    # every refused turn is continued on the new model: one wake per bot session. The whole outstanding queue is
-    # saved before the first wake (a crash loses nothing), each wake is marked pending first, and a pending wake
-    # found after a crash counts as delivered when the bot's Orca journal moved after it (no second wake)
-    new_tier = tier if failed and want != tier else want
+    new_tier = tier if failed else want
     st = {"tier": new_tier, "why": why, "until": until, "scanned": now, "at": now,
           "model": OPUS if new_tier != "fable" else FABLE,
           "resumed": {k: v for k, v in (state.get("resumed") or {}).items() if now - v < 7 * 86400}}
-    names = {b["folder"]: b["name"] for b in bots()} if ((state.get("retry") or hits) or handed) else {}
+    if failed:
+        st["move_target"] = want
+    actual = {b["folder"]: (b["name"], tier_of(b)) for b in bots()} if retry or hits else {}
     queue, seen = [], set()
-    for h in sorted((state.get("retry") or []) + hits, key=lambda x: x["at"], reverse=True):
+    for h in sorted(retry + hits, key=lambda x: x["at"], reverse=True):
         rid = f"{h['session']}:{h['at']}"
-        if h["session"] in seen or rid in st["resumed"] or not names.get(h["folder"]):
-            continue  # a session's latest refusal says what it was doing
+        if h["session"] in seen or rid in st["resumed"] or h["folder"] not in actual:
+            continue
         seen.add(h["session"])
+        name, _ = actual[h["folder"]]
+        if not h.get("pending"):
+            h["target"] = want
+        if name in handed:
+            h["handover"] = handover_text(*handed.pop(name))
         queue.append(h)
     st["retry"] = queue
     save_state(st)
     for h in list(queue):
-        rid, name = f"{h['session']}:{h['at']}", names[h["folder"]]
+        rid = f"{h['session']}:{h['at']}"
+        name, current = actual[h["folder"]]
         if h.get("pending"):
-            act = fp_mod().orca_activity(push_key(name) or "", now) if push_key(name) else None
-            if act and act["ts"] > h["pending"]:
+            accepted = wake_recorded(h.get("wake_subject"))
+            if accepted is None or (not accepted and now - h["pending"] < 60):
+                print(f"{name}: waiting for wake confirmation", file=sys.stderr)
+                continue
+            if accepted:
                 st["resumed"][rid] = h["pending"]
                 queue.remove(h)
                 save_state(st)
+                if not DRY_RUN:
+                    fp_mod().note_event("resume", push_key(name) or name, "已核对接力消息，任务已续上")
                 continue
             h.pop("pending")
-        if name in failed:
-            continue  # its model change failed: resumed on a later run, after the change worked
-        h["pending"] = now
+            h["target"] = want
+        if name in failed or (current != h["target"] and not (DRY_RUN and name in moved)):
+            continue
+        token = hashlib.sha256(f"{name}:{rid}".encode()).hexdigest()[:24]
+        h["wake_subject"] = f"额度打断后接着做 · {token}"
+        h["pending"] = time.time()
         save_state(st)
-        note = handover_text(*handed.pop(name)) if name in handed else ""
-        if resume_after_refusal(h, name, new_tier, note):
-            st["resumed"][rid] = now
+        sent = resume_after_refusal(h, name, h["target"], h.get("handover", ""))
+        if sent is None:  # a timeout may still have reached Orca
+            continue
+        if sent:
+            st["resumed"][rid] = h["pending"]
             queue.remove(h)
+            save_state(st)
+            report_resume(h, name, h["target"])
         else:
             h.pop("pending", None)
             h["tries"] = h.get("tries", 0) + 1
             if h["tries"] >= 3:
                 queue.remove(h)
-        save_state(st)
+            save_state(st)
     for name, (old, new, why_) in handed.items():  # moved bots with no refused turn: the hand-over alone
         wake(name, "模型切换交接", handover_text(old, new, why_) + "不用回复这条。")
     save_state(st)

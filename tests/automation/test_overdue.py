@@ -11,6 +11,7 @@ L=importlib.machinery.SourceFileLoader("fp",str(BIN/"feishu-push"))
 sp=importlib.util.spec_from_loader("fp",L); fp=importlib.util.module_from_spec(sp); L.exec_module(fp)
 root=Path(tempfile.mkdtemp()); fp.STATE_DIR=root/'tasks'; fp.STATE_DIR.mkdir()
 calls=[]
+publish=fp.publish
 fp.publish=lambda bot,t,now,path: calls.append(("publish",fp.late_look(t,now)[1])) or True
 fp.ping=lambda bot,mid,text: calls.append(("ping",text[:30]))
 fp.quiet_now=lambda n: False
@@ -42,3 +43,49 @@ c.commit(); fp.ORCA_DB=db
 def ev(age): c.execute("delete from journal_events"); c.execute("insert into journal_events values('s1',?)",((now-age)*1000,)); c.commit()
 ev(300); a=fp.orca_activity('assistant',now); ok("running tool, journal 5 min old → active now", a and a["ts"]>=now-61 and a["what"])
 ev(4000); a=fp.orca_activity('assistant',now); ok("running tool, journal 67 min old → not invented", a and a["ts"]<=now-3999 and not a["what"])
+
+# Cards already flagged by an older version must never be sent again by migration.
+import contextlib, io
+fp.publish=publish
+fp.icon_keys=lambda bot: {"version":fp.ICON_VERSION, **{k:"img_test" for k in fp.STEP_MARKS}}
+fp.send=lambda *a,**kw: calls.append(("send",)) or ({"message_id":"new"},"")
+def legacy():
+    p.unlink()
+    put(overdue_pinged=now-900)
+    calls.clear()
+legacy()
+fp.DRY_RUN=True
+log=io.StringIO()
+with contextlib.redirect_stdout(log):
+    fp.reap()
+ok("dry run shows edit-only migration", "edit-only" in log.getvalue() and not calls)
+fp.DRY_RUN=False
+fp.patch=lambda *a: calls.append(("patch",)) or (False,"deleted")
+fp.reap(); fp.reap()
+ok("deleted legacy card: one patch, no replacements", calls==[("patch",)] and
+   json.loads(p.read_text()).get("overdue_missing")=="om_x")
+legacy()
+fp.patch=lambda *a: calls.append(("patch",)) or (len(calls)>1,"network")
+fp.reap(); fp.reap(); fp.reap()
+ok("transient failure: retry only the edit", calls==[("patch",),("patch",)])
+
+# A slow edit may finish at 23:00. The default warning stays for the next daytime reap.
+legacy()
+put(overdue_pinged=None)
+fp.patch=lambda *a: calls.append(("patch",)) or (True,"")
+fp.quiet_now=lambda n: bool(calls)
+fp.reap()
+ok("23:00 during edit: no late ping", calls==[("patch",)])
+fp.quiet_now=lambda n: False
+fp.reap(); fp.reap()
+ok("next daytime reap warns once", sum(c[0]=="ping" for c in calls)==1)
+
+# The other tenant must also stay out of automated edits and held releases.
+calls.clear()
+p.rename(fp.STATE_DIR/"juan__t1.json")
+fp.bot_activity=lambda *a: calls.append(("activity",)) or None
+fp.heartbeat()
+held=root/"held.json"
+held.write_text(json.dumps({"bot":"juan","chat":"oc_test","card":{}}))
+fp.flush_one(held)
+ok("other tenant: no heartbeat or held release", not calls and held.exists())

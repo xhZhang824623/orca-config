@@ -57,7 +57,7 @@ msgs({"content":"1A 2A 3A 4A","message_id":"m6"})
 case("two cards open, bare answer → ask to reply under card, nothing answered", lambda c: [x[0] for x in c]==["ping"] and "长按" in c[0][2])
 reset({"other":{"bot":"tele","session":"s2","msg":"om_card2","sent":now-200,"t":t,"rev":1}})
 msgs({"content":"1A 2A 3A 4A","message_id":"m7","reply_to":"om_card2"})
-case("two cards, reply under the second → only second answered", lambda c: sum(1 for x in c if x[0]=="answer")==1 and ("patch","✅ 已回答 4 个问题，TeleSurgery 接着做了") in c)
+case("two cards, reply under the second → only second answered", lambda c: sum(1 for x in c if x[0]=="answer")==1 and ("patch","✅ 已回答 4 个问题") in c)
 st=json.loads(r.QSTATE.read_text()); print("   first still open:", not st[row[1]].get("closed"), "second closed:", bool(st["other"].get("closed")))
 r.oa.pending=lambda session=None:[{"session":row[0],"item":row[1],"revision":PENDING_REV[0],"single":False,"questions":qs}]
 # decision card from feishu-push open in same chat
@@ -99,7 +99,41 @@ case("#12 night: answered silently (green card, no ping)", lambda c: any(x[0]=="
 reset(); msgs({"content":"1A 2B","message_id":"m13","create_time":"2026-12-18 00:00"})
 case("#12 night: partial answer from long ago → no ping", lambda c: c==[])
 reset(); msgs({"content":"1A 2B","message_id":"m14"})
-case("#12 night: partial answer just now → hint (he is awake)", lambda c: [x[0] for x in c]==["ping"])
-r.fp.quiet_now=lambda n: False
+case("night: recent partial answer stays quiet", lambda c: c==[])
+for failure in (r.oa.Changed, SystemExit):
+    def refuse(*args, **kwargs):
+        raise failure("测试")
+    r.oa.answer=refuse
+    reset(); msgs({"content":"都按推荐","message_id":"recent"})
+    case("night: no ping on "+failure.__name__, lambda c: not any(x[0]=="ping" for x in c))
+r.oa.answer=ans
+reset(); msgs({"content":"都按推荐","message_id":"cross"})
+r.fp.quiet_now=lambda n: any(x[0]=="answer" for x in calls)
+case("quiet hours start during answer: silent success", lambda c: any(x[0]=="answer" for x in c)
+     and not any(x[0]=="ping" for x in c))
+
+r.fp.quiet_now=lambda n: True
+def flaky(bot, mid, card):
+    calls.append(("edit",card["header"]["template"]))
+    return (calls.count(("edit","green"))>1, "network")
+r.fp.patch=flaky
+reset(); msgs({"content":"都按推荐","message_id":"retry"})
+r.answers(); r.answers(); r.answers()
+case("after success retry only the failed green edit", lambda c: [x[0] for x in c].count("answer")==1
+     and [x[0] for x in c].count("tell")==1 and c.count(("edit","green"))==2 and not any(x[0]=="ping" for x in c))
+r.fp.patch=lambda *args: (True,"")
+r.oa.pending=lambda session=None:[{"session":"s1","item":"item-1","revision":2,"questions":qs},
+                                 {"session":"s2","item":"other","revision":1,"questions":qs}]
+for night,reverse in itertools.product((False,True),repeat=2):
+    r.fp.quiet_now=lambda n: night
+    reset({"other":{"bot":"tele","session":"s2","msg":"om_card2","sent":now-200,"t":t,"rev":1}})
+    if reverse:
+        st=json.loads(r.QSTATE.read_text())
+        r.QSTATE.write_text(json.dumps(dict(reversed(list(st.items())))))
+    msgs({"content":"都按推荐","message_id":"ambiguous"})
+    r.answers()
+    case(f"changed sibling, reverse={reverse}, night={night}: ambiguous once", lambda c:
+         [x[0] for x in c]==([] if night else ["ping"]) and
+         "ambiguous" in json.loads(r.QSTATE.read_text())["other"].get("used",[]))
 
 sys.exit(1 if FAILS else 0)

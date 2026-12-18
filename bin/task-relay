@@ -19,6 +19,7 @@ what may and may not be done (Codex runs with workspace-write in --cwd plus the 
 sends unless the brief allows them). A relay round appends '### … (Codex, HH:MM)' to the journal. While a round
 runs, STATE/NAME.relaying exists: an agent coming back checks it before touching the work.
 """
+import contextlib
 import fcntl
 import json
 import os
@@ -92,15 +93,30 @@ def finished(t):
         return False
 
 
+@contextlib.contextmanager
+def registration_lock():
+    """Only held for registration changes, never while running a relay agent (which may call done)."""
+    with (STATE / ".registration.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
 def check(dry):
     start = time.time()
-    for f, t in tasks():
-        name, now = f.stem, time.time()
-        if now >= t["until"] or finished(t):
-            print(f"{name}: {'finished' if now < t['until'] else 'past its end time'}, removed")
-            if not dry:
-                f.unlink(missing_ok=True)
-            continue
+    for f, _ in tasks():
+        name = f.stem
+        with contextlib.nullcontext() if dry else registration_lock():
+            try:
+                t = json.loads(f.read_text())
+            except (OSError, ValueError):
+                continue
+            now = time.time()
+            if now >= t["until"] or finished(t):
+                reason = "finished" if now < t["until"] else "past its end time"
+                print(f"{name}: {reason}, {'would remove' if dry else 'removed'}")
+                if not dry:
+                    f.unlink(missing_ok=True)
+                continue
         age = quiet_for(t, now)
         if age is None:
             print(f"{name}: journal missing ({t['journal']})", file=sys.stderr)
@@ -112,7 +128,10 @@ def check(dry):
         if left < 5 * 60:
             print(f"{name}: stale, but this run's time is used up; next run")
             continue
-        lock = open(STATE / f"{name}.lock", "w")
+        if dry:
+            print(f"[dry-run] {name}: quiet {int(age)}s: would run {AGENT} exec -C {t['cwd']} …")
+            continue
+        lock = open(STATE / f"{name}.lock", "a")
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
@@ -140,9 +159,6 @@ def check(dry):
         for d in t.get("add_dirs") or []:
             cmd += ["--add-dir", d]
         cmd += ["-o", str(STATE / f"{name}-last.txt"), prompt]
-        if dry:
-            print(f"[dry-run] {name}: quiet {int(age)}s: would run {' '.join(cmd[:4])} …")
-            continue
         timeout = max(60, min(ROUND_MAX, t["until"] - now, left - 60))
         marker = STATE / f"{name}.relaying"
         marker.write_text(json.dumps({"since": now, "pid": os.getpid(), "timeout": timeout}))
@@ -154,14 +170,18 @@ def check(dry):
             result = f"exit {r.returncode}"
         except subprocess.TimeoutExpired:
             result = "timed out"
+        except OSError:
+            result = "could not start"
         finally:
             marker.unlink(missing_ok=True)
         with open(t["journal"], "a") as j:
             j.write(f"{time.strftime('%H:%M')} task-relay: Codex round finished ({result})\n")
+        success = result == "exit 0"
         try:
             with (Path.home() / ".local/state/partner-events.jsonl").open("a") as ev:
-                ev.write(json.dumps({"at": time.time(), "kind": "relay-round", "bot": name,
-                                     "text": f"「{name}」停了 {int(age // 60)} 分钟，Codex 接着做了一轮（{result}）"},
+                ev.write(json.dumps({"at": time.time(), "bot": name,
+                                     "kind": "relay-round" if success else "relay-round-failed",
+                                     "text": f"「{name}」接力{'完成' if success else '失败'}（{result}）"},
                                     ensure_ascii=False) + "\n")
         except OSError:
             pass
@@ -172,7 +192,8 @@ def check(dry):
 def main():
     a = sys.argv[1:]
     cmd = a[0] if a else "list"
-    STATE.mkdir(parents=True, exist_ok=True)
+    if cmd != "check":
+        STATE.mkdir(parents=True, exist_ok=True)
     if cmd == "add" and len(a) > 1:
         now = time.time()
         need = {k: opt(a, k) for k in ("--journal", "--brief", "--cwd", "--until")}
@@ -186,16 +207,22 @@ def main():
              "stale": parse_span(opt(a, "--stale", "25m")), "add_dirs": opt(a, "--add-dir", many=True),
              "watch": [str(Path(w).resolve()) for w in opt(a, "--watch", many=True)],
              "added": now}
-        (STATE / f"{a[1]}.json").write_text(json.dumps(t, ensure_ascii=False, indent=1))
+        with registration_lock():
+            path = STATE / f"{a[1]}.json"
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(t, ensure_ascii=False, indent=1))
+            tmp.replace(path)
         print(f"{a[1]}: relayed until {time.strftime('%m-%d %H:%M', time.localtime(t['until']))}, "
               f"stale after {t['stale'] // 60} min")
         return 0
     if cmd == "done" and len(a) > 1:
-        (STATE / f"{a[1]}.json").unlink(missing_ok=True)
+        with registration_lock():
+            (STATE / f"{a[1]}.json").unlink(missing_ok=True)
         print(f"{a[1]}: finished, no more relay rounds")
         return 0
     if cmd == "remove" and len(a) > 1:
-        (STATE / f"{a[1]}.json").unlink(missing_ok=True)
+        with registration_lock():
+            (STATE / f"{a[1]}.json").unlink(missing_ok=True)
         print(f"{a[1]}: removed")
         return 0
     if cmd == "list":

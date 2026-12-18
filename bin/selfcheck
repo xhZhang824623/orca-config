@@ -7,7 +7,7 @@ Runs, all offline (nothing is sent; Orca, Feishu and the bots are stubbed; state
   tests       tests/automation/test_*: relay answers, parsing, model-policy resume, overdue cards,
               task-relay, partner-core review/apply (each prints PASS/FAIL lines)
   lint        no automation calls a bare `orca`: outside Orca's terminals that is the GNOME screen reader
-              (/usr/bin/orca); scripts use the Orca CLI shim explicitly or put it on PATH themselves
+              (/usr/bin/orca); scripts use the Orca CLI shim explicitly
 
 Usage:
   selfcheck            details; exit 1 on any failure
@@ -24,9 +24,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 BIN, TESTS = ROOT / "bin", ROOT / "tests/automation"
-SHIM = "linux-orca-cli-shim"
-INTERACTIVE = "selfcheck: orca from Orca terminals only"   # marker for scripts only agents run inside Orca
-BARE_ORCA = re.compile(r"""\[\s*["']orca["']\s*,""")
+BARE_ORCA = re.compile(
+    r"""(?:\[|\b(?:exec\w*|run|Popen|call|check_output|check_call|system)\s*\()\s*["']orca(?=["'\s])"""
+    r"""|^\s*(?:exec\s+)?orca(?=\s|$)""", re.MULTILINE)
 
 
 def python_scripts():
@@ -87,8 +87,9 @@ def run_lint():
             text = f.read_text(errors="ignore")
         except OSError:
             continue
-        if BARE_ORCA.search(text) and SHIM not in text and INTERACTIVE not in text:
-            bad.append(f"{f.name}: calls a bare `orca` (the screen reader outside Orca); use the CLI shim")
+        for match in BARE_ORCA.finditer(text):
+            line = text.count("\n", 0, match.start()) + 1
+            bad.append(f"{f.name}:{line}: calls a bare `orca` (the screen reader outside Orca); use the CLI shim")
     return bad
 
 

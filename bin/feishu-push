@@ -1117,7 +1117,7 @@ def publish(bot, t, now, path, hold=False):
             return False
         print(f"card can no longer be edited, sending a new one:\n{err}", file=sys.stderr)
         t.pop("message_id", None)
-    if hold:
+    if hold or (not quiet_now(now) and quiet_now(time.time())):
         t["held"] = True
         save(path, t)
         print(f"quiet hours: card held, goes out after 08:30 ({t['state']})")
@@ -1184,12 +1184,14 @@ def result_card(bot, t, now):
     headline = t.get("headline") or ("已完成" if ok else "没做完")
     mark = "✅" if ok else "❌"
     els = []
-    asks = re.search(r"等你|待你|请你|需要你|要你", headline)
+    # Only assert "nothing to do" for an explicit all-clear or a plain completion.
+    positive = re.sub(r"(?:不需要|无需|不用|不必|不再需要|不要)你?", "", headline)
+    asks = re.search(r"等你|待你|(?<![申邀])请(?!求|假)|需要你|要你", positive)
     if t.get("you"):
         els.append(boxed([md(f"👉 **待你：{t['you']}**")], "yellow-50", "6px 10px"))
     elif asks:  # the headline itself asks for Neal: that is the first thing to see
         els.append(boxed([md(f"👉 **{headline}**")], "yellow-50", "6px 10px"))
-    elif ok:
+    elif ok and re.fullmatch(r"(?:已完成|已合并上线|已上线)[。！]?", headline):
         els.append(md("<font color='grey'>不用你动手</font>", text_size="notation"))
     if t.get("text"):
         els.append(md(t["text"]))
@@ -1199,9 +1201,22 @@ def result_card(bot, t, now):
     els.append(footer(f"{bot['name']} · {hm(t['updated_ts'])} " + ("完成" if ok else "停下")
                       + (f" · {done}/{len(steps)} 步" if steps else "")))
     sub = f"{headline} · 用时 {span(t['updated_ts'] - t['started_ts'])}"
-    summary = f"{mark} {t['title']}：{headline}" + (f" · 待你：{t['you']}" if t.get("you") else "")
+    title = t["title"]
+    if t.get("you"):
+        action = f" · 待你：{t['you']}"
+        room = min(12, 80 - len(mark) - 1 - len(action))  # keep 待你 on the first phone line
+        if len(title) > room:
+            title = title[:room - 1] + "…"
+        summary = f"{mark} {title}{action}"
+        if len(summary) + len(headline) + 3 <= 80:
+            summary += f" · {headline}"
+    else:
+        summary = f"{mark} {title}：{headline}"
+    header = f"{mark} {t['title']}"
+    if len(header) > CAPS["title"]:
+        header = header[:CAPS["title"] - 1] + "…"
     return {"schema": "2.0", "config": {"update_multi": True, "summary": {"content": summary[:80]}},
-            "header": {"title": {"tag": "plain_text", "content": f"{mark} {t['title']}"},
+            "header": {"title": {"tag": "plain_text", "content": header},
                        "subtitle": {"tag": "plain_text", "content": sub}, "template": "green" if ok else "red"},
             "body": {"elements": els, "vertical_spacing": "6px"}}
 
@@ -1334,7 +1349,7 @@ def run_task(a, bot_key, bot, body):
         t.pop("alive_ts", None)   # the bot spoke for itself; the heartbeat starts again from here
         t.pop("alive_what", None)
         if not overdue(t, now):
-            for k in ("overdue_pinged", "overdue_look", "overdue_rang"):
+            for k in ("overdue_pinged", "overdue_look", "overdue_rang", "overdue_missing"):
                 t.pop(k, None)  # late again later means a new warning; still late means no repeat
 
         ends = t["state"] in ("done", "failed") and t["state"] != before
@@ -1394,12 +1409,11 @@ def reap():
     """Run by a timer: send cards held over quiet hours, wake bots whose pre-authorised default has come,
     and flag overdue progress cards (once each). Nothing rings in quiet hours. --dry-run only reports."""
     now = time.time()
-    quiet = quiet_now(now)
-    if not quiet:
+    if not quiet_now(now):
         flush_held(now)
     for path in sorted(STATE_DIR.glob("*__*.json")):
         bot_key, task = path.stem.split("__", 1)
-        if bot_key not in BOTS:
+        if bot_key not in BOTS or BOTS[bot_key].get("other_tenant"):
             continue
         with contextlib.nullcontext() if DRY_RUN else locked(path):
             t = json.loads(path.read_text())
@@ -1409,7 +1423,7 @@ def reap():
                 t["retry_patches"] = left or None
                 save(path, t)
             held = [k for k in ("held", "ask_held", "result_held") if t.get(k)]
-            if held and not quiet:
+            if held and not quiet_now(time.time()):
                 if DRY_RUN:
                     print(f"[dry-run] would send held {held}: {path.stem}")
                 else:
@@ -1419,14 +1433,14 @@ def reap():
                         else:
                             t.pop("held")  # finished overnight: routine, the brief lists it
                             save(path, t)
-                    if t.get("ask_held") and t.get("state") == "decide":
+                    if t.get("ask_held") and t.get("state") == "decide" and not quiet_now(time.time()):
                         send_question(bot_key, bot, t, now, path)
-                    if t.get("result_held"):
+                    if t.get("result_held") and not quiet_now(time.time()):
                         send_result(bot, t, now, path)
                     print(f"sent held {held}: {path.stem}")
             if (t.get("state") == "decide" and t.get("default_ts") and now >= t["default_ts"]
                     and not t.get("default_pinged") and default_allowed(bot_key, t.get("default_kind"))):
-                if quiet:
+                if quiet_now(time.time()):
                     continue
                 qs = open_questions(t)
                 pick = default_label(t) if t["default_letter"] != "*" else "都按建议"
@@ -1443,38 +1457,54 @@ def reap():
                 if publish(bot, t, now, path) and t.get("ask_msg"):
                     patch(bot, t["ask_msg"], render_decision(bot, t, now,
                                                              named=bool(other_question_cards(bot_key, t))))
-                if not wake(bot_key, text):
+                if quiet_now(time.time()):
+                    t.pop("default_pinged")
+                    save(path, t)
+                    continue
+                if not wake(bot_key, text) and not quiet_now(time.time()):
                     ping(bot, t.get("ask_msg") or t.get("message_id"),
                          "⏰ 到时没回复，但没能叫醒 bot；直接回复这张卡即可")
                 print(f"default due, bot woken: {path.stem}")
                 continue
             late = overdue(t, now)
-            if not late or quiet:
+            if not late or quiet_now(time.time()):
                 continue  # in quiet hours the warning waits for the morning
             # the card is redrawn when its look changes (working → stuck, asking → working …); only "maybe stuck"
             # rings, once per lateness: a card that was silently orange still rings when the bot then stops
             look = late_look(t, now)
-            if t.get("overdue_pinged") and not t.get("overdue_look"):
-                # flagged before looks were recorded: whether it rang is unknown, so it does not ring again, but
-                # the card is redrawn (silently) so it shows how it looks now
-                if not DRY_RUN:
-                    t["overdue_rang"] = t["overdue_pinged"]
-                    if publish(bot, t, now, path):
-                        t["overdue_look"] = look[3]
-                    save(path, t)
+            if t.get("overdue_missing") and t["overdue_missing"] == t.get("message_id"):
                 continue
-            if t.get("overdue_pinged") and look[3] == t.get("overdue_look"):
+            if t.get("overdue_pinged") and not t.get("overdue_look"):
+                # Never use publish here: it can replace an uneditable card with a new notification.
+                if DRY_RUN:
+                    print(f"[dry-run] legacy overdue, edit-only: {path.stem}")
+                    continue
+                t["overdue_rang"] = t["overdue_pinged"]
+                mid = t.get("message_id")
+                if mid:
+                    ok, err = patch(bot, mid, render_task(bot, t, now))
+                    if not ok:
+                        if edit_lost(t, err, now):
+                            t["overdue_missing"] = mid
+                        else:
+                            print(f"{path.stem}: edit failed, will retry", file=sys.stderr)
+                        save(path, t)
+                        continue
+                t["overdue_look"] = look[3]
+                save(path, t)
                 continue
             ring = look == OVERDUE and not t.get("overdue_rang")
+            if not ring and t.get("overdue_pinged") and look[3] == t.get("overdue_look"):
+                continue
             if DRY_RUN:
                 print(f"[dry-run] overdue: {path.stem}: {late}" + (" (rings)" if ring else ""))
                 continue
             t["overdue_pinged"], t["overdue_look"] = now, look[3]
-            if ring:
-                t["overdue_rang"] = now
             save(path, t)
             if publish(bot, t, now, path):
-                if ring:
+                if ring and not quiet_now(time.time()):
+                    t["overdue_rang"] = now
+                    save(path, t)
                     ping(bot, t.get("message_id"), f"⚠️ {t['title']}超时了：{late}，{late_verdict(t, now)}")
                 print(f"overdue: {path.stem} ({look[1]})")
     return 0
@@ -1488,7 +1518,7 @@ def heartbeat():
     seen = {}
     for path in sorted(STATE_DIR.glob("*__*.json")):
         bot_key, task = path.stem.split("__", 1)
-        if bot_key not in BOTS:
+        if bot_key not in BOTS or BOTS[bot_key].get("other_tenant"):
             continue
         try:
             t = json.loads(path.read_text())
@@ -1550,6 +1580,8 @@ def flush_held(now):
 
 def flush_one(f):
     m = json.loads(f.read_text())
+    if BOTS[m["bot"]].get("other_tenant") or quiet_now(time.time()):
+        return
     if DRY_RUN:
         print(f"[dry-run] would send held message {f.name}")
         return

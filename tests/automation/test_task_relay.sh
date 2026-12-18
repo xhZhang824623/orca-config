@@ -38,3 +38,17 @@ python3 $TR add b --journal $S/jb.md --brief $S/brief.md --cwd $S/work --until $
 old 40 $S/ja.md; old 40 $S/jb.md
 python3 $TR check >/dev/null
 pass "#9 task marked done during an earlier round gets no round" '[ $(grep -c ran $S/agent.log) = 1 ] && grep -q "ja.md" $S/agent.log'
+
+# Replace an expired registration after check has enumerated it.
+cat > $S/agent3.sh <<'A'
+#!/bin/bash
+python3 "$TR" add b --journal "$TEST_DIR/jb.md" --brief "$TEST_DIR/brief.md" --cwd "$TEST_DIR/work" --until $(( $(date +%s) + 7200 ))
+exit 7
+A
+chmod +x $S/agent3.sh; export TASK_RELAY_AGENT=$S/agent3.sh TEST_DIR=$S
+echo fresh > $S/jb.md
+python3 "$TR" add b --journal $S/jb.md --brief $S/brief.md --cwd $S/work --until 1600000000 >/dev/null
+old 40 $S/ja.md
+python3 "$TR" check >/dev/null
+pass "new registration survives expired predecessor" 'python3 "$TR" list | grep -q "^b[[:space:]]"'
+pass "failed round recorded separately" 'tail -1 "$HOME/.local/state/partner-events.jsonl" | grep -q relay-round-failed'
