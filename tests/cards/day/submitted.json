@@ -1,0 +1,14 @@
+{
+ "bot": "assistant",
+ "now": 1797589800,
+ "data": {
+  "worklog": {
+   "state": "submitted",
+   "status": "今天的日报已提交",
+   "items": [
+    {"project": "样机评审", "lines": ["交评审记录（完成）"]}
+   ],
+   "plan": ["核对采购清单"]
+  }
+ }
+}

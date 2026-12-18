@@ -4,10 +4,10 @@
    {
     "columns": [
      {
-      "background_style": "orange-50",
+      "background_style": "yellow-50",
       "elements": [
        {
-        "content": "👉 **今天先做：回 #1 #2 两个决定（甲、乙在等）**",
+        "content": "👉 **定好验证时间和旧页的处理方式（#1）**\n在这里回复，例如「**#1 1A 2A**」\n没编号的事请去 DigitalSurgery 的对话里回\n**建议 09:30**",
         "tag": "markdown"
        }
       ],
@@ -100,11 +100,6 @@
     "text_size": "notation"
    },
    {
-    "content": "↩️ 编号的可直接在这里回：**#1 1A 2A**　<font color='grey'>回一部分也行；「都按建议」= 全选建议</font>",
-    "tag": "markdown",
-    "text_size": "notation"
-   },
-   {
     "margin": "6px 0px",
     "tag": "hr"
    },
@@ -133,7 +128,7 @@
      {
       "elements": [
        {
-        "content": "**回 #1 示例决定**\n<font color='grey'>已等 10 小时</font>",
+        "content": "**定好验证时间和旧页的处理方式（#1）**\n<font color='grey'>已等 10 小时</font>",
         "tag": "markdown"
        }
       ],
@@ -300,12 +295,7 @@
     "text_size": "notation"
    },
    {
-    "content": "<font color='grey'>🕕 18:30 前这张卡会加上今天的日报草稿，重新发到最下面</font>",
-    "tag": "markdown",
-    "text_size": "notation"
-   },
-   {
-    "content": "<font color='grey'>Assistant · 09:30 生成 · 只读汇总，没有派活</font>",
+    "content": "<font color='grey'>Assistant · 08:45 只读汇总 · 预计 18:30 更新日报草稿</font>",
     "tag": "markdown",
     "text_size": "notation"
    }
@@ -315,18 +305,18 @@
  },
  "config": {
   "summary": {
-   "content": "📋 今日：2 个助理在忙 · 2 件等你 · 3 个会"
+   "content": "☀️ 早报 · 定好验证时间和旧页的处理方式（#1） · 建议 09:30"
   },
   "update_multi": true
  },
  "header": {
   "subtitle": {
-   "content": "2 个助理在忙 · 2 件等你 · 3 个会",
+   "content": "2 个助理在忙 · 2 件等你 · 1 个会",
    "tag": "plain_text"
   },
-  "template": "orange",
+  "template": "yellow",
   "title": {
-   "content": "📋 今日 · 12月18日 周五",
+   "content": "☀️ 今日早报 · 12月18日 周五",
    "tag": "plain_text"
   }
  },

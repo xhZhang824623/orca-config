@@ -1,0 +1,30 @@
+{
+ "bot": "assistant",
+ "now": 1797554700,
+ "data": {
+  "brief": {
+   "status": "1 件等你 · 1 项今天截止",
+   "first": "确认样机数量",
+   "bots": [
+    {
+     "bot": "采购助理",
+     "state": "wait",
+     "headline": "等你确认数量后下单",
+     "ask": [
+      {
+       "what": "需要几台样机",
+       "how": "回复台数"
+      }
+     ]
+    }
+   ],
+   "plan": [
+    {"kind": "decide", "time": "上午", "what": "确认样机数量"},
+    {"kind": "meeting", "time": "11:00", "what": "样机评审会"},
+    {"kind": "due", "time": "16:00", "what": "交评审记录"}
+   ],
+   "night": "有 1 项任务已自动续上"
+  },
+  "brief_ts": 1797554700
+ }
+}

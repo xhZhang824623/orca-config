@@ -2,9 +2,25 @@
  "body": {
   "elements": [
    {
-    "content": "**📝 今日日报草稿**",
-    "margin": "0px 0px 2px 0px",
-    "tag": "markdown"
+    "columns": [
+     {
+      "background_style": "yellow-50",
+      "elements": [
+       {
+        "content": "👉 **去「工作日志」核对后提交**",
+        "tag": "markdown"
+       }
+      ],
+      "padding": "8px 10px",
+      "tag": "column",
+      "vertical_spacing": "6px",
+      "weight": 1,
+      "width": "weighted"
+     }
+    ],
+    "flex_mode": "none",
+    "margin": "2px 0px",
+    "tag": "column_set"
    },
    {
     "content": "📍 这台电脑 Chrome 的「工作日志」标签页\n<font color='grey'>和网页版的差别：示例加了一行</font>",
@@ -105,7 +121,7 @@
         "background_style": "orange-50",
         "elements": [
          {
-          "content": "👉 **今天先做：回 #1 #2 两个决定（甲、乙在等）**",
+          "content": "👉 **今天先做：定好验证时间和旧页的处理方式（#1）**",
           "tag": "markdown"
          }
         ],
@@ -231,7 +247,7 @@
        {
         "elements": [
          {
-          "content": "**回 #1 示例决定**\n<font color='grey'>已等 10 小时</font>",
+          "content": "**定好验证时间和旧页的处理方式（#1）**\n<font color='grey'>已等 10 小时</font>",
           "tag": "markdown"
          }
         ],
@@ -386,7 +402,7 @@
      "icon_expanded_angle": 90,
      "icon_position": "left",
      "title": {
-      "content": "<font color='blue'>☀️ 早上的进展和安排（00:30）</font>",
+      "content": "<font color='blue'>☀️ 早上的进展和安排（08:45）</font>",
       "tag": "markdown"
      },
      "vertical_align": "center"
@@ -396,7 +412,7 @@
     "vertical_spacing": "6px"
    },
    {
-    "content": "<font color='grey'>Assistant · 09:30 更新 · 日报只填表、不提交，提交由你来点</font>",
+    "content": "<font color='grey'>Assistant · 18:30 更新</font>",
     "tag": "markdown",
     "text_size": "notation"
    }
@@ -406,7 +422,7 @@
  },
  "config": {
   "summary": {
-   "content": "📋 今日：网页已填好，等你检查后提交"
+   "content": "📝 日报草稿 · 网页已填好，等你检查后提交"
   },
   "update_multi": true
  },
@@ -415,9 +431,9 @@
    "content": "网页已填好，等你检查后提交",
    "tag": "plain_text"
   },
-  "template": "green",
+  "template": "yellow",
   "title": {
-   "content": "📋 今日 · 12月18日 周五",
+   "content": "📝 日报草稿 · 12月18日 周五",
    "tag": "plain_text"
   }
  },

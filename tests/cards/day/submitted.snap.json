@@ -1,0 +1,92 @@
+{
+ "body": {
+  "elements": [
+   {
+    "content": "**今日工作** <font color='grey'>1 个项目 · 1 件事</font>　<text_tag color='green'>完成 1</text_tag> ",
+    "margin": "6px 0px 0px 0px",
+    "tag": "markdown"
+   },
+   {
+    "columns": [
+     {
+      "background_style": "grey-50",
+      "elements": [
+       {
+        "content": "<text_tag color='indigo'>无对应OKR</text_tag>\n**【样机评审】**\n1. 交评审记录 <text_tag color='green'>完成</text_tag>",
+        "tag": "markdown"
+       }
+      ],
+      "padding": "8px 10px",
+      "tag": "column",
+      "vertical_spacing": "6px",
+      "weight": 1,
+      "width": "weighted"
+     }
+    ],
+    "flex_mode": "none",
+    "margin": "2px 0px",
+    "tag": "column_set"
+   },
+   {
+    "content": "**明日计划**\n1. 核对采购清单",
+    "margin": "6px 0px 0px 0px",
+    "tag": "markdown"
+   },
+   {
+    "content": "**遇到的问题**\n<font color='grey'>（空）</font>",
+    "tag": "markdown"
+   },
+   {
+    "elements": [
+     {
+      "content": "今日工作\n[无对应OKR] 【样机评审】\n1. 交评审记录（完成）\n\n明日计划\n1. 核对采购清单\n\n遇到的问题\n（空）",
+      "tag": "markdown"
+     }
+    ],
+    "expanded": false,
+    "header": {
+     "icon": {
+      "color": "blue",
+      "size": "16px 16px",
+      "tag": "standard_icon",
+      "token": "right-small-ccm_outlined"
+     },
+     "icon_expanded_angle": 90,
+     "icon_position": "left",
+     "title": {
+      "content": "<font color='blue'>纯文本（复制粘贴用）</font>",
+      "tag": "markdown"
+     },
+     "vertical_align": "center"
+    },
+    "margin": "4px 0px 0px 0px",
+    "tag": "collapsible_panel"
+   },
+   {
+    "content": "<font color='grey'>Assistant · 18:30 更新</font>",
+    "tag": "markdown",
+    "text_size": "notation"
+   }
+  ],
+  "padding": "10px 12px 12px 12px",
+  "vertical_spacing": "6px"
+ },
+ "config": {
+  "summary": {
+   "content": "✅ 今日日报 · 今天的日报已提交"
+  },
+  "update_multi": true
+ },
+ "header": {
+  "subtitle": {
+   "content": "今天的日报已提交",
+   "tag": "plain_text"
+  },
+  "template": "green",
+  "title": {
+   "content": "✅ 今日日报 · 12月18日 周五",
+   "tag": "plain_text"
+  }
+ },
+ "schema": "2.0"
+}
