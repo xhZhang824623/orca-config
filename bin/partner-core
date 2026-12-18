@@ -23,12 +23,13 @@ Usage:
   partner-core deploy [--dry-run] new machine: write the repo's rules back where the tools read them (bots must exist
                                   in Orca first); a live file that differs is saved before it is replaced
 """
-import filecmp
 import json
+import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -49,15 +50,18 @@ FILES = {
     "rules/dropbox-AGENTS.md": HOME / "Dropbox/Xianghui/AGENTS.md",
 }
 SKIP = shutil.ignore_patterns("__pycache__", ".playwright-mcp", "*.pyc", ".DS_Store")
-# things that must never land in the repo in plain text
-SECRET = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----|AGE-SECRET-KEY-1|\bghp_[A-Za-z0-9]{30,}|\bsk-[A-Za-z0-9_-]{30,}"
-                    r"|\bxox[bp]-[A-Za-z0-9-]{20,}|app_secret\s*[:=]\s*['\"]?[A-Za-z0-9]{20,}")
+MANAGED = ("identity", "rules", "assistants")       # the only paths sync rebuilds; anything else in ~/partner is left alone
+SECRETS_ALLOWED = {"recipients.txt", "secrets.json.age"}
+# things that must never land in the repo or Dropbox in plain text
+SECRET = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----|AGE-SECRET-KEY-|\bghp_[A-Za-z0-9]{30,}|\bsk-[A-Za-z0-9_-]{30,}"
+                    r"|\bxox[bp]-[A-Za-z0-9-]{20,}|[\"']?app_?secret[\"']?\s*[:=]\s*[\"']?[A-Za-z0-9]{20,}"
+                    r"|[\"']?(password|passwd|token)[\"']?\s*[:=]\s*[\"']?[A-Za-z0-9_\-]{16,}", re.I)
 
 
 def git(*args, check=True):
     r = subprocess.run(["git", "-C", str(CORE), *args], capture_output=True, text=True, timeout=120)
     if check and r.returncode:
-        raise SystemExit(f"partner-core: git {' '.join(args)} failed: {(r.stderr or r.stdout).strip()}")
+        raise SystemExit(f"partner-core: git {' '.join(args[:2])} failed: {(r.stderr or r.stdout).strip()[:300]}")
     return r.stdout
 
 
@@ -66,12 +70,15 @@ def bots():
 
 
 def build(dst):
-    """Write the live state into dst (a fresh tree); return the list of files written."""
+    """Write the live state into dst (a fresh tree). Refuses an incomplete source (no bots at all)."""
+    found = bots()
+    if not found:
+        raise SystemExit(f"partner-core: no assistants under {BOTS}; refusing to treat that as 'all deleted'")
     for rel, src in FILES.items():
-        if src.exists():
+        if src.is_file():
             (dst / rel).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src, dst / rel)
-    for b in bots():
+    for b in found:
         out = dst / "assistants" / b.name
         out.mkdir(parents=True, exist_ok=True)
         shutil.copy2(b / "SOUL.md", out / "SOUL.md")
@@ -80,50 +87,64 @@ def build(dst):
             if s.is_symlink():
                 links.append(f"{s.name}\t{str(Path(s.readlink())).replace(str(HOME), '~')}")
             elif s.is_dir():
-                shutil.copytree(s, out / "skills" / s.name, ignore=SKIP)
+                shutil.copytree(s, out / "skills" / s.name, ignore=SKIP, symlinks=True)  # links stay links
         if links:
             (out / "skills.txt").write_text("# shared skills this assistant links to (name<TAB>target)\n"
                                             + "\n".join(links) + "\n")
 
 
-def tracked_tree():
-    """Paths sync owns: everything except CHANGELOG.md, README.md and .git."""
-    keep = {"CHANGELOG.md", "README.md", ".gitignore", "secrets"}  # secrets/: partner-secrets owns it
-    return [p for p in CORE.iterdir() if p.name not in keep and p.name != ".git"]
+def tree(root):
+    """{relative path: ('link', target) | ('file', bytes)} for everything under root's managed folders."""
+    out = {}
+    for top in MANAGED:
+        base = root / top
+        if not base.exists():
+            continue
+        for p in sorted(base.rglob("*")):
+            rel = str(p.relative_to(root))
+            if p.is_symlink():
+                out[rel] = ("link", str(p.readlink()))
+            elif p.is_file():
+                out[rel] = ("file", p.read_bytes())
+    return out
 
 
-def diff_against_live():
-    tmp = STATE / "live"
-    shutil.rmtree(tmp, ignore_errors=True)
-    tmp.mkdir(parents=True)
+def diff_against_live(tmp):
+    """Build the live state into tmp. Files the repo has but live lacks are kept (never deleted by a sync)."""
     build(tmp)
-    changed = []
-
-    def walk(a, b, prefix=""):
-        cmp = filecmp.dircmp(a, b)
-        for n in cmp.left_only + cmp.right_only + cmp.diff_files + cmp.funny_files:
-            changed.append(prefix + n)
-        for n, sub in cmp.subdirs.items():
-            walk(a / n, b / n, prefix + n + "/")
-    cur = STATE / "repo"
-    shutil.rmtree(cur, ignore_errors=True)
-    cur.mkdir(parents=True)
-    for p in tracked_tree():
-        (shutil.copytree(p, cur / p.name) if p.is_dir() else shutil.copy2(p, cur / p.name))
-    walk(cur, tmp)
-    return tmp, sorted(set(changed))
+    live, repo = tree(tmp), tree(CORE)
+    missing = sorted(r for r in repo if r not in live)
+    for rel in missing:                      # keep the repo's copy: a vanished source is reported, not deleted
+        kind, val = repo[rel]
+        (tmp / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp / rel).symlink_to(val) if kind == "link" else (tmp / rel).write_bytes(val)
+    changed = sorted(r for r in set(live) | set(repo) if r in live and live.get(r) != repo.get(r))
+    return changed, missing
 
 
-def secret_hits(root):
+def secret_hits(root, paths=None):
+    """Files under root (or the given paths) that look like they hold a secret; unreadable or huge files count too."""
     hits = []
-    for f in root.rglob("*"):
-        if f.is_file() and f.stat().st_size < 2_000_000:
-            try:
-                if SECRET.search(f.read_text(errors="ignore")):
-                    hits.append(str(f.relative_to(root)))
-            except OSError:
-                pass
+    for f in (paths if paths is not None else root.rglob("*")):
+        if f.is_symlink() or not f.is_file():
+            continue
+        try:
+            if f.stat().st_size > 2_000_000 or SECRET.search(f.read_text(errors="ignore")):
+                hits.append(str(f.relative_to(root)))
+        except OSError:
+            hits.append(str(f.relative_to(root)))
     return hits
+
+
+def secrets_dir_problems():
+    d = CORE / "secrets"
+    if not d.exists():
+        return []
+    bad = [p.name for p in d.iterdir() if p.name not in SECRETS_ALLOWED]
+    blob = d / "secrets.json.age"
+    if blob.exists() and not blob.read_bytes().startswith(b"-----BEGIN AGE ENCRYPTED FILE-----"):
+        bad.append("secrets.json.age（不是 age 加密的）")
+    return bad
 
 
 def export_dropbox():
@@ -142,34 +163,44 @@ def export_dropbox():
     tmp.rename(DROPBOX_COPY)
 
 
+def record(**kw):
+    STATE.mkdir(parents=True, exist_ok=True)
+    (STATE / "last-sync.json").write_text(json.dumps({"at": time.time(), **kw}, ensure_ascii=False))
+
+
 def sync(push=True):
-    tmp, changed = diff_against_live()
-    if changed:
-        hits = secret_hits(tmp)
-        if hits:
-            STATE.mkdir(parents=True, exist_ok=True)
-            (STATE / "last-sync.json").write_text(json.dumps({"at": time.time(), "changed": [], "refused": hits},
-                                                             ensure_ascii=False))
-            raise SystemExit(f"partner-core: refusing to commit, secret-looking text in: {', '.join(hits)}")
-        for p in tracked_tree():
-            shutil.rmtree(p) if p.is_dir() else p.unlink()
-        for p in tmp.iterdir():
-            shutil.move(str(p), CORE / p.name)
-        stamp = time.strftime("%Y-%m-%d %H:%M")
-        shown = ", ".join(changed[:8]) + (f" 等 {len(changed)} 处" if len(changed) > 8 else "")
-        with (CORE / "CHANGELOG.md").open("a") as f:
-            f.write(f"- {stamp} 在仓库外改动，已收进来：{shown}\n")
-        git("add", "-A")
+    STATE.mkdir(parents=True, exist_ok=True)
+    tmp = Path(tempfile.mkdtemp(prefix="live-", dir=STATE))   # private (0700), removed in finally
+    try:
+        changed, missing = diff_against_live(tmp)
+        hits = secret_hits(tmp) + secret_hits(CORE, [CORE / "README.md", CORE / "CHANGELOG.md"])
+        bad_secrets = secrets_dir_problems()
+        if hits or bad_secrets:
+            record(changed=[], refused=hits + [f"secrets/{b}" for b in bad_secrets])
+            raise SystemExit(f"partner-core: refusing to commit or publish: {', '.join(hits + bad_secrets)}")
+        if changed:
+            for top in MANAGED:
+                shutil.rmtree(CORE / top, ignore_errors=True)
+                if (tmp / top).exists():
+                    shutil.move(str(tmp / top), CORE / top)
+            shown = ", ".join(changed[:8]) + (f" 等 {len(changed)} 处" if len(changed) > 8 else "")
+            with (CORE / "CHANGELOG.md").open("a") as f:
+                f.write(f"- {time.strftime('%Y-%m-%d %H:%M')} 在仓库外改动，已收进来：{shown}\n")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    # commit whatever the managed tree holds that HEAD does not (also retries a commit that failed last time)
+    if git("status", "--porcelain", "--", *MANAGED, "CHANGELOG.md", check=False).strip():
+        git("add", "-A", "--", *MANAGED, "CHANGELOG.md")
         git("commit", "-q", "-m", f"sync: live edits ({len(changed)})\n\n" + "\n".join(changed))
-    if git("status", "--porcelain", "secrets", check=False).strip():
-        git("add", "-A", "secrets")
+    if git("status", "--porcelain", "--", "secrets", check=False).strip():
+        git("add", "-A", "--", "secrets")
         git("commit", "-q", "-m", "secrets: re-encrypted (values never in plain text)")
     if push and git("remote", check=False).strip():
         git("push", "-q", "origin", "HEAD")
     export_dropbox()
-    STATE.mkdir(parents=True, exist_ok=True)
-    (STATE / "last-sync.json").write_text(json.dumps({"at": time.time(), "changed": changed}, ensure_ascii=False))
-    print(f"partner-core: {len(changed)} change(s) taken in" + (f": {', '.join(changed)}" if changed else ""))
+    record(changed=changed, missing=missing)
+    print(f"partner-core: {len(changed)} change(s) taken in" + (f": {', '.join(changed)}" if changed else "")
+          + (f"; live source missing, repo copy kept: {', '.join(missing)}" if missing else ""))
 
 
 def deploy(dry):
@@ -199,7 +230,11 @@ def deploy(dry):
                     link.parent.mkdir(parents=True, exist_ok=True)
                     link.symlink_to(Path(target.replace("~", str(HOME), 1)))
     for src, live in plan:
-        if not src.exists():
+        if not src.exists() or src.is_symlink():
+            continue
+        through_link = [q for q in [live, *live.parents] if q.is_symlink() and HOME in q.parents]
+        if through_link:
+            print(f"skip  {live}: goes through the link {through_link[-1]} (a shared checkout); not touched")
             continue
         if live.exists() and live.read_bytes() == src.read_bytes():
             continue
@@ -212,7 +247,9 @@ def deploy(dry):
             keep.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(live, keep)
         live.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(src, live)
+        part = live.with_name(f".{live.name}.partner-tmp")
+        shutil.copy2(src, part)
+        os.replace(part, live)
     for b in missing_bots:
         print(f"skip  {b}: no bot folder yet; create the bot in Orca first (same name), then run deploy again")
     if dry:
@@ -228,9 +265,14 @@ def main():
     elif cmd == "deploy":
         deploy("--dry-run" in sys.argv)
     elif cmd == "drift":
-        _, changed = diff_against_live()
-        print("\n".join(changed) if changed else "no drift")
-        return 1 if changed else 0
+        STATE.mkdir(parents=True, exist_ok=True)
+        tmp = Path(tempfile.mkdtemp(prefix="drift-", dir=STATE))
+        try:
+            changed, missing = diff_against_live(tmp)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+        print("\n".join(changed + [f"{m} (live source missing)" for m in missing]) or "no drift")
+        return 1 if changed or missing else 0
     elif cmd == "status":
         try:
             last = json.loads((STATE / "last-sync.json").read_text())
@@ -238,8 +280,15 @@ def main():
             if last.get("refused"):
                 print(f"伙伴核心规则：没收录，这些文件里有像密钥的内容，要处理：{'、'.join(last['refused'])}")
                 return 0
+            sec = {}
+            try:
+                sec = json.loads((HOME / ".local/state/partner-secrets/last.json").read_text())
+            except (OSError, ValueError):
+                pass
             print(f"伙伴核心规则：上次收录 {age_h:.0f} 小时前，收进 {len(last['changed'])} 处仓库外的改动。"
-                  + ("超过两天没收录，要查。" if age_h > 48 else ""))
+                  + ("超过两天没收录，要查。" if age_h > 48 else "")
+                  + (f"原处找不到、仓库里留着的：{'、'.join(last['missing'])}，要查。" if last.get("missing") else "")
+                  + (f"机密没更新（{sec.get('error', '')[:60]}），要查。" if sec and not sec.get("ok") else ""))
         except (OSError, ValueError, KeyError):
             print("伙伴核心规则：还没收录过。")
     else:
