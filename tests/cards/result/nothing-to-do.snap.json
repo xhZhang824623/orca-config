@@ -1,0 +1,39 @@
+{
+ "body": {
+  "elements": [
+   {
+    "content": "<font color='grey'>不用你动手</font>",
+    "tag": "markdown",
+    "text_size": "notation"
+   },
+   {
+    "content": "示例页面修复已合并，测试环境已更新。",
+    "tag": "markdown"
+   },
+   {
+    "content": "<font color='grey'>DigitalSurgery · 09:29 完成 · 5/5 步</font>",
+    "tag": "markdown",
+    "text_size": "notation"
+   }
+  ],
+  "vertical_spacing": "6px"
+ },
+ "config": {
+  "summary": {
+   "content": "✅ 示例页面修复：已合并上线"
+  },
+  "update_multi": true
+ },
+ "header": {
+  "subtitle": {
+   "content": "已合并上线 · 用时 1 小时 59 分",
+   "tag": "plain_text"
+  },
+  "template": "green",
+  "title": {
+   "content": "✅ 示例页面修复",
+   "tag": "plain_text"
+  }
+ },
+ "schema": "2.0"
+}

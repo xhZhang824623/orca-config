@@ -1,0 +1,39 @@
+{
+ "bot": "ds",
+ "data": {
+  "title": "示例页面修复",
+  "state": "failed",
+  "steps": [
+   {
+    "state": "done",
+    "text": "读需求"
+   },
+   {
+    "state": "done",
+    "text": "写方案"
+   },
+   {
+    "state": "done",
+    "text": "改代码"
+   },
+   {
+    "state": "fail",
+    "text": "本地验证"
+   },
+   {
+    "state": "todo",
+    "text": "合并"
+   }
+  ],
+  "text": "本地验证时导出按钮报 500，已把日志和截图放进折叠区。",
+  "started_ts": 1797550200.0,
+  "updated_ts": 1797557340.0,
+  "progress_ts": 1797556800.0,
+  "eta_ts": 1797561000.0,
+  "chat": "oc_example",
+  "decisions": [],
+  "headline": "本地验证没过，停在第 4 步",
+  "you": "看一下报错截图，决定先修还是先回滚",
+  "details": "日志：示例 500 错误…"
+ }
+}

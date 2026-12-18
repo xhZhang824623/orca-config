@@ -27,9 +27,10 @@ WORDS = {
     "relay": lambda n, who: f"{n} 个卡在 Orca 的问题转到了飞书（{who}）",
     "answered": lambda n, who: f"{n} 个问题按你在飞书的回复答掉了",
     "corrected": lambda n, who: f"{n} 次额度误报已更正",
+    "false-alarm": lambda n, who: f"Orca {n} 次说额度用完，其实没有，不用管（{who}）",
     "relay-round": lambda n, who: f"长任务停下 {n} 次，Codex 接着做了",
 }
-ORDER = ("resume", "switch", "relay-round", "relay", "answered", "corrected")
+ORDER = ("resume", "switch", "relay-round", "relay", "answered", "corrected", "false-alarm")
 
 
 def window_start(now):

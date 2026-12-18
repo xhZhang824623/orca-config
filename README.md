@@ -23,7 +23,7 @@
 | `bin/task-relay` | 长任务的接力：任务把进度写进日志（journal），日志超过设定时间没动静（额度用完、崩溃、合上电脑），`task-relay.timer` 每 10 分钟查一次，让 Codex 按任务说明（brief）和日志接着做一轮；原来的 Agent 回来后从日志接着做。`add` 登记（`--journal --brief --cwd --until`；`--watch` 让 Agent 自己的对话记录也算「还在干」，避免它埋头干活时被抢），`list` / `done` / `remove`；日志里写 `TASK COMPLETE` 也算完成。接力时有 `<名字>.relaying` 标记，回来的 Agent 先看它；拿到锁后再确认一次确实没动静，一次检查总共不超过 52 分钟。bot 自己的额度打断由 `model-policy` 自动续上 |
 | `bin/overnight` | 夜里自动处理了什么：各自动化替 Neal 做事时（Orca 提问转飞书、按飞书回复替他答掉、额度误报更正、额度打断后续上、模型切换、Codex 接力一轮）往 `~/.local/state/partner-events.jsonl` 记一行，它把 23:00 以来的汇成一句（≤120 字），早报放在「今天先做」下面；没事就不显示 |
 | `bin/card-preview` | 把飞书卡片 JSON 画成手机宽度的 HTML，不发任何东西就能比较版本：`card-preview out.html 之前=a.json 之后=b.json`，`--snapshots` 画出全部测试卡 |
-| `bin/status-truth` | 让飞书上看到的状态是真的：Orca 发的「额度用完」卡片如果和额度读数、bot 当前模型对不上，就在卡片下面回复一条更正（误报、真实额度、bot 在做什么、没回就重发）；顺带跑 `feishu-push --heartbeat`：进行中的进度卡底部写「HH:MM 仍在干活（…）」，静默编辑，最多 5 分钟一次；超时提醒按心跳说「还在干活 / 等你在 Orca 里回答 / 可能卡住了」。`status-truth.timer` 每 2 分钟 |
+| `bin/status-truth` | 让飞书上看到的状态是真的：Orca 发的「额度用完」卡片如果和额度读数、bot 当前模型对不上，就在卡片下面回复一条更正（误报、真实额度、bot 在做什么、没回就重发）；23:00–08:30 不回复（不让它半夜再响一次），只记一笔，早报的 🌙 行会说；顺带跑 `feishu-push --heartbeat`：进行中的进度卡底部写「HH:MM 仍在干活（…）」，静默编辑，最多 5 分钟一次；超时提醒按心跳说「还在干活 / 等你在 Orca 里回答 / 可能卡住了」。`status-truth.timer` 每 2 分钟 |
 | `bin/feishu-media` | Orca 的飞书入口只转文字：bot 用它取 Neal 最近发来的图片和文件（用 bot 自己的飞书应用下载到 `/tmp/feishu-media/<bot>/`，输出本地路径） |
 | `bin/feishu-send-file` | 反方向：bot 把做好的文件（文档、表格、图片、文件夹自动压缩）用自己的飞书应用发回聊天，可带一句中文说明、可引用回复；30 MB 上限，同一文件 24 小时内不重发，密钥/凭据/数据库文件拒发 |
 | `bin/day-card` | 每天一张卡：08:45 早报（各助理进展 + 今日安排），18:30 日报起草后同一张卡加上「今日日报草稿」（早上的内容折叠在下面）整张重发到最下面，早上那份缩成一行指向下面；内容没变不重发。早报和日报的自动任务都用它发 |

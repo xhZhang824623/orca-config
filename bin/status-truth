@@ -113,6 +113,10 @@ def main():
             if dry:
                 print(f"[dry-run] reply under {mid}:\n{text}\n")
                 continue
+            if fp.quiet_now(now):  # no reply ringing at night: the morning brief's 🌙 line says it was false
+                seen[mid] = now
+                fp.note_event("false-alarm", key, "夜里 Orca 说额度用完，其实没有")
+                continue
             _, err = fp.lark(["--profile", bot["profile"], "im", "+messages-reply", "--as", "bot", "--message-id", mid,
                               "--text", text, "--idempotency-key", f"st-{mid}"[:50]])
             if err:

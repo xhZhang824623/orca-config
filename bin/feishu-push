@@ -1166,22 +1166,30 @@ def send_question(bot_key, bot, t, now, path, replace=None):
 
 
 def result_card(bot, t, now):
-    """Sent (rings) when a task ends with something Neal asked for, or fails. First line: what he has to do."""
+    """Sent (rings) when a task ends with something Neal asked for, or fails. The header names the task (the lock
+    screen shows it); the first line says whether he has to do anything."""
     ok = t["state"] == "done"
-    headline = t.get("headline") or (f"{t['title']}已完成" if ok else f"{t['title']}没做完")
+    headline = t.get("headline") or ("已完成" if ok else "没做完")
+    mark = "✅" if ok else "❌"
     els = []
+    asks = re.search(r"等你|待你|请你|需要你|要你", headline)
     if t.get("you"):
-        els.append(md(f"**待你：{t['you']}**"))
+        els.append(boxed([md(f"👉 **待你：{t['you']}**")], "yellow-50", "6px 10px"))
+    elif asks:  # the headline itself asks for Neal: that is the first thing to see
+        els.append(boxed([md(f"👉 **{headline}**")], "yellow-50", "6px 10px"))
     elif ok:
-        els.append(md("**不用你动手**"))
+        els.append(md("<font color='grey'>不用你动手</font>", text_size="notation"))
     if t.get("text"):
         els.append(md(t["text"]))
     els += folds(t)
-    els.append(footer(f"{bot['name']} · {t['title']}"))
-    sub = f"用时 {span(t['updated_ts'] - t['started_ts'])} · {hm(t['updated_ts'])}"
-    summary = f"{'✅' if ok else '❌'} {headline}" + (f" · 待你：{t['you']}" if t.get("you") else "")
+    steps = t.get("steps") or []
+    done = sum(1 for x in steps if x.get("state") == "done")
+    els.append(footer(f"{bot['name']} · {hm(t['updated_ts'])} " + ("完成" if ok else "停下")
+                      + (f" · {done}/{len(steps)} 步" if steps else "")))
+    sub = f"{headline} · 用时 {span(t['updated_ts'] - t['started_ts'])}"
+    summary = f"{mark} {t['title']}：{headline}" + (f" · 待你：{t['you']}" if t.get("you") else "")
     return {"schema": "2.0", "config": {"update_multi": True, "summary": {"content": summary[:80]}},
-            "header": {"title": {"tag": "plain_text", "content": f"{'✅' if ok else '❌'} {headline}"},
+            "header": {"title": {"tag": "plain_text", "content": f"{mark} {t['title']}"},
                        "subtitle": {"tag": "plain_text", "content": sub}, "template": "green" if ok else "red"},
             "body": {"elements": els, "vertical_spacing": "6px"}}
 

@@ -1,0 +1,37 @@
+{
+ "bot": "ds",
+ "data": {
+  "title": "示例页面修复",
+  "state": "done",
+  "steps": [
+   {
+    "state": "done",
+    "text": "读需求"
+   },
+   {
+    "state": "done",
+    "text": "写方案"
+   },
+   {
+    "state": "done",
+    "text": "改代码"
+   },
+   {
+    "state": "done",
+    "text": "本地验证"
+   },
+   {
+    "state": "done",
+    "text": "合并"
+   }
+  ],
+  "text": "示例页面修复已合并，测试环境已更新。",
+  "started_ts": 1797550200.0,
+  "updated_ts": 1797557340.0,
+  "progress_ts": 1797556800.0,
+  "eta_ts": 1797561000.0,
+  "chat": "oc_example",
+  "decisions": [],
+  "headline": "已合并上线"
+ }
+}

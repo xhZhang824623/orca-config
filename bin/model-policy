@@ -363,7 +363,7 @@ def resume_after_refusal(r, name, now_tier, handover=""):
     key = push_key(name)
     if not DRY_RUN:
         fp_mod().note_event("resume", key or name, f"{hm(r['at'])} 被额度打断，已换到 {SHORT.get(now_tier, now_tier)} 自动续上")
-    if key and r["asked"]:
+    if key and r["asked"] and not fp_mod().quiet_now(time.time()):  # at night: the 🌙 line, not a card at 08:30
         where = "" if r["asked"][0].strip() == "direct message" else "（原消息在群里）"
         short = full if len(full) <= 60 else full[:59] + "…"
         push(["--as", key, "--to", "dm", "--title", "额度打断，已自动续上",
@@ -461,9 +461,10 @@ def main():
             text += f"\n**没切成功：{'、'.join(failed)}**，下一轮会再试。"
         if not DRY_RUN:
             fp_mod().note_event("switch", "assistant", text.split("\n")[0][:80])
-        push(["--as", "assistant", "--to", "dm", "--urgent",
-              "--title", "额度切换：已切回 Fable" if want == "fable" else f"额度切换：bot 改用 {SHORT[want]}",
-              "--text", text])
+        if not fp_mod().quiet_now(now):  # at night nothing for Neal to do: the brief's 🌙 line reports it
+            push(["--as", "assistant", "--to", "dm",
+                  "--title", "额度切换：已切回 Fable" if want == "fable" else f"额度切换：bot 改用 {SHORT[want]}",
+                  "--text", text])
 
     # every refused turn is continued on the new model: one wake per bot session, remembered so a crash or a
     # failed wake neither repeats nor loses it (retried up to 3 runs; a bot whose model change failed waits too)

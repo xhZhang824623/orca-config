@@ -1,0 +1,82 @@
+{
+ "body": {
+  "elements": [
+   {
+    "columns": [
+     {
+      "background_style": "yellow-50",
+      "elements": [
+       {
+        "content": "👉 **待你：看一下报错截图，决定先修还是先回滚**",
+        "tag": "markdown"
+       }
+      ],
+      "padding": "6px 10px",
+      "tag": "column",
+      "vertical_spacing": "6px",
+      "weight": 1,
+      "width": "weighted"
+     }
+    ],
+    "flex_mode": "none",
+    "margin": "2px 0px",
+    "tag": "column_set"
+   },
+   {
+    "content": "本地验证时导出按钮报 500，已把日志和截图放进折叠区。",
+    "tag": "markdown"
+   },
+   {
+    "elements": [
+     {
+      "content": "日志：示例 500 错误…",
+      "tag": "markdown"
+     }
+    ],
+    "expanded": false,
+    "header": {
+     "icon": {
+      "color": "blue",
+      "size": "16px 16px",
+      "tag": "standard_icon",
+      "token": "right-small-ccm_outlined"
+     },
+     "icon_expanded_angle": 90,
+     "icon_position": "left",
+     "title": {
+      "content": "<font color='blue'>证据和日志</font>",
+      "tag": "markdown"
+     },
+     "vertical_align": "center"
+    },
+    "padding": "2px 0px 2px 0px",
+    "tag": "collapsible_panel",
+    "vertical_spacing": "6px"
+   },
+   {
+    "content": "<font color='grey'>DigitalSurgery · 09:29 停下 · 3/5 步</font>",
+    "tag": "markdown",
+    "text_size": "notation"
+   }
+  ],
+  "vertical_spacing": "6px"
+ },
+ "config": {
+  "summary": {
+   "content": "❌ 示例页面修复：本地验证没过，停在第 4 步 · 待你：看一下报错截图，决定先修还是先回滚"
+  },
+  "update_multi": true
+ },
+ "header": {
+  "subtitle": {
+   "content": "本地验证没过，停在第 4 步 · 用时 1 小时 59 分",
+   "tag": "plain_text"
+  },
+  "template": "red",
+  "title": {
+   "content": "❌ 示例页面修复",
+   "tag": "plain_text"
+  }
+ },
+ "schema": "2.0"
+}
