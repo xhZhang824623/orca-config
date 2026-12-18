@@ -8,7 +8,7 @@ the card goes straight to Feishu and is not in the bots' Claude logs.
 Each run (status-truth.timer, every 2 minutes):
   1. false alarms: reads each bot's Feishu DM (as Neal) for Orca's usage cards posted since the last run and checks
      them against Orca's quota readings and the model the bot is on now. A false one gets a reply right under it
-     within minutes: it is a false alarm, the real quota, what the bot is doing, and "resend if unanswered".
+     within minutes with the next action and the weekly reading. Suggest resending only if idle and unanswered.
      A real limit, or quota that cannot be read, gets no reply (the card may be true; model-policy handles limits).
   2. answers: Neal's reply 「1A 2B」 under a relayed Orca question card answers it in Orca (needs-you-relay).
   3. heartbeat: `feishu-push --heartbeat` (open progress cards say the bot still works; silent edits).
@@ -64,19 +64,24 @@ def verdict(key, now, tiers):
         return None, "real: Claude weekly quota used up"
     if tier == "fable" and (fable is None or fable["pct"] >= 100):
         return None, "real or unknown: bot on Fable, Fable quota used up or unread"
-    model = mp.NAMES[tier]
     act = fp.bot_activity(key, now)
     if act and act["what"] == fp.ASKING:
-        doing = f"它 {fp.hm(act['ts'])} 起停在 Orca 的提问框上，等你回答。"
-    elif act and not act["idle"] and now - act["ts"] < fp.ALIVE_FRESH:
-        doing = f"它 {fp.hm(act['ts'])} 还在干活" + (f"（{act['what']}）" if act["what"] else "") + "。"
+        action = "有个问题等你答。\n看到对应的问题卡，长按并点「回复」。"
+    elif act and act["idle"]:
+        action = "收到回复就不用管。\n助手已空闲。没收到回复可在这里重发。"
+    elif act and now - act["ts"] < fp.ALIVE_FRESH:
+        action = "不用重发，助手还在忙。"
     else:
-        doing = "它现在没有在跑的活。"
-    text = (f"⚠️ 上面这条「额度用完」是 Orca 的误报，不用等到重置时间。\n"
-            f"核对过：Claude 总周额度用了 {weekly['pct']:g}%（{fp.hm(weekly['at'])} 的读数），"
-            f"{name} 现在用的是 {model}，还有额度。{doing}\n"
-            "你刚才的消息如果没有得到回复，直接再发一次就行。")
-    return text, "false alarm"
+        action = "先不用重发。\n暂时查不到助手的进度。"
+
+    if weekly.get("reset") and weekly["reset"] <= now:
+        # quota() returns a synthetic zero with the previous week's timestamp after a reset.
+        evidence = "本周额度已重置。"
+    else:
+        pct = f"{weekly['pct']:.2f}".rstrip("0").rstrip(".")
+        usage = "已用超过 99.99%" if pct == "100" else f"已用 {pct}%"
+        evidence = f"截至 {fp.hm(weekly['at'])}，本周额度{usage}。"
+    return f"「额度用完」是误报。{action}\n{evidence}", "false alarm"
 
 
 def main():
