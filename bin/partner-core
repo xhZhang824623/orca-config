@@ -20,6 +20,8 @@ Usage:
   partner-core sync [--no-push]   copy live -> repo, commit, push to GitHub, refresh the Dropbox read-only copy
   partner-core drift              list live files that differ from the repo (exit 1 if any); changes nothing
   partner-core status             one line for the morning brief
+  partner-core deploy [--dry-run] new machine: write the repo's rules back where the tools read them (bots must exist
+                                  in Orca first); a live file that differs is saved before it is replaced
 """
 import filecmp
 import json
@@ -170,12 +172,61 @@ def sync(push=True):
     print(f"partner-core: {len(changed)} change(s) taken in" + (f": {', '.join(changed)}" if changed else ""))
 
 
+def deploy(dry):
+    """New machine (or after a restore): write the repo's rules back to where the tools read them.
+    A live file that differs is saved under ~/.local/state/partner-core/replaced/<time>/ before it is replaced."""
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    saved = STATE / "replaced" / stamp
+    plan = [(CORE / rel, live) for rel, live in FILES.items()]
+    missing_bots = []
+    for a in sorted((CORE / "assistants").iterdir()) if (CORE / "assistants").is_dir() else []:
+        if not (BOTS / a.name).is_dir():
+            missing_bots.append(a.name)
+            continue
+        plan.append((a / "SOUL.md", BOTS / a.name / "SOUL.md"))
+        for f in sorted((a / "skills").rglob("*")) if (a / "skills").is_dir() else []:
+            if f.is_file():
+                plan.append((f, BOTS / a.name / "skills" / f.relative_to(a / "skills")))
+        links = (a / "skills.txt").read_text().splitlines() if (a / "skills.txt").exists() else []
+        for ln in links:
+            if ln.startswith("#") or "\t" not in ln:
+                continue
+            name, target = ln.split("\t", 1)
+            link = BOTS / a.name / "skills" / name
+            if not link.is_symlink() and not link.exists():
+                print(f"link  {link} -> {target}")
+                if not dry:
+                    link.parent.mkdir(parents=True, exist_ok=True)
+                    link.symlink_to(Path(target.replace("~", str(HOME), 1)))
+    for src, live in plan:
+        if not src.exists():
+            continue
+        if live.exists() and live.read_bytes() == src.read_bytes():
+            continue
+        word = "write" if not live.exists() else "replace (old one saved)"
+        print(f"{word}  {live}")
+        if dry:
+            continue
+        if live.exists():
+            keep = saved / str(live).lstrip("/")
+            keep.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(live, keep)
+        live.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, live)
+    for b in missing_bots:
+        print(f"skip  {b}: no bot folder yet; create the bot in Orca first (same name), then run deploy again")
+    if dry:
+        print("dry run: nothing written")
+
+
 def main():
     cmd = sys.argv[1] if len(sys.argv) > 1 else "status"
     if not (CORE / ".git").exists():
         raise SystemExit(f"partner-core: {CORE} is not a git repo yet")
     if cmd == "sync":
         sync(push="--no-push" not in sys.argv)
+    elif cmd == "deploy":
+        deploy("--dry-run" in sys.argv)
     elif cmd == "drift":
         _, changed = diff_against_live()
         print("\n".join(changed) if changed else "no drift")

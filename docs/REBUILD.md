@@ -121,6 +121,10 @@ crontab：目前只有一条一次性的飞书提醒脚本，与 Orca 无关。
 - [ ] `bin/slot-lease status` 正常
 - [ ] 第二天早上收到早报
 
+## 规则和每个助手的说明（核心仓库）
+
+在 Orca 里按原名建好所有 bot 之后：`git clone git@github.com:xhZhang824623/partner-core.git ~/partner`，再跑 `bin/partner-core deploy --dry-run` 看要写哪些，没问题就去掉 `--dry-run`。它把每个助手的 SOUL.md、自带技能和共享技能的链接、Neal 的画像偏好、Claude/Codex 全局规则写回原处；原处已有不同的文件会先存到 `~/.local/state/partner-core/replaced/<时间>/`。记忆不在这里：个人、学业、家庭的在 Dropbox（`partner-memory` 会自动交给助手），公司的在飞书「伙伴记忆（公司）」。
+
 ## 机密（age 加密，跟着核心仓库走）
 
 所有 bot 的飞书 App Secret（含 Juan-Assistant）和 Mail-Assistant 的登录文件，加密存在私有仓库 `partner-core` 的 `secrets/secrets.json.age`，每晚 23:30 有变化就重新加密。新机器：
