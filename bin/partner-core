@@ -9,20 +9,23 @@ The core repo holds what makes the partner *this* partner, independent of the to
   secrets/       age-encrypted machine secrets + who may open them (owned by bin/partner-secrets)
   CHANGELOG.md   one line per sync that changed something
 
-Phase 1 (now): the live files are still where people and bots edit, so `sync` copies live -> repo and commits
-every change, so nothing is lost and every change is versioned. Phase 2 flips the direction (repo -> live,
-with approval); the MAP below is the single list both directions use.
+Phase 1: `sync` copies live -> repo and commits local edits. It fetches but never merges GitHub changes.
+Phase 2: `review` shows incoming changes. Only the owner's `apply --yes` merges and deploys repo -> live,
+after collecting any new live edits. Both directions use FILES below.
 
 Memory is NOT here: it lives per world (Dropbox for personal/study/family, Feishu for company).
 Secrets are NOT here in plain text: only the age-encrypted file in secrets/.
 
 Usage:
   partner-core sync [--no-push]   copy live -> repo, commit, push to GitHub, refresh the Dropbox read-only copy
+  partner-core review             show fetched commits, files and secret checks without changing anything
+  partner-core apply --yes        collect live edits, merge GitHub changes, check, deploy and push with approval
   partner-core drift              list live files that differ from the repo (exit 1 if any); changes nothing
   partner-core status             one line for the morning brief
   partner-core deploy [--dry-run] new machine: write the repo's rules back where the tools read them (bots must exist
                                   in Orca first); a live file that differs is saved before it is replaced
 """
+import fcntl
 import json
 import os
 import re
@@ -51,7 +54,9 @@ FILES = {
 }
 SKIP = shutil.ignore_patterns("__pycache__", ".playwright-mcp", "*.pyc", ".DS_Store")
 MANAGED = ("identity", "rules", "assistants")       # the only paths sync rebuilds; anything else in ~/partner is left alone
+TRACKED = (*MANAGED, "secrets")
 SECRETS_ALLOWED = {"recipients.txt", "secrets.json.age"}
+MAX_SCAN = 2_000_000
 # things that must never land in the repo or Dropbox in plain text
 SECRET = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----|AGE-SECRET-KEY-|\bghp_[A-Za-z0-9]{30,}|\bsk-[A-Za-z0-9_-]{30,}"
                     r"|\bxox[bp]-[A-Za-z0-9-]{20,}|[\"']?app_?secret[\"']?\s*[:=]\s*[\"']?[A-Za-z0-9]{20,}"
@@ -59,7 +64,10 @@ SECRET = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----|AGE-SECRET-KEY-|\bghp_[
 
 
 def git(*args, check=True):
-    r = subprocess.run(["git", "-C", str(CORE), *args], capture_output=True, text=True, timeout=120)
+    try:
+        r = subprocess.run(["git", "-C", str(CORE), *args], capture_output=True, text=True, errors="replace", timeout=120)
+    except subprocess.TimeoutExpired:
+        raise SystemExit(f"partner-core: git {args[0]} 超时")
     if check and r.returncode:
         raise SystemExit(f"partner-core: git {' '.join(args[:2])} failed: {(r.stderr or r.stdout).strip()[:300]}")
     return r.stdout
@@ -129,7 +137,7 @@ def secret_hits(root, paths=None):
         if f.is_symlink() or not f.is_file():
             continue
         try:
-            if f.stat().st_size > 2_000_000 or SECRET.search(f.read_text(errors="ignore")):
+            if f.stat().st_size > MAX_SCAN or SECRET.search(f.read_text(errors="ignore")):
                 hits.append(str(f.relative_to(root)))
         except OSError:
             hits.append(str(f.relative_to(root)))
@@ -138,13 +146,56 @@ def secret_hits(root, paths=None):
 
 def secrets_dir_problems():
     d = CORE / "secrets"
+    if d.is_symlink() or (d.exists() and not d.is_dir()):
+        return ["（需要是普通目录）"]
     if not d.exists():
         return []
-    bad = [p.name for p in d.iterdir() if p.name not in SECRETS_ALLOWED]
+    bad = [p.name for p in d.iterdir() if p.name not in SECRETS_ALLOWED or p.is_symlink() or not p.is_file()]
     blob = d / "secrets.json.age"
-    if blob.exists() and not blob.read_bytes().startswith(b"-----BEGIN AGE ENCRYPTED FILE-----"):
+    if blob.name not in bad and blob.exists() and not blob.read_bytes().startswith(b"-----BEGIN AGE ENCRYPTED FILE-----"):
         bad.append("secrets.json.age（不是 age 加密的）")
     return bad
+
+
+def remote_branch():
+    branch = git("branch", "--show-current").strip()
+    ref = f"origin/{branch}"
+    if branch and git("rev-parse", "--verify", "--quiet", f"refs/remotes/{ref}", check=False):
+        return ref
+
+
+def incoming(ref):
+    """Commits and net file changes on the remote side only, even when both sides have edits."""
+    if not ref:
+        return [], {}
+    fields = git("log", "-z", "--format=%as%x00%an%x00%s", f"HEAD..{ref}", "--").split("\0")
+    commits = list(zip(fields[::3], fields[1::3], fields[2::3]))
+    if not commits:
+        return [], {}
+    fields = git("diff", "--name-status", "-z", "--no-renames", f"HEAD...{ref}", "--", *TRACKED).split("\0")
+    return commits, dict(zip(fields[1::2], fields[::2]))
+
+
+def review():
+    """Read the last fetched versions directly from Git, without checking them out."""
+    ref = remote_branch()
+    commits, files = incoming(ref)
+    if not commits:
+        print("上次获取的 GitHub 改动都已合并。")
+        return
+    print(f"GitHub 上有 {len(commits)} 条提交待合并：")
+    for date, author, subject in commits:
+        print(f"  {subject}（作者：{author}，日期：{date}）")
+    hits = []
+    for path, kind in files.items():
+        label = {"A": "新增", "D": "删除"}.get(kind, "修改")
+        print(f"  {label}  {path}")
+        if kind == "D":
+            continue
+        blob = f"{ref}:{path}"
+        if int(git("cat-file", "-s", blob)) > MAX_SCAN or SECRET.search(git("cat-file", "blob", blob)):
+            hits.append(path)
+    print("密钥检查：" + ("这些文件可能含有密钥，请先处理：" + "、".join(hits) if hits else "没发现可疑内容。"))
 
 
 def export_dropbox():
@@ -168,12 +219,13 @@ def record(**kw):
     (STATE / "last-sync.json").write_text(json.dumps({"at": time.time(), **kw}, ensure_ascii=False))
 
 
-def sync(push=True):
-    STATE.mkdir(parents=True, exist_ok=True)
+def collect():
+    """Commit live edits before deciding whether to merge or push."""
     tmp = Path(tempfile.mkdtemp(prefix="live-", dir=STATE))   # private (0700), removed in finally
     try:
         changed, missing = diff_against_live(tmp)
         hits = secret_hits(tmp) + secret_hits(CORE, [CORE / "README.md", CORE / "CHANGELOG.md"])
+        hits += secret_hits(CORE, (CORE / "secrets").rglob("*"))
         bad_secrets = secrets_dir_problems()
         if hits or bad_secrets:
             record(changed=[], refused=hits + [f"secrets/{b}" for b in bad_secrets])
@@ -189,18 +241,79 @@ def sync(push=True):
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     # commit whatever the managed tree holds that HEAD does not (also retries a commit that failed last time)
-    if git("status", "--porcelain", "--", *MANAGED, "CHANGELOG.md", check=False).strip():
-        git("add", "-A", "--", *MANAGED, "CHANGELOG.md")
+    paths = [p for p in (*MANAGED, "CHANGELOG.md") if (CORE / p).exists() or git("ls-files", "--", p)]
+    if git("status", "--porcelain", "--", *paths).strip():
+        git("add", "-A", "--", *paths)
         git("commit", "-q", "-m", f"sync: live edits ({len(changed)})\n\n" + "\n".join(changed))
     if git("status", "--porcelain", "--", "secrets", check=False).strip():
         git("add", "-A", "--", "secrets")
         git("commit", "-q", "-m", "secrets: re-encrypted (values never in plain text)")
-    if push and git("remote", check=False).strip():
-        git("push", "-q", "origin", "HEAD")
-    export_dropbox()
-    record(changed=changed, missing=missing)
     print(f"partner-core: {len(changed)} change(s) taken in" + (f": {', '.join(changed)}" if changed else "")
           + (f"; live source missing, repo copy kept: {', '.join(missing)}" if missing else ""))
+    return changed, missing
+
+
+def apply_changes(ref):
+    """Merge, check the result before touching live files, then deploy."""
+    if git("status", "--porcelain", "--untracked-files=no"):
+        raise SystemExit("仓库里还有未提交的改动，请先处理。")
+    try:
+        git("merge", "--no-edit", ref)
+    except SystemExit:
+        if not git("rev-parse", "--verify", "--quiet", "MERGE_HEAD", check=False):
+            raise
+        conflicts = git("diff", "--name-only", "--diff-filter=U", "-z").rstrip("\0").split("\0")
+        git("merge", "--abort")
+        raise SystemExit("合并有冲突，已撤销合并：" + "、".join(conflicts))
+    try:
+        hits = secret_hits(CORE, (p for top in TRACKED for p in (CORE / top).rglob("*")))
+        hits += secret_hits(CORE, [CORE / "README.md", CORE / "CHANGELOG.md"])
+        hits += [f"secrets/{b}" for b in secrets_dir_problems()]
+        if hits:
+            raise SystemExit("密钥检查没通过，已撤销合并：" + "、".join(hits))
+    except (OSError, SystemExit):
+        git("reset", "--hard", "ORIG_HEAD")
+        raise
+    deploy(dry=False)
+
+
+def sync(push=True, apply=False):
+    remote = bool(git("remote").strip())
+    error = ""
+    if remote:
+        try:
+            git("fetch", "-q", "origin")
+        except SystemExit:
+            error = "无法从 GitHub 获取改动，已跳过推送，要查。"
+            print(error, file=sys.stderr)
+    ref = remote_branch() if remote else None
+    if apply and (error or not ref):
+        raise SystemExit("无法获取对应的远程分支，未合并。")
+    changed, missing = collect()
+    result = dict(changed=changed, missing=missing)
+    if error:
+        result["error"] = error
+    commits, files = incoming(ref)
+    if commits:
+        result["incoming"] = dict(count=len(commits), subjects=[s[:100] for _, _, s in commits], files=list(files))
+    if apply:
+        try:
+            apply_changes(ref)
+        except SystemExit as e:
+            record(**result, error=str(e))
+            raise
+        result.pop("incoming", None)
+        print("已合并并部署伙伴核心规则。")
+    elif commits:
+        print(f"GitHub 上有 {len(commits)} 条提交待合并，已跳过推送。请先运行 partner-core review。")
+    if push and remote and not error and "incoming" not in result:
+        try:
+            git("push", "-q", "origin", "HEAD")
+        except SystemExit:
+            record(**result, error="推送到 GitHub 失败，要查。")
+            raise
+    record(**result)
+    export_dropbox()
 
 
 def deploy(dry):
@@ -260,8 +373,15 @@ def main():
     cmd = sys.argv[1] if len(sys.argv) > 1 else "status"
     if not (CORE / ".git").exists():
         raise SystemExit(f"partner-core: {CORE} is not a git repo yet")
-    if cmd == "sync":
-        sync(push="--no-push" not in sys.argv)
+    if cmd in ("sync", "apply"):
+        if cmd == "apply" and "--yes" not in sys.argv[2:]:
+            raise SystemExit("请先运行 partner-core review 查看改动，主人同意后再运行 partner-core apply --yes。")
+        STATE.mkdir(parents=True, exist_ok=True)
+        with (STATE / "sync.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            sync(push=cmd == "apply" or "--no-push" not in sys.argv, apply=cmd == "apply")
+    elif cmd == "review":
+        review()
     elif cmd == "deploy":
         deploy("--dry-run" in sys.argv)
     elif cmd == "drift":
@@ -280,6 +400,15 @@ def main():
             if last.get("refused"):
                 print(f"伙伴核心规则：没收录，这些文件里有像密钥的内容，要处理：{'、'.join(last['refused'])}")
                 return 0
+            pending = last.get("incoming")
+            error = last.get("error", "")
+            if pending:
+                files = pending["files"]
+                shown = "、".join(files[:8]) + (f" 等 {len(files)} 个文件" if len(files) > 8 else "")
+                detail = f"（改了：{shown}）" if files else ""
+                print(f"伙伴核心规则：GitHub 上有 {pending['count']} 处改动要你合并{detail}。"
+                      f"先看就跟 Assistant 说「看规则改动」，同意就说「合并规则」。{error}")
+                return 0
             sec = {}
             try:
                 sec = json.loads((HOME / ".local/state/partner-secrets/last.json").read_text())
@@ -288,7 +417,8 @@ def main():
             print(f"伙伴核心规则：上次收录 {age_h:.0f} 小时前，收进 {len(last['changed'])} 处仓库外的改动。"
                   + ("超过两天没收录，要查。" if age_h > 48 else "")
                   + (f"原处找不到、仓库里留着的：{'、'.join(last['missing'])}，要查。" if last.get("missing") else "")
-                  + (f"机密没更新（{sec.get('error', '')[:60]}），要查。" if sec and not sec.get("ok") else ""))
+                  + (f"机密没更新（{sec.get('error', '')[:60]}），要查。" if sec and not sec.get("ok") else "")
+                  + error)
         except (OSError, ValueError, KeyError):
             print("伙伴核心规则：还没收录过。")
     else:

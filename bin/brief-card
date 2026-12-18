@@ -28,7 +28,8 @@ brief.json (every key optional except "status"):
   ],                                                               # kind: decide | meeting | work | check | due
   "tiles": [{"value": "0/2", "label": "本地槽位", "tone": "ok"}],  # ≤ 4; tone ok | warn | bad
   "warn":  ["Gemini 周额度只剩 1%（12-21 重置），这期间交给 Codex"],
-  "more":  [["巡检", "今天还没出结果"], ["GitLab", "6 个 MR 没指定审查人"], ["CUHK", "7 天内无截止"]],
+  "more":  [["巡检", "今天还没出结果"], ["GitLab", "6 个 MR 没指定审查人"], ["CUHK", "7 天内无截止"],
+            ["底座", ["备份到笔记本：…", "伙伴记忆：…"]]],             # a list: one line each (≤ 120 chars)
   "today": ["10:00 复查京东发票", "17:50 起草日报"]                 # what the assistant itself will do
 }
 Prints "OK brief card <message id>"; then reply NO_REPLY. Same content again within 30 min: not re-sent.
@@ -173,10 +174,16 @@ def more_block(b):
     today = b.get("today") or []
     els = []
     if more:
-        body = "\n".join(f"**{label(k, 8)}**　{zh('more', v, 80)}" for k, v in more)
+        rows = []
+        for k, v in more:
+            if isinstance(v, list):  # several status lines under one label (底座): one line each, ≤ 120 chars
+                rows.append(f"**{label(k, 8)}**\n" + "\n".join(f"· {zh('more', x, 120)}" for x in v))
+            else:
+                rows.append(f"**{label(k, 8)}**　{zh('more', v, 80)}")
+        body = "\n".join(rows)
         els.append({"tag": "collapsible_panel", "expanded": False, "margin": "4px 0px 0px 0px",
                     "header": {"title": {"tag": "markdown",
-                                         "content": "<font color='blue'>巡检 · 代码 · 截止 · 自动任务</font>"},
+                                         "content": "<font color='blue'>巡检 · 代码 · 截止 · 自动任务 · 底座</font>"},
                                "vertical_align": "center", "icon_position": "left", "icon_expanded_angle": 90,
                                "icon": {"tag": "standard_icon", "token": "right-small-ccm_outlined",
                                         "color": "blue", "size": "16px 16px"}},

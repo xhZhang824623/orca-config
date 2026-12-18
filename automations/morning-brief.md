@@ -19,7 +19,7 @@
 6. **本地环境**：`/home/nealzhang/orca/projects/Orca环境搭建/bin/slot-lease status` 的槽位占用。
 7. **额度**：读 `~/.config/orca/orca-usage-readings.json`，Claude 周额度、Fable 周额度、Antigravity 用量。Fable ≥98% 标 bad，并写明「bot 和开发已自动切到 Opus 5.5，<重置时间> 重置后切回」（`bin/model-policy status` 看当前用哪个）；Gemini 剩不到 20% 标 warn，不到 5% 标 bad。
 
-8. **伙伴底座**：依次跑 `/home/nealzhang/orca/projects/Orca环境搭建/bin/` 下的 `partner-backup status`、`partner-memory status`、`partner-core status`、`outage-ledger summary`，每个一行，原样放进 `more` 的「底座」。里面有「天没备份成功」「要你合并」「没收录」「要查」的，同一句也放进 `warn`。
+8. **伙伴底座**：依次跑 `/home/nealzhang/orca/projects/Orca环境搭建/bin/` 下的 `partner-backup status`、`partner-memory status`、`partner-core status`、`outage-ledger summary`，每个一行，原样放进 `more` 的「底座」，写成列表：`["底座", ["第一行", "第二行", "第三行", "第四行"]]`（每行不超过 120 字）。里面有「天没备份成功」「要你合并」「没收录」「要查」的，再缩成一句不超过 80 字的话放进 `warn`（例如「规则库有 2 处改动要你合并：先说「看规则改动」，同意就说「合并规则」」）。
 
 某一项拿不到数据就写「取不到：原因」，不要编。
 
@@ -44,7 +44,7 @@
 - `plan`：上面排好的今天安排，每条 `time`（如 `09:30`、`11:30–12:00`、`上午`）、`what`（≤40 字）、`why`（一句）、`kind`（decide 决定 / meeting 会议 / work 动手 / check 验收 / due 截止）。
 - `tiles`：最多 4 个数字块：本地槽位、Fable 周额度、Gemini 额度等，`tone` 用 ok / warn / bad。
 - `warn`：要提醒的一两句（额度快用完、某个服务挂了）。
-- `more`：放折叠区的次要信息：`[["巡检","…"],["GitLab","…"],["master","…"],["CUHK","…"],["自动任务","…"],["底座","四行，换行分开"]]`。
+- `more`：放折叠区的次要信息：`[["巡检","…"],["GitLab","…"],["master","…"],["CUHK","…"],["自动任务","…"],["底座",["四行，一行一个字符串"]]]`。
 - `today`：助理自己今天会做的事（`HH:MM 事情`）。
 
 然后跑 `/home/nealzhang/orca/projects/Orca环境搭建/bin/day-card --as assistant --part brief --file /tmp/brief-<YYYYMMDD>.json`（今天的卡：早上是进展和安排，18:30 日报起草后同一张卡会加上日报草稿重发）。看到 `OK day card …` 就发出去了，不要再跑，这一轮回复只写 `NO_REPLY`。脚本报错（某段太长、不是中文）就按提示改 JSON 再跑；实在发不出去才退回用文字回复，第一行写「卡片没发出去：原因」。

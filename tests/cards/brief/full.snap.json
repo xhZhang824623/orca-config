@@ -270,7 +270,7 @@
    {
     "elements": [
      {
-      "content": "**巡检**　今天还没出结果\n**底座**　备份到笔记本：8 小时前备份成功。 伙伴记忆（Dropbox）：0 小时前同步过。",
+      "content": "**巡检**　今天还没出结果\n**底座**　备份到笔记本：8 小时前备份成功。 伙伴记忆（Dropbox）：0 小时前同步过。\n**底座**\n· 备份到笔记本：2 小时前备份成功。离线硬盘还没备份过：插上标着 PARTNER-OFFLINE 的硬盘就会自动备份。\n· 伙伴核心规则：上次收录 2 小时前，收进 0 处仓库外的改动。",
       "tag": "markdown"
      }
     ],
@@ -285,7 +285,7 @@
      "icon_expanded_angle": 90,
      "icon_position": "left",
      "title": {
-      "content": "<font color='blue'>巡检 · 代码 · 截止 · 自动任务</font>",
+      "content": "<font color='blue'>巡检 · 代码 · 截止 · 自动任务 · 底座</font>",
       "tag": "markdown"
      },
      "vertical_align": "center"
