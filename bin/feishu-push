@@ -289,7 +289,11 @@ def orca_activity(bot_key, now):
         return {"ts": last, "what": "", "helpers": 0, "idle": True}
     name = tools[0] if tools else ""
     what = f"后台 {helpers} 个助手在跑" if helpers else next((w for k, w in TOOL_WORDS if k in name), "")
-    return {"ts": max(last, now - 60) if tools else last, "what": what, "helpers": helpers, "idle": False}
+    # a running tool writes nothing while it runs, so it counts as activity now, but not for ever: a crashed
+    # agent can leave a tool-call marked running; after an hour with no journal write it says nothing
+    fresh = now - last < (90 if helpers else 60) * 60
+    return {"ts": max(last, now - 60) if tools and fresh else last, "what": what if fresh else "",
+            "helpers": helpers, "idle": False}
 
 
 def bot_activity(bot_key, now=None):
@@ -1293,7 +1297,8 @@ def run_task(a, bot_key, bot, body):
         t.pop("alive_ts", None)   # the bot spoke for itself; the heartbeat starts again from here
         t.pop("alive_what", None)
         if not overdue(t, now):
-            t.pop("overdue_pinged", None)  # late again later means a new warning; still late means no repeat
+            for k in ("overdue_pinged", "overdue_look", "overdue_rang"):
+                t.pop(k, None)  # late again later means a new warning; still late means no repeat
 
         ends = t["state"] in ("done", "failed") and t["state"] != before
         wants_result = ends and not a.no_ping and (t["state"] == "failed" or a.notify)
@@ -1407,17 +1412,25 @@ def reap():
                 print(f"default due, bot woken: {path.stem}")
                 continue
             late = overdue(t, now)
-            if not late or t.get("overdue_pinged") or quiet:
+            if not late or quiet:
                 continue  # in quiet hours the warning waits for the morning
-            if DRY_RUN:
-                print(f"[dry-run] overdue: {path.stem}: {late}")
+            # the card is redrawn when its look changes (working → stuck, asking → working …); only "maybe stuck"
+            # rings, once per lateness: a card that was silently orange still rings when the bot then stops
+            look = late_look(t, now)
+            if t.get("overdue_pinged") and look[3] == t.get("overdue_look"):
                 continue
-            t["overdue_pinged"] = now
+            ring = look == OVERDUE and not t.get("overdue_rang")
+            if DRY_RUN:
+                print(f"[dry-run] overdue: {path.stem}: {late}" + (" (rings)" if ring else ""))
+                continue
+            t["overdue_pinged"], t["overdue_look"] = now, look[3]
+            if ring:
+                t["overdue_rang"] = now
             save(path, t)
             if publish(bot, t, now, path):
-                if late_look(t, now) == OVERDUE:  # only "maybe stuck" rings; working / asking is a silent edit
+                if ring:
                     ping(bot, t.get("message_id"), f"⚠️ {t['title']}超时了：{late}，{late_verdict(t, now)}")
-                print(f"overdue: {path.stem}")
+                print(f"overdue: {path.stem} ({look[1]})")
     return 0
 
 
