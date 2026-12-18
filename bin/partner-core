@@ -20,7 +20,9 @@ Secrets are NOT here in plain text: only the age-encrypted file in secrets/.
 Usage:
   partner-core sync [--no-push]   copy live -> repo, commit, push to GitHub, refresh the Dropbox read-only copy
   partner-core review             show incoming commits, files and secret checks without changing anything
-  partner-core apply --yes        collect live edits, merge GitHub changes, check, deploy and push with approval
+  partner-core apply --yes        collect live edits, merge exactly the commit `review` showed, check, deploy the
+                                  merged files only and push; a change to who can open the secrets (a new device)
+                                  also needs --devices
   partner-core drift              list live files that differ from the repo (exit 1 if any); changes nothing
   partner-core status             one line for the morning brief
   partner-core deploy [--dry-run] new machine: write the repo's rules back where the tools read them (bots must exist
@@ -203,6 +205,27 @@ def incoming_problem(repo, ref, path):
     return SECRET.search(text)
 
 
+def incoming_links(repo, ref):
+    """Incoming paths that would become symlinks: the core holds plain files only (a link could point a
+    later export or deploy at a private file)."""
+    out = []
+    for line in git("diff", "--raw", "--no-renames", f"HEAD...{ref}", "--", *TRACKED, repo=repo).splitlines():
+        meta, _, path = line.partition("\t")
+        if meta.split()[1:2] == ["120000"]:
+            out.append(path)
+    return out
+
+
+def new_devices(repo, ref):
+    """Labels of keys an incoming change adds to secrets/recipients.txt (who can open the secrets)."""
+    def keys(spec):
+        text = git("show", spec, repo=repo, check=False) or ""
+        return {ln.split()[0]: ln.partition("#")[2].strip() for ln in text.splitlines()
+                if ln.strip().startswith("age1")}
+    before, after = keys("HEAD:secrets/recipients.txt"), keys(f"{ref}:secrets/recipients.txt")
+    return [after[k] or k[:16] for k in after if k not in before]
+
+
 def review():
     """Fetch into a throwaway bare clone so even the repo's refs and FETCH_HEAD stay untouched."""
     branch = git("branch", "--show-current").strip()
@@ -234,6 +257,16 @@ def show_review(repo, ref):
         if kind != "D" and incoming_problem(repo, ref, path):
             hits.append(path)
     print("密钥检查：" + ("这些文件有问题，请先处理：" + "、".join(hits) if hits else "没发现可疑内容。"))
+    links = incoming_links(repo, ref)
+    if links:
+        print("不会合并：这些文件是符号链接（核心仓库只收普通文件）：" + "、".join(links))
+    devices = new_devices(repo, ref) if "secrets/recipients.txt" in files else []
+    if devices:
+        print("⚠ 这次改动会让新设备能打开机密：" + "、".join(devices) + "。确认是你自己批准的设备，合并时要加 --devices。")
+    sha = git("rev-parse", ref, repo=repo).strip()
+    STATE.mkdir(parents=True, exist_ok=True)
+    (STATE / "reviewed.json").write_text(json.dumps({"sha": sha, "at": time.time()}))
+    print(f"（已记下这次看的版本 {sha[:8]}；合并时只合这个版本，之后 GitHub 上再有新提交就要重新看。）")
 
 
 def export_dropbox():
@@ -241,7 +274,10 @@ def export_dropbox():
         return
     tmp = DROPBOX_COPY.with_name(DROPBOX_COPY.name + ".tmp")
     shutil.rmtree(tmp, ignore_errors=True)
-    shutil.copytree(CORE, tmp, ignore=shutil.ignore_patterns(".git", "secrets"))
+    skip = shutil.ignore_patterns(".git", "secrets")
+    # links are left out, never followed: a link must not copy a private file into Dropbox
+    shutil.copytree(CORE, tmp, ignore=lambda d, names: set(skip(d, names)) |
+                    {n for n in names if os.path.islink(os.path.join(d, n))})
     (tmp / "这是只读副本.md").write_text(
         "# 只读副本\n\n这里是伙伴核心规则仓库（工作站 `~/partner`，GitHub 私有仓库）的只读副本，每晚刷新。\n\n"
         "- 在这里改**不会生效**，下次刷新会被覆盖。\n"
@@ -290,10 +326,24 @@ def collect():
     return changed, missing
 
 
-def apply_changes(ref):
-    """Merge, check the result before touching live files, then deploy."""
+def apply_changes(ref, devices=False):
+    """Merge exactly what Neal reviewed, check the result before touching live files, then deploy what it changed."""
     if git("status", "--porcelain", "--untracked-files=no"):
         raise SystemExit("仓库里还有未提交的改动，请先处理。")
+    sha = git("rev-parse", ref).strip()
+    try:
+        seen = json.loads((STATE / "reviewed.json").read_text())
+    except (OSError, ValueError):
+        seen = {}
+    if seen.get("sha") != sha:
+        raise SystemExit("GitHub 上的版本和你上次看的不一样（或还没看过），未合并。请先运行 partner-core review 再决定。")
+    links = incoming_links(CORE, ref)
+    if links:
+        raise SystemExit("未合并：这些文件是符号链接，核心仓库只收普通文件：" + "、".join(links))
+    added = new_devices(CORE, ref)
+    if added and not devices:
+        raise SystemExit("未合并：这次改动会让新设备能打开机密（" + "、".join(added) + "）。"
+                         "确认是你批准的设备后，用 partner-core apply --yes --devices。")
     try:
         git("merge", "--no-edit", ref)
     except SystemExit:
@@ -310,10 +360,12 @@ def apply_changes(ref):
         git("reset", "--hard", "ORIG_HEAD")
         raise
     deleted = git("diff", "--no-renames", "--name-only", "--diff-filter=D", "-z", "ORIG_HEAD", "HEAD", "--", *MANAGED)
-    deploy(dry=False, deleted=deleted.split("\0")[:-1])
+    merged = git("diff", "--no-renames", "--name-only", "-z", "ORIG_HEAD", "HEAD", "--", *MANAGED)
+    (STATE / "reviewed.json").unlink(missing_ok=True)   # one approval, one merge
+    deploy(dry=False, deleted=deleted.split("\0")[:-1], only=set(merged.split("\0")[:-1]), base="ORIG_HEAD")
 
 
-def sync(push=True, apply=False):
+def sync(push=True, apply=False, devices=False):
     remote = bool(git("remote").strip())
     error = ""
     if remote:
@@ -334,7 +386,7 @@ def sync(push=True, apply=False):
         result["incoming"] = dict(count=len(commits), subjects=[s[:100] for _, _, s in commits], files=list(files))
     if apply:
         try:
-            apply_changes(ref)
+            apply_changes(ref, devices)
         except SystemExit as e:
             record(**result, error=str(e))
             raise
@@ -352,9 +404,11 @@ def sync(push=True, apply=False):
     export_dropbox()
 
 
-def deploy(dry, deleted=()):
+def deploy(dry, deleted=(), only=None, base=None):
     """New machine (or after a restore): write the repo's rules back to where the tools read them.
-    A live file that differs is saved under ~/.local/state/partner-core/replaced/<time>/ before it is replaced."""
+    A live file that differs is saved under ~/.local/state/partner-core/replaced/<time>/ before it is replaced.
+    only/base (after a merge): touch only the files the merge changed, and only if the live file is still what
+    was collected at `base` (someone may have edited it in the seconds since); others are reported, not touched."""
     stamp = time.strftime("%Y%m%d-%H%M%S")
     saved = STATE / "replaced" / stamp
     plan = [(CORE / rel, live) for rel, live in FILES.items()]
@@ -386,7 +440,22 @@ def deploy(dry, deleted=()):
                 if not dry:
                     link.parent.mkdir(parents=True, exist_ok=True)
                     link.symlink_to(Path(target.replace("~", str(HOME), 1)))
+    rel_of = {v: k for k, v in FILES.items()}
     for src, live in plan:
+        if only is not None:
+            if src is not None:
+                rel = str(src.relative_to(CORE))
+            elif live in rel_of:
+                rel = rel_of[live]
+            else:
+                rel = str(Path("assistants") / live.relative_to(BOTS)) if BOTS in live.parents else None
+            if rel not in only:
+                continue
+            if base and live.is_file():
+                was = subprocess.run(["git", "-C", str(CORE), "show", f"{base}:{rel}"], capture_output=True)
+                if was.returncode or was.stdout != live.read_bytes():
+                    print(f"skip  {live}: changed since the merge started (or is new); left as it is, next sync takes it in")
+                    continue
         if src is None:
             if not live.is_file():
                 continue
@@ -431,7 +500,8 @@ def main():
         STATE.mkdir(parents=True, exist_ok=True)
         with (STATE / "sync.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            sync(push=cmd == "apply" or "--no-push" not in sys.argv, apply=cmd == "apply")
+            sync(push=cmd == "apply" or "--no-push" not in sys.argv, apply=cmd == "apply",
+                 devices="--devices" in sys.argv[2:])
     elif cmd == "review":
         review()
     elif cmd == "deploy":
