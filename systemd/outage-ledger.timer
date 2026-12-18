@@ -1,0 +1,10 @@
+[Unit]
+Description=Outage ledger: after boot and before the 08:45 morning brief
+
+[Timer]
+OnBootSec=5min
+OnCalendar=*-*-* 08:30:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

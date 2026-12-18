@@ -1,0 +1,155 @@
+#!/usr/bin/python3
+"""Keep one runaway job from taking the whole workstation down.
+
+Orca runs every agent session (bots and chats) as its own systemd scope inside one
+"orca_ptys_orca_daemon_*" slice, and anything an agent starts (tests, training runs,
+docker clients) runs inside that agent's scope. On 12-18 01:15 a python started by one
+agent grew to 11 GB and the kernel had to do a machine-wide OOM kill.
+
+This applies cgroup limits to those units, at runtime, without restarting anything:
+  * the agent pool slice     MemoryMax (default 26G): desktop and system keep ~5 GB
+  * each agent session scope MemoryHigh/MemoryMax (16G/18G): a runaway is killed inside
+                             its own session, not machine-wide; MemoryLow=400M protects
+                             the small bot process itself from reclaim
+  * the Orca daemon scope    MemoryLow=256M
+
+New sessions appear all the time, so a timer runs this every 30 s. Limits are --runtime:
+they vanish on reboot or daemon restart and the timer puts them back. Undo everything with
+  mem-guard --revert
+
+Usage: mem-guard [--dry-run] [--status] [--revert]
+"""
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+UID = os.getuid()
+BASE = Path(f"/sys/fs/cgroup/user.slice/user-{UID}.slice/user@{UID}.service")
+LOG = Path.home() / ".local/state/mem-guard/applied.jsonl"
+
+POOL_MAX = os.environ.get("MEM_GUARD_POOL_MAX", "26G")
+SCOPE_HIGH = os.environ.get("MEM_GUARD_SCOPE_HIGH", "16G")
+SCOPE_MAX = os.environ.get("MEM_GUARD_SCOPE_MAX", "18G")
+SCOPE_LOW = os.environ.get("MEM_GUARD_SCOPE_LOW", "400M")
+DAEMON_LOW = os.environ.get("MEM_GUARD_DAEMON_LOW", "256M")
+
+POOL_RE = re.compile(r"^orca_ptys_orca_daemon_[0-9a-f_]+\.slice$")
+SCOPE_RE = re.compile(r"^orca_provider_.*\.scope$")
+DAEMON_RE = re.compile(r"^orca-daemon-[0-9a-f-]+\.scope$")
+
+UNITS = {"K": 1024, "M": 1024 ** 2, "G": 1024 ** 3, "T": 1024 ** 4}
+FILES = {"MemoryLow": "memory.low", "MemoryHigh": "memory.high", "MemoryMax": "memory.max"}
+
+
+def to_bytes(v):
+    v = str(v).strip()
+    if v in ("max", "infinity"):
+        return None
+    if v[-1:].upper() in UNITS:
+        return int(float(v[:-1]) * UNITS[v[-1].upper()])
+    return int(v)
+
+
+def read(path, name):
+    try:
+        return (path / name).read_text().strip()
+    except OSError:
+        return None
+
+
+def targets():
+    """(unit, cgroup path, wanted props) for every unit we manage."""
+    out = []
+    if not BASE.is_dir():
+        return out
+    for parent in (BASE, BASE / "app.slice"):
+        if parent.is_dir():
+            for d in sorted(parent.iterdir()):
+                if d.is_dir() and DAEMON_RE.match(d.name):
+                    out.append((d.name, d, {"MemoryLow": DAEMON_LOW}))
+    for d in sorted(BASE.iterdir()):
+        if d.is_dir() and POOL_RE.match(d.name):
+            out.append((d.name, d, {"MemoryMax": POOL_MAX}))
+            for s in sorted(d.iterdir()):
+                if s.is_dir() and SCOPE_RE.match(s.name):
+                    out.append((s.name, s, {"MemoryLow": SCOPE_LOW, "MemoryHigh": SCOPE_HIGH, "MemoryMax": SCOPE_MAX}))
+    return out
+
+
+def plan(unit, path, want):
+    """Return the props that differ from what the cgroup has now, minus unsafe ones."""
+    cur = int(read(path, "memory.current") or 0)
+    todo, skipped = {}, {}
+    for k, v in want.items():
+        have = read(path, FILES[k])
+        if have is None:
+            continue
+        if to_bytes(have) == to_bytes(v):
+            continue
+        # never set a ceiling below what the unit already uses: that would kill or stall it now
+        if k in ("MemoryHigh", "MemoryMax") and to_bytes(v) is not None and cur > to_bytes(v):
+            skipped[k] = f"uses {cur >> 20} MB > {v}"
+            continue
+        todo[k] = v
+    return todo, skipped, cur
+
+
+def apply(unit, props, dry):
+    args = ["systemctl", "--user", "set-property", "--runtime", unit] + [f"{k}={v}" for k, v in props.items()]
+    if dry:
+        print("would run:", " ".join(args))
+        return True
+    r = subprocess.run(args, capture_output=True, text=True)
+    if r.returncode != 0:
+        print(f"mem-guard: {unit}: {r.stderr.strip()}", file=sys.stderr)
+        return False
+    return True
+
+
+def log(entry):
+    LOG.parent.mkdir(parents=True, exist_ok=True)
+    with LOG.open("a") as f:
+        f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
+
+def status():
+    rows = []
+    for unit, path, _ in targets():
+        ev = read(path, "memory.events") or ""
+        ooms = dict(line.split() for line in ev.splitlines() if line).get("oom_kill", "0")
+        rows.append((unit, int(read(path, "memory.current") or 0) >> 20, read(path, "memory.low"),
+                     read(path, "memory.high"), read(path, "memory.max"), ooms))
+    print(f"{'unit':<92} {'now MB':>8} {'low':>12} {'high':>12} {'max':>12} {'oom_kill':>8}")
+    for r in rows:
+        print(f"{r[0]:<92} {r[1]:>8} {str(r[2]):>12} {str(r[3]):>12} {str(r[4]):>12} {r[5]:>8}")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--status", action="store_true")
+    ap.add_argument("--revert", action="store_true", help="drop every runtime limit this tool set")
+    a = ap.parse_args()
+    if a.status:
+        return status()
+    for unit, path, want in targets():
+        if a.revert:
+            props = {k: ("0" if k == "MemoryLow" else "infinity") for k in want}
+            if apply(unit, props, a.dry_run) and not a.dry_run:
+                log({"at": time.time(), "unit": unit, "revert": props})
+            continue
+        todo, skipped, cur = plan(unit, path, want)
+        if skipped:
+            print(f"mem-guard: {unit}: left alone {skipped}", file=sys.stderr)
+        if todo and apply(unit, todo, a.dry_run) and not a.dry_run:
+            log({"at": time.time(), "unit": unit, "set": todo, "current_mb": cur >> 20, "skipped": skipped})
+            print(f"mem-guard: {unit}: {todo}")
+
+
+if __name__ == "__main__":
+    sys.exit(main())

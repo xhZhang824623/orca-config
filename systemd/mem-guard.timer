@@ -1,0 +1,10 @@
+[Unit]
+Description=Re-apply Orca memory limits to new agent sessions every 30 s
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=30s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

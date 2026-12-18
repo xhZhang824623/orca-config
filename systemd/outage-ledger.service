@@ -1,0 +1,7 @@
+[Unit]
+Description=Update the workstation outage ledger from the system journal
+
+[Service]
+Type=oneshot
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/python3 /home/nealzhang/orca/projects/Orca环境搭建/bin/outage-ledger scan

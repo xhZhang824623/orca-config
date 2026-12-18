@@ -1,0 +1,7 @@
+[Unit]
+Description=Cap memory per Orca agent session so one runaway job can't take the workstation down
+
+[Service]
+Type=oneshot
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/python3 /home/nealzhang/orca/projects/Orca环境搭建/bin/mem-guard

@@ -1,0 +1,180 @@
+#!/usr/bin/python3
+"""Keep an honest count of how often the workstation itself took the bots down.
+
+Plan v11 adds the industrial PC only when, after same-machine isolation and the UPS,
+the workstation causes >=2 outages in 4 weeks that don't recover within 10 minutes
+(power cuts excluded), or when memory caps keep blocking experiments. This tool keeps
+that count from the system journal, so the decision is data, not feel.
+
+Events it records (one JSON line each, deduplicated, in ~/.local/state/outage-ledger/):
+  abrupt_end     a boot that ended without the shutdown sequence (power cut or freeze)
+  reboot         a clean reboot or shutdown; `gap_min` is how long the machine was off
+  global_oom     the kernel had to kill something machine-wide (anything could have died)
+  contained_oom  a memory cap killed a job inside its own session (mem-guard worked)
+  on_battery     UPS reported mains loss (once NUT is installed)
+
+Usage:
+  outage-ledger scan [--days 35]      update the ledger from the journal
+  outage-ledger summary [--days 28]   one Chinese line for the morning brief
+  outage-ledger list [--days 28]      the events, newest first
+  outage-ledger start YYYY-MM-DD      count toward the trigger only from this date
+"""
+import argparse
+import json
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+STATE = Path.home() / ".local/state/outage-ledger"
+EVENTS = STATE / "events.jsonl"
+START = STATE / "count-from"   # date isolation + UPS went live; the trigger only counts after it
+TRIGGER = 2          # outages in the window that make the industrial PC worth it
+SLOW_MIN = 10        # an outage counts only if it lasted longer than this
+
+
+def j(args):
+    r = subprocess.run(["journalctl", "--no-pager"] + args, capture_output=True, text=True)
+    return r.stdout
+
+
+def boots():
+    try:
+        return json.loads(j(["--list-boots", "-o", "json"]) or "[]")
+    except json.JSONDecodeError:
+        return []
+
+
+def fmt(us):
+    return time.strftime("%Y-%m-%d %H:%M", time.localtime(us / 1e6))
+
+
+def scan(days):
+    since = (time.time() - days * 86400) * 1e6
+    bl = boots()
+    found = []
+    for i, b in enumerate(bl):
+        if b["last_entry"] < since:
+            continue
+        bid, last = b["boot_id"], b["last_entry"]
+        nxt = bl[i + 1] if i + 1 < len(bl) else None
+        # boot end: only for finished boots
+        if nxt:
+            tail = j(["-b", bid, "-n", "300", "-o", "cat"])
+            # logind records a requested reboot/power-off even when the final targets never reach the disk
+            logind = j(["-b", bid, "-u", "systemd-logind", "-n", "20", "-o", "json", "--output-fields=MESSAGE,__REALTIME_TIMESTAMP"])
+            asked = any(re.search(r"System is (rebooting|powering down)|system will (reboot|power ?off) now", str(json.loads(l).get("MESSAGE", "")))
+                        and last - int(json.loads(l)["__REALTIME_TIMESTAMP"]) < 15 * 60e6
+                        for l in logind.splitlines() if l.strip().startswith("{"))
+            clean = asked or bool(re.search(r"Reached target (shutdown|reboot|poweroff)\.target", tail))
+            gap = (nxt["first_entry"] - last) / 6e7
+            found.append({"key": f"end:{bid}", "kind": "reboot" if clean else "abrupt_end",
+                          "at": fmt(last), "ts": last / 1e6, "gap_min": round(gap, 1),
+                          "next_boot": fmt(nxt["first_entry"])})
+        # kernel OOM kills in this boot
+        for line in j(["-k", "-b", bid, "-o", "json", "--output-fields=MESSAGE,__REALTIME_TIMESTAMP"]).splitlines():
+            try:
+                e = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            msg = e.get("MESSAGE")
+            if not isinstance(msg, str) or "Killed process" not in msg:
+                continue
+            ts = int(e["__REALTIME_TIMESTAMP"])
+            m = re.search(r"Killed process (\d+) \(([^)]*)\).*?anon-rss:(\d+)kB", msg)
+            kind = "contained_oom" if msg.startswith("Memory cgroup out of memory") else "global_oom"
+            found.append({"key": f"oom:{bid}:{m.group(1) if m else ts}", "kind": kind, "at": fmt(ts), "ts": ts / 1e6,
+                          "process": m.group(2) if m else "?", "rss_mb": int(m.group(3)) >> 10 if m else None})
+    # UPS (NUT upsmon logs "on battery")
+    for line in j(["--since", f"-{days}d", "-t", "upsmon", "-o", "json", "--output-fields=MESSAGE,__REALTIME_TIMESTAMP"]).splitlines():
+        try:
+            e = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if "on battery" in str(e.get("MESSAGE", "")).lower():
+            ts = int(e["__REALTIME_TIMESTAMP"])
+            found.append({"key": f"ups:{ts}", "kind": "on_battery", "at": fmt(ts), "ts": ts / 1e6})
+
+    have = {}
+    if EVENTS.exists():
+        for line in EVENTS.read_text().splitlines():
+            if line.strip():
+                e = json.loads(line)
+                have[e["key"]] = e
+    new = [e for e in found if e["key"] not in have]
+    for e in found:
+        have[e["key"]] = e
+    STATE.mkdir(parents=True, exist_ok=True)
+    tmp = EVENTS.with_suffix(".tmp")
+    tmp.write_text("".join(json.dumps(e, ensure_ascii=False) + "\n" for e in sorted(have.values(), key=lambda x: x["ts"])))
+    tmp.replace(EVENTS)
+    print(f"outage-ledger: {len(found)} events in the last {days} days, {len(new)} new")
+
+
+def load(days):
+    if not EVENTS.exists():
+        return []
+    cut = time.time() - days * 86400
+    out = [json.loads(l) for l in EVENTS.read_text().splitlines() if l.strip()]
+    return [e for e in out if e["ts"] >= cut]
+
+
+def power_cut(e, ev):
+    """An abrupt end counts as a power cut when the UPS reported mains loss shortly before."""
+    return any(x["kind"] == "on_battery" and 0 <= e["ts"] - x["ts"] <= 3600 for x in ev)
+
+
+def summary(days):
+    ev = load(days)
+    start = START.read_text().strip() if START.exists() else None
+    if start:
+        cut = time.mktime(time.strptime(start, "%Y-%m-%d"))
+        ev = [e for e in ev if e["ts"] >= cut]
+    abrupt = [e for e in ev if e["kind"] == "abrupt_end" and not power_cut(e, ev)]
+    power = [e for e in ev if e["kind"] == "abrupt_end" and power_cut(e, ev)]
+    slow_reboots = [e for e in ev if e["kind"] == "reboot" and e.get("gap_min", 0) > SLOW_MIN]
+    reboots = [e for e in ev if e["kind"] == "reboot"]
+    goom = [e for e in ev if e["kind"] == "global_oom"]
+    coom = [e for e in ev if e["kind"] == "contained_oom"]
+    count = len(abrupt) + len(slow_reboots) + len(goom)
+    parts = [f"没走关机流程就断 {len(abrupt)} 次", f"重启 {len(reboots)} 次（其中停超过 {SLOW_MIN} 分钟的 {len(slow_reboots)} 次）",
+             f"整机内存不足 {len(goom)} 次"]
+    if power:
+        parts.append(f"停电 {len(power)} 次（不算）")
+    if coom:
+        parts.append(f"实验被内存上限拦下 {len(coom)} 次")
+    if not start:
+        print(f"工作站停摆账（近 {days} 天，基线：同机隔离和 UPS 还没做完，不算触发）：{'、'.join(parts)}。")
+        return
+    verdict = "到线了，建议上工控机" if count >= TRIGGER else "没到线"
+    print(f"工作站停摆账（{start} 起，近 {days} 天）：{'、'.join(parts)}。计入触发的 {count} 次，触发线 {TRIGGER} 次，{verdict}。")
+
+
+def listing(days):
+    for e in sorted(load(days), key=lambda x: -x["ts"]):
+        extra = {k: v for k, v in e.items() if k not in ("key", "kind", "at", "ts")}
+        print(f"{e['at']}  {e['kind']:<14} {json.dumps(extra, ensure_ascii=False) if extra else ''}")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("cmd", choices=["scan", "summary", "list", "start"])
+    ap.add_argument("date", nargs="?")
+    ap.add_argument("--days", type=int)
+    a = ap.parse_args()
+    if a.cmd == "start":
+        time.strptime(a.date or "", "%Y-%m-%d")
+        STATE.mkdir(parents=True, exist_ok=True)
+        START.write_text(a.date + "\n")
+        print(f"outage-ledger: counting toward the trigger from {a.date}")
+    elif a.cmd == "scan":
+        scan(a.days or 35)
+    elif a.cmd == "summary":
+        summary(a.days or 28)
+    else:
+        listing(a.days or 28)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
