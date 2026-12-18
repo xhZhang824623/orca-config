@@ -203,3 +203,10 @@ mp.subprocess.run=run
 rc,c=go(); check("#8 next run resumes the two left", len([x for x in c if x[0]=="send"])==2, c)
 
 sys.exit(bool(failures))
+# agy is found without PATH (the unit's PATH has no ~/.local/bin); no reading falls back to a recent cached one
+check("agy CLI resolved by full path", mp.AGY_BIN.startswith("/"), mp.AGY_BIN)
+import json as _j, time as _t, tempfile as _tf
+mp.AGY_CACHE = Path(_tf.mkdtemp()) / "agy.json"
+mp.AGY_CACHE.write_text(_j.dumps({"at": _t.time() - 3600, "usage": {"week": [1.0, None]}}))
+mp.AGY_BIN = "/nonexistent/agy"
+check("CLI fails → 1-hour-old reading still says give it to Codex", mp.pick_agy()[0] == "codex", mp.pick_agy())

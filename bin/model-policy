@@ -36,6 +36,7 @@ import importlib.machinery
 import importlib.util
 import json
 import re
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -50,6 +51,9 @@ PROFILE_STATE = Path.home() / ".config/orca/profiles/local-default/profile-state
 CLAUDE_LOGS = Path.home() / ".claude/projects"
 STATE = Path.home() / ".orca/model-policy.json"
 AGY_CACHE = Path.home() / ".orca/model-policy-agy.json"
+# by full path: the systemd unit's PATH has no ~/.local/bin, and without a reading AGY looked plentiful
+# (2026-12-19 night: bots sat on AGY with 1% Gemini weekly left)
+AGY_BIN = shutil.which("agy") or str(Path.home() / ".local/bin/agy")
 
 FABLE, OPUS, EFFORT = "claude-fable-5-2", "claude-opus-5-5", "high"
 AGY_BOT_MODEL = "gemini-4-carbon"                      # bots (orca agent models --agent antigravity)
@@ -132,8 +136,17 @@ def agy_usage():
     except (OSError, ValueError, KeyError):
         pass
     try:
-        out = subprocess.run(["agy", "usage"], capture_output=True, text=True, timeout=60).stdout
+        out = subprocess.run([AGY_BIN, "usage"], capture_output=True, text=True, timeout=60).stdout
     except (OSError, subprocess.TimeoutExpired):
+        out = ""
+    if not out.strip():
+        # no fresh reading (the CLI failed): an older one still beats assuming quota is plentiful
+        try:
+            c = json.loads(AGY_CACHE.read_text())
+            if time.time() - c["at"] < 6 * 3600:
+                return c["usage"]
+        except (OSError, ValueError, KeyError):
+            pass
         return None
     usage = {}
     for line in out.splitlines():
