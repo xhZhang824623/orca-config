@@ -1,0 +1,197 @@
+#!/usr/bin/python3
+"""Keep the partner core repo (~/partner) in step with the rules the assistants actually run on.
+
+The core repo holds what makes the partner *this* partner, independent of the tools that run it:
+  identity/      who Neal is and how he wants things done (PROFILE, PREFERENCES)
+  rules/         global rules for every agent (Claude Code, Codex, the Dropbox entry files)
+  assistants/    one folder per Orca assistant, Juan-Assistant included like every other:
+                   SOUL.md, its own skills (real folders), and skills.txt for shared skills it links to
+  CHANGELOG.md   one line per sync that changed something
+
+Phase 1 (now): the live files are still where people and bots edit, so `sync` copies live -> repo and commits
+every change, so nothing is lost and every change is versioned. Phase 2 flips the direction (repo -> live,
+with approval); the MAP below is the single list both directions use.
+
+Memory is NOT here: it lives per world (Dropbox for personal/study/family, Feishu for company).
+Secrets are NOT here in plain text; the age-encrypted file comes in the next step.
+
+Usage:
+  partner-core sync [--no-push]   copy live -> repo, commit, push to GitHub, refresh the Dropbox read-only copy
+  partner-core drift              list live files that differ from the repo (exit 1 if any); changes nothing
+  partner-core status             one line for the morning brief
+"""
+import filecmp
+import json
+import re
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+HOME = Path.home()
+CORE = HOME / "partner"
+BOTS = HOME / ".orca/bots"
+DROPBOX_COPY = HOME / "Dropbox/Xianghui/AI伙伴/核心规则（只读副本）"
+AI_CONFIG = HOME / "Dropbox/Xianghui/AI-Config"
+STATE = HOME / ".local/state/partner-core"
+
+# repo path -> live path (single files)
+FILES = {
+    "identity/PROFILE.md": AI_CONFIG / "PROFILE.md",
+    "identity/PREFERENCES.md": AI_CONFIG / "PREFERENCES.md",
+    "rules/claude-global.md": HOME / ".claude/CLAUDE.md",
+    "rules/codex-global.md": HOME / ".codex/AGENTS.md",
+    "rules/dropbox-CLAUDE.md": HOME / "Dropbox/Xianghui/CLAUDE.md",
+    "rules/dropbox-AGENTS.md": HOME / "Dropbox/Xianghui/AGENTS.md",
+}
+SKIP = shutil.ignore_patterns("__pycache__", ".playwright-mcp", "*.pyc", ".DS_Store")
+# things that must never land in the repo in plain text
+SECRET = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----|AGE-SECRET-KEY-1|\bghp_[A-Za-z0-9]{30,}|\bsk-[A-Za-z0-9_-]{30,}"
+                    r"|\bxox[bp]-[A-Za-z0-9-]{20,}|app_secret\s*[:=]\s*['\"]?[A-Za-z0-9]{20,}")
+
+
+def git(*args, check=True):
+    r = subprocess.run(["git", "-C", str(CORE), *args], capture_output=True, text=True, timeout=120)
+    if check and r.returncode:
+        raise SystemExit(f"partner-core: git {' '.join(args)} failed: {(r.stderr or r.stdout).strip()}")
+    return r.stdout
+
+
+def bots():
+    return sorted(p for p in BOTS.iterdir() if p.is_dir() and (p / "SOUL.md").exists()) if BOTS.exists() else []
+
+
+def build(dst):
+    """Write the live state into dst (a fresh tree); return the list of files written."""
+    for rel, src in FILES.items():
+        if src.exists():
+            (dst / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst / rel)
+    for b in bots():
+        out = dst / "assistants" / b.name
+        out.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(b / "SOUL.md", out / "SOUL.md")
+        links = []
+        for s in sorted((b / "skills").iterdir()) if (b / "skills").is_dir() else []:
+            if s.is_symlink():
+                links.append(f"{s.name}\t{str(Path(s.readlink())).replace(str(HOME), '~')}")
+            elif s.is_dir():
+                shutil.copytree(s, out / "skills" / s.name, ignore=SKIP)
+        if links:
+            (out / "skills.txt").write_text("# shared skills this assistant links to (name<TAB>target)\n"
+                                            + "\n".join(links) + "\n")
+
+
+def tracked_tree():
+    """Paths sync owns: everything except CHANGELOG.md, README.md and .git."""
+    keep = {"CHANGELOG.md", "README.md", ".gitignore"}
+    return [p for p in CORE.iterdir() if p.name not in keep and p.name != ".git"]
+
+
+def diff_against_live():
+    tmp = STATE / "live"
+    shutil.rmtree(tmp, ignore_errors=True)
+    tmp.mkdir(parents=True)
+    build(tmp)
+    changed = []
+
+    def walk(a, b, prefix=""):
+        cmp = filecmp.dircmp(a, b)
+        for n in cmp.left_only + cmp.right_only + cmp.diff_files + cmp.funny_files:
+            changed.append(prefix + n)
+        for n, sub in cmp.subdirs.items():
+            walk(a / n, b / n, prefix + n + "/")
+    cur = STATE / "repo"
+    shutil.rmtree(cur, ignore_errors=True)
+    cur.mkdir(parents=True)
+    for p in tracked_tree():
+        (shutil.copytree(p, cur / p.name) if p.is_dir() else shutil.copy2(p, cur / p.name))
+    walk(cur, tmp)
+    return tmp, sorted(set(changed))
+
+
+def secret_hits(root):
+    hits = []
+    for f in root.rglob("*"):
+        if f.is_file() and f.stat().st_size < 2_000_000:
+            try:
+                if SECRET.search(f.read_text(errors="ignore")):
+                    hits.append(str(f.relative_to(root)))
+            except OSError:
+                pass
+    return hits
+
+
+def export_dropbox():
+    if not DROPBOX_COPY.parent.parent.exists():
+        return
+    tmp = DROPBOX_COPY.with_name(DROPBOX_COPY.name + ".tmp")
+    shutil.rmtree(tmp, ignore_errors=True)
+    shutil.copytree(CORE, tmp, ignore=shutil.ignore_patterns(".git"))
+    (tmp / "这是只读副本.md").write_text(
+        "# 只读副本\n\n这里是伙伴核心规则仓库（工作站 `~/partner`，GitHub 私有仓库）的只读副本，每晚刷新。\n\n"
+        "- 在这里改**不会生效**，下次刷新会被覆盖。\n"
+        "- 想改自己的画像和偏好：改 `Dropbox/Xianghui/AI-Config/` 里的 PROFILE.md、PREFERENCES.md。\n"
+        "- 想改某个助手的规则：直接跟那个助手说，或者跟总助理说。\n"
+        f"\n最后刷新：{time.strftime('%Y-%m-%d %H:%M')}\n")
+    shutil.rmtree(DROPBOX_COPY, ignore_errors=True)
+    tmp.rename(DROPBOX_COPY)
+
+
+def sync(push=True):
+    tmp, changed = diff_against_live()
+    if changed:
+        hits = secret_hits(tmp)
+        if hits:
+            STATE.mkdir(parents=True, exist_ok=True)
+            (STATE / "last-sync.json").write_text(json.dumps({"at": time.time(), "changed": [], "refused": hits},
+                                                             ensure_ascii=False))
+            raise SystemExit(f"partner-core: refusing to commit, secret-looking text in: {', '.join(hits)}")
+        for p in tracked_tree():
+            shutil.rmtree(p) if p.is_dir() else p.unlink()
+        for p in tmp.iterdir():
+            shutil.move(str(p), CORE / p.name)
+        stamp = time.strftime("%Y-%m-%d %H:%M")
+        shown = ", ".join(changed[:8]) + (f" 等 {len(changed)} 处" if len(changed) > 8 else "")
+        with (CORE / "CHANGELOG.md").open("a") as f:
+            f.write(f"- {stamp} 在仓库外改动，已收进来：{shown}\n")
+        git("add", "-A")
+        git("commit", "-q", "-m", f"sync: live edits ({len(changed)})\n\n" + "\n".join(changed))
+    if push and git("remote", check=False).strip():
+        git("push", "-q", "origin", "HEAD")
+    export_dropbox()
+    STATE.mkdir(parents=True, exist_ok=True)
+    (STATE / "last-sync.json").write_text(json.dumps({"at": time.time(), "changed": changed}, ensure_ascii=False))
+    print(f"partner-core: {len(changed)} change(s) taken in" + (f": {', '.join(changed)}" if changed else ""))
+
+
+def main():
+    cmd = sys.argv[1] if len(sys.argv) > 1 else "status"
+    if not (CORE / ".git").exists():
+        raise SystemExit(f"partner-core: {CORE} is not a git repo yet")
+    if cmd == "sync":
+        sync(push="--no-push" not in sys.argv)
+    elif cmd == "drift":
+        _, changed = diff_against_live()
+        print("\n".join(changed) if changed else "no drift")
+        return 1 if changed else 0
+    elif cmd == "status":
+        try:
+            last = json.loads((STATE / "last-sync.json").read_text())
+            age_h = (time.time() - last["at"]) / 3600
+            if last.get("refused"):
+                print(f"伙伴核心规则：没收录，这些文件里有像密钥的内容，要处理：{'、'.join(last['refused'])}")
+                return 0
+            print(f"伙伴核心规则：上次收录 {age_h:.0f} 小时前，收进 {len(last['changed'])} 处仓库外的改动。"
+                  + ("超过两天没收录，要查。" if age_h > 48 else ""))
+        except (OSError, ValueError, KeyError):
+            print("伙伴核心规则：还没收录过。")
+    else:
+        print(__doc__)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

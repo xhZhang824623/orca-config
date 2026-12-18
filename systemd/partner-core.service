@@ -1,0 +1,7 @@
+[Unit]
+Description=Take live rule and SOUL edits into the partner core repo, push it, refresh the Dropbox read-only copy
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /home/nealzhang/orca/projects/Orca环境搭建/bin/partner-core sync
