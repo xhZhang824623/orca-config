@@ -129,7 +129,7 @@ def export_dropbox():
         return
     tmp = DROPBOX_COPY.with_name(DROPBOX_COPY.name + ".tmp")
     shutil.rmtree(tmp, ignore_errors=True)
-    shutil.copytree(CORE, tmp, ignore=shutil.ignore_patterns(".git"))
+    shutil.copytree(CORE, tmp, ignore=shutil.ignore_patterns(".git", "secrets"))
     (tmp / "这是只读副本.md").write_text(
         "# 只读副本\n\n这里是伙伴核心规则仓库（工作站 `~/partner`，GitHub 私有仓库）的只读副本，每晚刷新。\n\n"
         "- 在这里改**不会生效**，下次刷新会被覆盖。\n"
