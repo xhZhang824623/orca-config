@@ -18,6 +18,7 @@ included the same way, Juan-Assistant too. Dropbox is sync, not backup, so the D
         back up to its own restic repo on that disk (same password). --if-due: only if the last offline copy is
         older than 25 days (a 15-minute timer calls this, so plugging the disk in is all Neal does)
 """
+import fcntl
 import json
 import os
 import secrets
@@ -36,6 +37,7 @@ PASS = HOME / ".config/partner/restic.pass"
 STAGE = HOME / ".cache/partner-backup/db"
 STATE = HOME / ".local/state/partner-backup"
 WARN_DAYS = 3
+REQUIRED_DBS = {"bot-items.sqlite", "orchestration.db", "profile-state.db"}
 OFFLINE_LABEL = "PARTNER-OFFLINE"
 OFFLINE_DUE_DAYS = 25
 OFFLINE_WARN_DAYS = 35
@@ -54,10 +56,12 @@ SOURCES = [
     HOME / ".config/systemd/user", HOME / ".config/partner",
 ]
 EXCLUDES = [
+    str(HOME / ".config/orca/profiles/local-default/profile-state.db"),   # live copy; the staged one is consistent
     str(HOME / ".config/partner/age"), "*.db-wal", "*.db-shm", "*.sqlite-wal", "*.sqlite-shm",
     str(HOME / ".local/state/pnpm"), str(HOME / ".local/state/claude"), str(HOME / ".local/state/wireplumber"),
     "__pycache__", ".playwright-mcp", str(HOME / "Dropbox/.dropbox.cache"),
 ]
+REQUIRED_SOURCES = [HOME / "partner", HOME / ".orca/bots", HOME / ".config/orca/profiles"]
 
 
 def env(repo=REPO):
@@ -78,12 +82,18 @@ def reachable():
 
 
 def offline_mount():
-    """Mount point of the disk labelled PARTNER-OFFLINE, if it is plugged in and mounted."""
-    for line in Path("/proc/self/mounts").read_text().splitlines():
-        dev, mnt = line.split()[:2]
-        mnt = mnt.replace("\\040", " ")
-        if Path(mnt).name == OFFLINE_LABEL and os.access(mnt, os.W_OK):
-            return Path(mnt)
+    """Mount point of the filesystem whose real label is PARTNER-OFFLINE (from lsblk), if mounted and writable."""
+    r = subprocess.run(["lsblk", "-J", "-o", "LABEL,MOUNTPOINT"], capture_output=True, text=True, timeout=20)
+    try:
+        devs = json.loads(r.stdout)["blockdevices"]
+    except (ValueError, KeyError):
+        return None
+    stack = list(devs)
+    while stack:
+        d = stack.pop()
+        stack += d.get("children") or []
+        if d.get("label") == OFFLINE_LABEL and d.get("mountpoint") and os.access(d["mountpoint"], os.W_OK):
+            return Path(d["mountpoint"])
     return None
 
 
@@ -95,9 +105,24 @@ def claude_memory_dirs():
     return sorted(p for p in (HOME / ".claude/projects").glob("*/memory") if p.is_dir())
 
 
+def locked():
+    """One backup at a time (daily and offline share the staging folder)."""
+    STAGE.parent.mkdir(parents=True, exist_ok=True)
+    f = open(STAGE.parent / "lock", "w")
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        raise SystemExit("partner-backup: another backup is running; this one skipped")
+    return f
+
+
 def stage_dbs():
+    """Consistent copies of Orca's SQLite records. The core ones must be there, or the backup is not a success."""
     shutil.rmtree(STAGE, ignore_errors=True)
     STAGE.mkdir(parents=True)
+    missing = [n for src, n in DBS.items() if n in REQUIRED_DBS and not src.exists()]
+    if missing:
+        raise SystemExit(f"partner-backup: required records missing: {', '.join(missing)}; no backup recorded")
     for src, name in DBS.items():
         if src.exists():
             s = sqlite3.connect(f"file:{src}?mode=ro", uri=True, timeout=30)
@@ -106,6 +131,13 @@ def stage_dbs():
                 s.backup(d)
             s.close()
             d.close()
+
+
+def sources():
+    missing = [str(p) for p in REQUIRED_SOURCES if not p.exists()]
+    if missing:
+        raise SystemExit(f"partner-backup: required sources missing: {', '.join(missing)}; no backup recorded")
+    return [str(p) for p in SOURCES + claude_memory_dirs() if p.exists()]
 
 
 def record(**kw):
@@ -123,6 +155,11 @@ def main():
     cmd = sys.argv[1] if len(sys.argv) > 1 else "status"
     if cmd == "init":
         if not PASS.exists():
+            exists = subprocess.run(["ssh", "-o", "BatchMode=yes", HOST, "test -e ~/partner-backup/restic/config"],
+                                    timeout=30).returncode == 0
+            if exists:
+                raise SystemExit("partner-backup: the laptop already has a backup repo but this machine has no "
+                                 "password; run `partner-secrets restore` to get the original one (never make a new one)")
             PASS.parent.mkdir(parents=True, exist_ok=True)
             fd = os.open(PASS, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(fd, "w") as f:
@@ -136,14 +173,17 @@ def main():
             record(missed_at=time.time())
             print("partner-backup: laptop not reachable, skipped")
             return 0
-        stage_dbs()
-        paths = [str(p) for p in SOURCES + claude_memory_dirs() if p.exists()]
-        r = restic(*backup_args(), *paths)
-        summary = r.stdout.strip().splitlines()[-3:]
-        if time.localtime().tm_wday == 6:
-            restic("forget", "--keep-daily", "14", "--keep-weekly", "8", "--keep-monthly", "12", "--prune")
-            restic("check")
-        shutil.rmtree(STAGE, ignore_errors=True)
+        lock = locked()
+        try:
+            stage_dbs()
+            r = restic(*backup_args(), *sources())
+            summary = r.stdout.strip().splitlines()[-3:]
+            if time.localtime().tm_wday == 6:
+                restic("forget", "--keep-daily", "14", "--keep-weekly", "8", "--keep-monthly", "12", "--prune")
+                restic("check")
+        finally:
+            shutil.rmtree(STAGE, ignore_errors=True)
+            lock.close()
         record(ok_at=time.time(), summary=summary)
         print("partner-backup: done\n" + "\n".join(summary))
     elif cmd == "offline":
@@ -162,13 +202,17 @@ def main():
         if restic("cat", "config", check=False, repo=repo).returncode:
             (mnt / "partner-backup").mkdir(exist_ok=True)
             restic("init", repo=repo)
-        stage_dbs()
-        paths = [str(p) for p in SOURCES + claude_memory_dirs() if p.exists()]
-        r = restic(*backup_args()[:1], "--tag", "offline", *backup_args()[3:], *paths, repo=repo)
-        restic("forget", "--keep-monthly", "24", "--prune", repo=repo)
-        shutil.rmtree(STAGE, ignore_errors=True)
+        lock = locked()
+        try:
+            stage_dbs()
+            r = restic(*backup_args()[:1], "--tag", "offline", *backup_args()[3:], *sources(), repo=repo)
+            restic("forget", "--keep-monthly", "24", "--prune", repo=repo)
+        finally:
+            shutil.rmtree(STAGE, ignore_errors=True)
+            lock.close()
+        if subprocess.run(["sync", "-f", str(mnt)], timeout=1800).returncode:
+            raise SystemExit("partner-backup: could not flush the disk; do not unplug it, nothing recorded")
         record(offline_at=time.time())
-        subprocess.run(["sync"], timeout=600)
         print("partner-backup: offline copy done, the disk can be unplugged\n" + "\n".join(r.stdout.strip().splitlines()[-3:]))
     elif cmd == "status":
         try:
