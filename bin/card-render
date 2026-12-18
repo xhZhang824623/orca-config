@@ -18,8 +18,10 @@ import difflib
 import importlib.machinery
 import importlib.util
 import json
+import os
 import re
 import sys
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -38,11 +40,14 @@ def load(name, file):
 
 dc = load("day_card", "day-card")
 bc, wc, fp = dc.bc, dc.wc, dc.fp
+# rendering here never touches Feishu or the icon cache: stepper icons get fixed stand-in keys
+fp.DRY_RUN = True
+fp.icon_keys = lambda bot: {"version": fp.ICON_VERSION, **{k: f"img_test_{k}" for k in fp.STEP_MARKS}}
 
 
 def render(kind, data, bot_key="assistant", now=None):
     bot = fp.BOTS[bot_key]
-    now = FIXED_NOW if now is None else now
+    now = time.time() if now is None else now
     if kind == "brief":
         return bc.render(bot, data, now)
     if kind == "worklog":
@@ -71,7 +76,9 @@ def shape_errors(card):
         if not isinstance(e, dict) or not e.get("tag"):
             errs.append(f"element {i} has no tag")
     header = card.get("header")
-    if header:
+    if not header:
+        errs.append("card has no header")
+    else:
         title = header.get("title", {}).get("content", "")
         if not title:
             errs.append("header has no title")
@@ -87,9 +94,8 @@ def shape_errors(card):
 
 
 def check(update):
-    # stepper icons are image keys uploaded per Feishu app (feishu-push draws and uploads them on a machine's first
-    # card); tests use fixed stand-ins so they never touch the network and render the same on every machine
-    fp.icon_keys = lambda bot: {"version": fp.ICON_VERSION, **{k: f"img_test_{k}" for k in fp.STEP_MARKS}}
+    os.environ["TZ"] = "Asia/Shanghai"            # snapshots show HK time on any machine
+    time.tzset()
     try:
         import PIL  # noqa: F401  (feishu-push needs Pillow to draw the icons on a new machine)
     except ImportError:
@@ -102,13 +108,16 @@ def check(update):
     for fx in fixtures:
         kind, name = fx.parent.name, fx.stem
         spec = json.loads(fx.read_text())
-        card = render(kind, spec["data"], spec.get("bot", "assistant"), spec.get("now"))
+        card = render(kind, spec["data"], spec.get("bot", "assistant"), spec.get("now", FIXED_NOW))
         errs = shape_errors(card)
         snap = fx.with_name(f"{name}.snap.json")
         text = json.dumps(card, ensure_ascii=False, indent=1, sort_keys=True) + "\n"
-        if update or not snap.exists():
+        if update:
             snap.write_text(text)
             state = "written"
+        elif not snap.exists():
+            errs.append("no snapshot yet (run --check --update after looking at the card)")
+            state = "MISSING"
         elif snap.read_text() != text:
             diff = difflib.unified_diff(snap.read_text().splitlines(), text.splitlines(), "snapshot", "now",
                                         lineterm="", n=1)
