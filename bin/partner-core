@@ -56,6 +56,7 @@ SKIP = shutil.ignore_patterns("__pycache__", ".playwright-mcp", "*.pyc", ".DS_St
 MANAGED = ("identity", "rules", "assistants")       # the only paths sync rebuilds; anything else in ~/partner is left alone
 TRACKED = (*MANAGED, "secrets")
 SECRETS_ALLOWED = {"recipients.txt", "secrets.json.age"}
+AGE_HEADER = "-----BEGIN AGE ENCRYPTED FILE-----"
 MAX_SCAN = 2_000_000
 # things that must never land in the repo or Dropbox in plain text
 SECRET = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----|AGE-SECRET-KEY-|\bghp_[A-Za-z0-9]{30,}|\bsk-[A-Za-z0-9_-]{30,}"
@@ -152,9 +153,20 @@ def secrets_dir_problems():
         return []
     bad = [p.name for p in d.iterdir() if p.name not in SECRETS_ALLOWED or p.is_symlink() or not p.is_file()]
     blob = d / "secrets.json.age"
-    if blob.name not in bad and blob.exists() and not blob.read_bytes().startswith(b"-----BEGIN AGE ENCRYPTED FILE-----"):
-        bad.append("secrets.json.age（不是 age 加密的）")
+    if blob.name not in bad and blob.exists():
+        with blob.open("rb") as f:
+            if f.read(len(AGE_HEADER)) != AGE_HEADER.encode():
+                bad.append("secrets.json.age（不是 age 加密的）")
     return bad
+
+
+def rule_problems(root):
+    """Check the candidate rules together with the repo's own files before publishing."""
+    hits = secret_hits(root, (p for top in MANAGED for p in (root / top).rglob("*")))
+    hits += secret_hits(CORE, [CORE / "README.md", CORE / "CHANGELOG.md"])
+    if not (CORE / "secrets").is_symlink():
+        hits += secret_hits(CORE, (CORE / "secrets").rglob("*"))
+    return hits + [f"secrets/{b}" for b in secrets_dir_problems()]
 
 
 def remote_branch():
@@ -169,15 +181,31 @@ def incoming(ref):
     if not ref:
         return [], {}
     fields = git("log", "-z", "--format=%as%x00%an%x00%s", f"HEAD..{ref}", "--").split("\0")
-    commits = list(zip(fields[::3], fields[1::3], fields[2::3]))
+    commits = [(date, author, "（标题含疑似密钥，已隐藏）" if SECRET.search(subject) else subject)
+               for date, author, subject in zip(fields[::3], fields[1::3], fields[2::3])]
     if not commits:
         return [], {}
     fields = git("diff", "--name-status", "-z", "--no-renames", f"HEAD...{ref}", "--", *TRACKED).split("\0")
     return commits, dict(zip(fields[1::2], fields[::2]))
 
 
+def incoming_problem(ref, path):
+    """Check the incoming blob without writing its contents to disk."""
+    blob = f"{ref}:{path}"
+    if int(git("cat-file", "-s", blob)) > MAX_SCAN:
+        return True
+    text = git("cat-file", "blob", blob)
+    if path.startswith("secrets/") and path.split("/", 1)[1] not in SECRETS_ALLOWED:
+        return True
+    if path == "secrets/secrets.json.age" and not text.startswith(AGE_HEADER):
+        return True
+    return SECRET.search(text)
+
+
 def review():
-    """Read the last fetched versions directly from Git, without checking them out."""
+    """Fetch, then read the incoming versions directly from Git, without checking them out."""
+    if git("remote").strip():
+        git("fetch", "-q", "origin", check=False)  # offline: show what was fetched last
     ref = remote_branch()
     commits, files = incoming(ref)
     if not commits:
@@ -190,12 +218,9 @@ def review():
     for path, kind in files.items():
         label = {"A": "新增", "D": "删除"}.get(kind, "修改")
         print(f"  {label}  {path}")
-        if kind == "D":
-            continue
-        blob = f"{ref}:{path}"
-        if int(git("cat-file", "-s", blob)) > MAX_SCAN or SECRET.search(git("cat-file", "blob", blob)):
+        if kind != "D" and incoming_problem(ref, path):
             hits.append(path)
-    print("密钥检查：" + ("这些文件可能含有密钥，请先处理：" + "、".join(hits) if hits else "没发现可疑内容。"))
+    print("密钥检查：" + ("这些文件有问题，请先处理：" + "、".join(hits) if hits else "没发现可疑内容。"))
 
 
 def export_dropbox():
@@ -224,12 +249,10 @@ def collect():
     tmp = Path(tempfile.mkdtemp(prefix="live-", dir=STATE))   # private (0700), removed in finally
     try:
         changed, missing = diff_against_live(tmp)
-        hits = secret_hits(tmp) + secret_hits(CORE, [CORE / "README.md", CORE / "CHANGELOG.md"])
-        hits += secret_hits(CORE, (CORE / "secrets").rglob("*"))
-        bad_secrets = secrets_dir_problems()
-        if hits or bad_secrets:
-            record(changed=[], refused=hits + [f"secrets/{b}" for b in bad_secrets])
-            raise SystemExit(f"partner-core: refusing to commit or publish: {', '.join(hits + bad_secrets)}")
+        hits = rule_problems(tmp)
+        if hits:
+            record(changed=[], refused=hits)
+            raise SystemExit(f"partner-core: refusing to commit or publish: {', '.join(hits)}")
         if changed:
             for top in MANAGED:
                 shutil.rmtree(CORE / top, ignore_errors=True)
@@ -266,15 +289,14 @@ def apply_changes(ref):
         git("merge", "--abort")
         raise SystemExit("合并有冲突，已撤销合并：" + "、".join(conflicts))
     try:
-        hits = secret_hits(CORE, (p for top in TRACKED for p in (CORE / top).rglob("*")))
-        hits += secret_hits(CORE, [CORE / "README.md", CORE / "CHANGELOG.md"])
-        hits += [f"secrets/{b}" for b in secrets_dir_problems()]
+        hits = rule_problems(CORE)
         if hits:
             raise SystemExit("密钥检查没通过，已撤销合并：" + "、".join(hits))
     except (OSError, SystemExit):
         git("reset", "--hard", "ORIG_HEAD")
         raise
-    deploy(dry=False)
+    deleted = git("diff", "--no-renames", "--name-only", "--diff-filter=D", "-z", "ORIG_HEAD", "HEAD", "--", *MANAGED)
+    deploy(dry=False, deleted=deleted.split("\0")[:-1])
 
 
 def sync(push=True, apply=False):
@@ -316,12 +338,20 @@ def sync(push=True, apply=False):
     export_dropbox()
 
 
-def deploy(dry):
+def deploy(dry, deleted=()):
     """New machine (or after a restore): write the repo's rules back to where the tools read them.
     A live file that differs is saved under ~/.local/state/partner-core/replaced/<time>/ before it is replaced."""
     stamp = time.strftime("%Y%m%d-%H%M%S")
     saved = STATE / "replaced" / stamp
     plan = [(CORE / rel, live) for rel, live in FILES.items()]
+    # Only an approved merge can remove live files. Otherwise sync would bring them back.
+    for rel in deleted:
+        parts = Path(rel).parts
+        if rel in FILES:
+            plan.append((None, FILES[rel]))
+        elif parts[0] == "assistants" and (parts[2:] == ("SOUL.md",) or
+                                           (len(parts) >= 5 and parts[2] == "skills")):
+            plan.append((None, BOTS.joinpath(*parts[1:])))
     missing_bots = []
     for a in sorted((CORE / "assistants").iterdir()) if (CORE / "assistants").is_dir() else []:
         if not (BOTS / a.name).is_dir():
@@ -343,15 +373,20 @@ def deploy(dry):
                     link.parent.mkdir(parents=True, exist_ok=True)
                     link.symlink_to(Path(target.replace("~", str(HOME), 1)))
     for src, live in plan:
-        if not src.exists() or src.is_symlink():
+        if src is None:
+            if not live.is_file():
+                continue
+        elif not src.exists() or src.is_symlink():
             continue
         through_link = [q for q in [live, *live.parents] if q.is_symlink() and HOME in q.parents]
         if through_link:
             print(f"skip  {live}: goes through the link {through_link[-1]} (a shared checkout); not touched")
             continue
-        if live.exists() and live.read_bytes() == src.read_bytes():
+        if src and live.exists() and live.read_bytes() == src.read_bytes():
             continue
         word = "write" if not live.exists() else "replace (old one saved)"
+        if src is None:
+            word = "删除（原文件已备份）"
         print(f"{word}  {live}")
         if dry:
             continue
@@ -359,6 +394,9 @@ def deploy(dry):
             keep = saved / str(live).lstrip("/")
             keep.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(live, keep)
+        if src is None:
+            live.unlink()
+            continue
         live.parent.mkdir(parents=True, exist_ok=True)
         part = live.with_name(f".{live.name}.partner-tmp")
         shutil.copy2(src, part)
