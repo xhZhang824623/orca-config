@@ -10,7 +10,8 @@ Each run (status-truth.timer, every 2 minutes):
      them against Orca's quota readings and the model the bot is on now. A false one gets a reply right under it
      within minutes: it is a false alarm, the real quota, what the bot is doing, and "resend if unanswered".
      A real limit, or quota that cannot be read, gets no reply (the card may be true; model-policy handles limits).
-  2. heartbeat: `feishu-push --heartbeat` (open progress cards say the bot still works; silent edits).
+  2. answers: Neal's reply 「1A 2B」 under a relayed Orca question card answers it in Orca (needs-you-relay).
+  3. heartbeat: `feishu-push --heartbeat` (open progress cards say the bot still works; silent edits).
 Juan-Assistant's chat is in Juan's own tenant and is not read. Replies go out in quiet hours too: they correct
 a card that has just arrived.
 
@@ -41,6 +42,7 @@ def load(name):
 
 fp = load("feishu-push")
 mp = load("model-policy")
+relay = load("needs-you-relay")
 
 
 def bot_models():
@@ -123,6 +125,11 @@ def main():
         tmp = STATE.with_suffix(".tmp")
         tmp.write_text(json.dumps({"since": now if not rc else state.get("since") or now - LOOKBACK, "seen": {k: v for k, v in seen.items() if v > now - KEEP}}))
         tmp.replace(STATE)
+    try:
+        rc = relay.answers(dry) or rc  # Neal's 「1A 2B」 under a relayed Orca question answers it in Orca
+    except Exception as e:  # noqa: BLE001 - Orca busy or its database locked: next run tries again
+        print(f"status-truth: answering relayed questions failed: {e}", file=sys.stderr)
+        rc = 1
     return fp.heartbeat() or rc
 
 

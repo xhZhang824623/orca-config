@@ -7,18 +7,21 @@ Feishu. Bots are told to push a feishu-push decision card as well; this catches 
 
 Every run (after `feishu-push --reap`, every 10 minutes) looks at two things:
   1. items in bot-items.sqlite with status needs_you, for at least 3 minutes;
-  2. a bot stopped on an unanswered Orca question (AskUserQuestion with no answer in its Claude log), for at
+  2. a bot stopped on an unanswered Orca question (a pending question item in Orca's session journal), for at
      least 3 minutes, whatever its item says. On 2026-12-18 TeleSurgery waited 4 hours on 4 questions that never
      reached Feishu: its item said "working", so (1) skipped it, and Orca's own question card did not show.
 Either is skipped when that bot pushed or updated a decision card within 10 minutes of the question, and (2)
 also when the question's text already shows in the bot's Feishu DM. Otherwise the bot's own Feishu app sends
-one plain message with the question, once per question. Quiet hours (23:00-08:30): waits until morning.
+one message per question: for (1) a plain line, for (2) the same yellow question card as `feishu-push --ask`.
+Neal answers (2) by replying 「1A 2B」 / 「都按推荐」 in that chat: `answers()` (run by status-truth every 2 minutes)
+answers the question in Orca through bin/orca-answer and turns the card green. Quiet hours (23:00-08:30): waits.
 Juan-Assistant's questions are Juan's, never relayed.
 Usage: needs-you-relay [--dry-run]
 """
 import importlib.machinery
 import importlib.util
 import json
+import re
 import sqlite3
 import sys
 import time
@@ -35,12 +38,12 @@ STATE = fp.STATE_DIR.parent / "needs-you-relayed.json"
 # Orca bot id (prefix) -> feishu-push bot key; bots not listed are never relayed
 BOT_KEYS = {"fa98bdd8": "assistant", "70ca692f": "ds", "f9638f83": "tele", "1f17475a": "cuhk",
             "cd7d8fc5": "medair", "dbbe513a": "mail"}
-# feishu-push bot key -> the bot's Claude log folder (~/.claude/projects/-home-nealzhang--orca-bots-<name>)
-LOG_DIRS = {"assistant": "assistant", "ds": "digitalsurgery", "tele": "telesurgery", "cuhk": "cuhk-assistant",
-            "medair": "medair-assistant", "mail": "mail-assistant"}
-CLAUDE_LOGS = Path.home() / ".claude/projects"
-TAIL = 6_000_000        # bytes read from the end of a log; a waiting question is always near the end
-MAX_AGE = 24 * 3600     # older unanswered questions belong to a session that was closed or interrupted
+_oa_loader = importlib.machinery.SourceFileLoader("orca_answer", str(HERE / "orca-answer"))
+_oa_spec = importlib.util.spec_from_loader("orca_answer", _oa_loader)
+oa = importlib.util.module_from_spec(_oa_spec)
+_oa_loader.exec_module(oa)
+QSTATE = fp.STATE_DIR.parent / "orca-questions.json"   # relayed Orca questions: card, answer status
+MAX_AGE = 24 * 3600     # older waiting questions belong to a session nobody uses any more
 GRACE = 3 * 60          # give the bot time to push its own card
 CARD_WINDOW = 10 * 60   # a decision card this close to the question counts as "already on Feishu"
 
@@ -60,52 +63,24 @@ def card_near(key, ts):
     return False
 
 
-def log_tail(path):
-    """Parsed JSON lines from the last TAIL bytes of a Claude log (the first, cut line is dropped)."""
-    with open(path, "rb") as f:
-        size = f.seek(0, 2)
-        f.seek(max(0, size - TAIL))
-        raw = f.read().decode("utf-8", "ignore").splitlines()
-    out = []
-    for line in raw[1:] if size > TAIL else raw:
-        try:
-            out.append(json.loads(line))
-        except ValueError:
-            continue
-    return out
+def bot_of_session(session):
+    """feishu-push bot key of the Orca bot whose chat this session is (by its launch folder), else None."""
+    with oa.db() as c:
+        row = c.execute("select record_json from agent_session_records where session_id = ?", (session,)).fetchone()
+    m = re.search(r'"launchDirectory":"[^"]*/\.orca/bots/([^"/]+)"', row[0]) if row else None
+    if not m:
+        return None
+    keys = [k for k, folder in fp.LOG_DIRS.items() if folder == m.group(1) and k in set(BOT_KEYS.values())]
+    return keys[0] if keys else None
 
 
-def epoch(iso):
-    from datetime import datetime
+def asked_at(item):
+    with oa.db() as c:
+        row = c.execute("select payload_json from journal_items where item_id = ?", (item,)).fetchone()
     try:
-        return datetime.fromisoformat(iso.replace("Z", "+00:00")).timestamp()
-    except (AttributeError, ValueError):
-        return None
-
-
-def waiting_question(key, now):
-    """(tool_use_id, asked_ts, questions) when the bot's current Claude session is stopped on an unanswered
-    AskUserQuestion, else None. Only the most recently written session counts: that is the bot's live chat."""
-    folder = CLAUDE_LOGS / f"-home-nealzhang--orca-bots-{LOG_DIRS[key]}"
-    logs = list(folder.glob("*.jsonl")) if folder.is_dir() else []
-    if not logs:
-        return None
-    lines = log_tail(max(logs, key=lambda f: f.stat().st_mtime))
-    asked, answered = None, set()
-    for d in lines:
-        content = (d.get("message") or {}).get("content")
-        if not isinstance(content, list):
-            continue
-        for b in content:
-            if not isinstance(b, dict):
-                continue
-            if b.get("type") == "tool_use" and b.get("name") == "AskUserQuestion":
-                asked = (b.get("id"), epoch(d.get("timestamp")), (b.get("input") or {}).get("questions") or [])
-            elif b.get("type") == "tool_result":
-                answered.add(b.get("tool_use_id"))
-    if not asked or not asked[0] or asked[0] in answered or not asked[1] or now - asked[1] > MAX_AGE:
-        return None
-    return asked
+        return json.loads(row[0]).get("observedAt", 0) / 1000
+    except (TypeError, ValueError, AttributeError):
+        return 0
 
 
 def shown_in_dm(key, ts, questions):
@@ -113,71 +88,143 @@ def shown_in_dm(key, ts, questions):
     msgs = fp.dm_messages(key, ts - 60)
     if not msgs:
         return False
-    probes = [q.get("question", "").strip()[:16] for q in questions if q.get("question")]
-    for m in msgs:
-        if (m.get("sender") or {}).get("sender_type") != "app" or m.get("deleted"):
-            continue
-        if probes and all(pr and pr in (m.get("content") or "") for pr in probes[:1]):
-            return True
-    return False
+    probe = (questions[0].get("question") or "").strip()[:16] if questions else ""
+    return bool(probe) and any((m.get("sender") or {}).get("sender_type") == "app" and not m.get("deleted")
+                               and probe in (m.get("content") or "") for m in msgs)
 
 
-def question_text(questions):
-    parts = []
-    for i, q in enumerate(questions, 1):
-        head = f"{i}. " if len(questions) > 1 else ""
-        lines = [f"{head}{q.get('question', '').strip()}"]
+def card_task(bot, questions, ts):
+    """The same yellow question card feishu-push --ask sends, built from Orca's question."""
+    qs = []
+    for n, q in enumerate(questions, 1):
+        opts = []
         for j, o in enumerate(q.get("options") or []):
-            letter = chr(ord("A") + j)
+            label = (o.get("label") or "").strip()
+            rec = bool(oa.RECOMMENDED.search(label))
+            label = re.sub(r"\s*[（(](推荐|建议|Recommended)[)）]\s*", "", label, flags=re.I).strip()
             desc = (o.get("description") or "").strip()
-            lines.append(f"   {letter}. {o.get('label', '').strip()}" + (f"：{desc[:80]}" if desc else ""))
-        parts.append("\n".join(lines))
-    text = "\n\n".join(parts)
-    return text if len(text) <= 1800 else text[:1800] + "…"
-
-
-def send(key, text, idem, dry, label):
-    if dry:
-        print(f"[dry-run] {key} {label}\n{text}\n")
-        return True
-    bot = fp.BOTS[key]
-    chat = bot["chats"]["dm"]
-    target = ["--user-id", chat] if chat.startswith("ou_") else ["--chat-id", chat]
-    _, err = fp.lark(["--profile", bot["profile"], "im", "+messages-send", "--as", "bot", *target,
-                      "--text", text, "--idempotency-key", idem[:50]])
-    if err:
-        print(f"{key} {label}: send failed: {err}", file=sys.stderr)
-        return False
-    print(f"{key} {label}: relayed")
-    return True
+            text = label + (f"\n<font color='grey'>{desc[:80]}</font>" if desc else "")
+            opts.append({"letter": chr(ord("A") + j), "text": text, "chips": [], "rec": rec, "id": o.get("id")})
+        head = (q.get("header") or "").strip()
+        ask = (q.get("question") or "").strip()
+        short = head if head else (ask if len(ask) <= 24 else ask[:23] + "…")
+        qs.append({"n": n, "ask": short, "detail": ask if ask != short else "", "options": opts})
+    return {"title": "停在 Orca 里", "questions": qs, "asked_ts": ts, "updated_ts": ts,
+            "about": f"{bot['name']} {time.strftime('%H:%M', time.localtime(ts))} 起停下来等你回答，答完就接着做"}
 
 
 def relay_questions(done, now, dry):
+    """Orca questions a bot is stopped on: one yellow card each; Neal answers by replying 「1A 2B」 (see answers())."""
     rc = 0
-    for key in sorted(set(BOT_KEYS.values())):
-        try:
-            asked = waiting_question(key, now)
-        except OSError as e:
-            print(f"{key}: log unreadable: {e}", file=sys.stderr)
+    try:
+        state = json.loads(QSTATE.read_text())
+    except (OSError, ValueError):
+        state = {}
+    for p in oa.pending():
+        key = bot_of_session(p["session"])
+        item = p["item"]
+        if not key or item in state or f"q:{item}" in done:
             continue
-        if not asked:
+        ts = asked_at(item) or now
+        if now - ts < GRACE or now - ts > MAX_AGE or card_near(key, ts) or fp.quiet_now(now):
             continue
-        tool_id, ts, questions = asked
-        mark = f"ask:{tool_id}"
-        if mark in done or now - ts < GRACE or card_near(key, ts) or fp.quiet_now(now):
-            continue
-        if shown_in_dm(key, ts, questions):
-            done[mark] = now  # Orca's own card showed it; nothing to add
+        if shown_in_dm(key, ts, p["questions"]):
+            done[f"q:{item}"] = now  # Orca's own card showed it there
             continue
         bot = fp.BOTS[key]
-        text = (f"🔶 {bot['name']} 从 {time.strftime('%H:%M', time.localtime(ts))} 起停在 Orca 的提问框上，等你回答"
-                f"（这些问题没有出现在飞书里）：\n\n{question_text(questions) or '（问题内容见 Orca）'}\n\n"
-                f"请在 Orca 里打开 {bot['name']} 的对话点选回答。它停在提问框上时，在这里回复的消息要等问题答完才会被看到。")
-        if send(key, text, f"nyq-{tool_id}", dry, f"question {tool_id[-8:]}"):
-            if not dry:
-                done[mark] = now
-        else:
+        t = card_task(bot, p["questions"], ts)
+        card = fp.render_decision(bot, t, now)
+        if dry:
+            print(f"[dry-run] {key} question card for {item[-12:]}:\n{json.dumps(card, ensure_ascii=False)[:600]}\n")
+            continue
+        data, err = fp.send(bot, bot["chats"]["dm"], card, key=f"oq-{item[-40:]}"[:50])
+        if data is None:
+            print(f"{key}: question card failed: {err[:200]}", file=sys.stderr)
             rc = 1
+            continue
+        state[item] = {"bot": key, "session": p["session"], "msg": data.get("message_id"), "sent": now, "t": t}
+        print(f"{key}: question card sent ({len(p['questions'])} questions)")
+    if not dry:
+        save_qstate(state, now)
+    return rc
+
+
+def save_qstate(state, now):
+    state = {k: v for k, v in state.items() if now - v.get("sent", now) < 7 * 86400}
+    QSTATE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = QSTATE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(state, ensure_ascii=False))
+    tmp.replace(QSTATE)
+
+
+def close_card(entry, picks, by, now):
+    """Turn the yellow card green with what was chosen (picks: {question n: letter}; empty: answered in Orca)."""
+    bot = fp.BOTS[entry["bot"]]
+    t = entry["t"]
+    for q in t["questions"]:
+        if q["n"] in picks:
+            q["picked"] = picks[q["n"]]
+    if picks:
+        card = fp.render_closed(bot, t, t["questions"], by, now)
+        title = f"✅ 已回答 {len(picks)} 个问题，{bot['name']} 接着做了"
+        card["header"]["title"]["content"] = card["config"]["summary"]["content"] = title
+    else:
+        card = {"schema": "2.0", "config": {"update_multi": True, "summary": {"content": "✅ 已在 Orca 里回答"}},
+                "header": {"title": {"tag": "plain_text", "content": "✅ 已在 Orca 里回答"}, "template": "green",
+                           "subtitle": {"tag": "plain_text", "content": bot["name"]}},
+                "body": {"elements": [fp.footer(f"{bot['name']} · {time.strftime('%H:%M', time.localtime(now))}")]}}
+    if entry.get("msg"):
+        fp.patch(bot, entry["msg"], card)
+
+
+def answers(dry=False):
+    """Run by status-truth every 2 minutes: Neal's reply under a relayed Orca question answers it in Orca.
+    A question answered in Orca itself just turns its card green. Replies that are not answers are left alone."""
+    now = time.time()
+    try:
+        state = json.loads(QSTATE.read_text())
+    except (OSError, ValueError):
+        return 0
+    waiting = {p["item"]: p for p in oa.pending()}
+    rc = 0
+    for item, e in state.items():
+        if e.get("closed"):
+            continue
+        if item not in waiting:
+            if not dry:
+                close_card(e, {}, "", now)
+                e["closed"] = now
+            continue
+        for m in fp.dm_messages(e["bot"], e["sent"] - 60) or []:
+            if (m.get("sender") or {}).get("sender_type") != "user" or m.get("deleted"):
+                continue
+            text = re.sub(r"<[^>]+>", "", m.get("content") or "").strip()
+            try:
+                picks = oa.parse(text, waiting[item]["questions"])
+            except SystemExit as err:
+                # an answer attempt with a gap ("1A 2B" for 4 questions): say what is missing, once per message
+                if re.search(r"\d\s*[A-Za-z]", text) and m.get("message_id") not in e.setdefault("told", []):
+                    if not dry:
+                        fp.ping(fp.BOTS[e["bot"]], m.get("message_id"), f"{err}，补全后再回一次（如「1A 2A 3A 4A」）")
+                        e["told"].append(m.get("message_id"))
+                continue  # an ordinary message, not an answer
+            letters = {i + 1: chr(ord("A") + [o["id"] for o in waiting[item]["questions"][i]["options"]].index(
+                pk["optionIds"][0])) for i, pk in enumerate(picks)}
+            if dry:
+                print(f"[dry-run] would answer {item[-12:]} with {letters}")
+                break
+            try:
+                oa.answer(e["session"], item, text)
+            except SystemExit as err:
+                fp.ping(fp.BOTS[e["bot"]], m.get("message_id"), f"没能替你在 Orca 里回答：{str(err)[:60]}，请在 Orca 里点选")
+                rc = 1
+                break
+            close_card(e, letters, "你在飞书回复", now)
+            fp.ping(fp.BOTS[e["bot"]], m.get("message_id"), "✅ 已替你在 Orca 里回答，bot 接着做了")
+            e["closed"] = now
+            break
+    if not dry:
+        save_qstate(state, now)
     return rc
 
 

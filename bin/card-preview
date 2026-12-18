@@ -1,0 +1,155 @@
+#!/usr/bin/python3
+"""Draw Feishu card JSON as phone-width HTML, to judge a card's look without sending it anywhere.
+
+An approximation of Feishu's card renderer for the elements our cards use (header colours, markdown with
+<font color>, text tags, column_set panels, collapsible panels, step icons, hr). Good enough to compare
+versions side by side; the real check is still Feishu itself.
+
+Usage:
+  card-preview OUT.html [--title T] LABEL=card.json [LABEL=card.json …]
+  card-preview OUT.html --snapshots            every tests/cards snapshot, one per column
+A plain text message can be previewed as LABEL=text:message.txt.
+"""
+import html
+import json
+import re
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+# Feishu header templates and font colours (close to the client's light theme)
+HEAD = {"orange": ("#fff3e8", "#de7802"), "yellow": ("#fffbe6", "#a87700"), "green": ("#eafaef", "#2ea121"),
+        "red": ("#ffeceb", "#d83931"), "blue": ("#ebf3ff", "#245bdb"), "grey": ("#f2f3f5", "#646a73"),
+        "violet": ("#f5edff", "#7f3bf5"), "turquoise": ("#e6f9f6", "#04b49c"), "default": ("#ffffff", "#1f2329")}
+COLOUR = {"green": "#2ea121", "red": "#d83931", "orange": "#de7802", "grey": "#8f959e", "blue": "#245bdb",
+          "yellow": "#a87700", "violet": "#7f3bf5", "turquoise": "#04b49c", "neutral": "#646a73"}
+BG = {"blue-50": "#ebf3ff", "green-50": "#eafaef", "yellow-50": "#fffbe6", "red-50": "#ffeceb", "orange-50": "#fff3e8",
+      "grey-50": "#f5f6f7", "bg-white": "#ffffff", "default": "transparent", "grey": "#f2f3f5"}
+ICON = {"done": "✅", "run": "🟠", "todo": "⚪", "fail": "❌", "skip": "➖", "wait": "⏸"}
+
+
+def inline(text):
+    t = html.escape(str(text), quote=False)
+    t = re.sub(r"&lt;font color=['\"]?([\w-]+)['\"]?&gt;", lambda m: f"<span style='color:{COLOUR.get(m.group(1), m.group(1))}'>", t)
+    t = t.replace("&lt;/font&gt;", "</span>")
+    t = re.sub(r"&lt;text_tag color=['\"]?([\w-]+)['\"]?&gt;(.*?)&lt;/text_tag&gt;",
+               lambda m: f"<span class='tag' style='color:{COLOUR.get(m.group(1), '#646a73')};"
+                         f"background:{COLOUR.get(m.group(1), '#646a73')}1f'>{m.group(2)}</span>", t)
+    t = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", t)
+    t = re.sub(r"\[([^\]]+)\]\((https?://[^)]+)\)", r"<a href='\2'>\1</a>", t)
+    t = re.sub(r"~~(.+?)~~", r"<s>\1</s>", t)
+    return t.replace("\n", "<br>")
+
+
+def element(e):
+    tag = e.get("tag")
+    if tag == "markdown":
+        small = " small" if e.get("text_size") == "notation" else ""
+        return f"<div class='md{small}'>{inline(e.get('content', ''))}</div>"
+    if tag == "div":
+        icon = ICON.get(e.get("_state"), "●") if e.get("icon") else ""
+        text = (e.get("text") or {}).get("content", "")
+        return f"<div class='md step'><span class='ic'>{icon}</span>{inline(text)}</div>"
+    if tag == "hr":
+        return "<hr>"
+    if tag == "column_set":
+        cols = []
+        for c in e.get("columns") or []:
+            bg = BG.get(c.get("background_style", "default"), "transparent")
+            inner = "".join(element(x) for x in c.get("elements") or [])
+            w = c.get("weight", 1) if c.get("width") == "weighted" else 1
+            cols.append(f"<div class='col' style='flex:{w};background:{bg}'>{inner}</div>")
+        bg = BG.get(e.get("background_style", "default"), "transparent")
+        return f"<div class='cols' style='background:{bg}'>{''.join(cols)}</div>"
+    if tag == "collapsible_panel":
+        title = ((e.get("header") or {}).get("title") or {}).get("content", "")
+        inner = "".join(element(x) for x in e.get("elements") or [])
+        return f"<details><summary>{inline(title)}</summary>{inner}</details>"
+    if tag == "img":
+        return "<div class='img'>[图片]</div>"
+    return f"<div class='md small'>[{html.escape(str(tag))}]</div>"
+
+
+def mark_steps(elements):
+    """Guess each step icon's state from the text style (bold = running, grey = to do), for the preview only."""
+    for e in elements:
+        if e.get("tag") == "div" and e.get("icon"):
+            c = (e.get("text") or {}).get("content", "")
+            e["_state"] = "run" if c.startswith("**") else "todo" if "color='grey'" in c else "done"
+        for k in ("elements", "columns"):
+            for x in e.get(k) or []:
+                if isinstance(x, dict):
+                    mark_steps([x])
+    return elements
+
+
+def card_html(card):
+    h = card.get("header") or {}
+    bg, fg = HEAD.get(h.get("template", "default"), HEAD["default"])
+    title = (h.get("title") or {}).get("content", "")
+    sub = (h.get("subtitle") or {}).get("content", "")
+    tags = "".join(f"<span class='tag' style='color:{COLOUR.get(t.get('color'), '#646a73')};background:"
+                   f"{COLOUR.get(t.get('color'), '#646a73')}1f'>{html.escape((t.get('text') or {}).get('content', ''))}</span>"
+                   for t in h.get("text_tag_list") or [])
+    head = (f"<div class='head' style='background:{bg}'><div class='t' style='color:{fg}'>{html.escape(title)}{tags}</div>"
+            + (f"<div class='s'>{html.escape(sub)}</div>" if sub else "") + "</div>") if title else ""
+    els = mark_steps((card.get("body") or {}).get("elements") or card.get("elements") or [])
+    summary = ((card.get("config") or {}).get("summary") or {}).get("content", "")
+    lock = f"<div class='lock'>🔔 {html.escape(summary or title)}</div>"
+    return lock + f"<div class='card'>{head}<div class='body'>{''.join(element(e) for e in els)}</div></div>"
+
+
+def text_html(text):
+    return f"<div class='lock'>🔔 {html.escape(text.splitlines()[0][:40])}</div><div class='card'><div class='body'>" \
+           f"<div class='md'>{inline(text)}</div></div></div>"
+
+
+CSS = """
+body{margin:0;font-family:var(--font-sans,-apple-system,"PingFang SC","Noto Sans CJK SC",sans-serif);
+ background:var(--background,#fff);color:var(--foreground,#1f2329)}
+h2{font-size:15px;margin:4px 0 10px}.grid{display:flex;flex-wrap:wrap;gap:16px;align-items:flex-start}
+.phone{width:360px;background:#f2f3f5;border-radius:var(--radius,12px);padding:16px}
+.label{font-size:12px;font-weight:600;color:#646a73;margin-bottom:6px}
+.lock{font-size:12px;color:#1f2329;background:#ffffffcc;border-radius:8px;padding:6px 8px;margin-bottom:8px;
+ white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.card{background:#fff;border-radius:10px;overflow:hidden;box-shadow:0 1px 2px #0000000f;color:#1f2329}
+.head{padding:10px 12px}.head .t{font-weight:600;font-size:15px}.head .s{font-size:12px;color:#646a73;margin-top:2px}
+.body{padding:10px 12px;display:flex;flex-direction:column;gap:6px}.md{font-size:14px;line-height:1.55}
+.small{font-size:12px;color:#8f959e}.step .ic{display:inline-block;width:20px}
+.cols{display:flex;gap:6px;border-radius:6px}.col{border-radius:6px;padding:6px 10px;border:1px solid #dee0e3}
+.tag{font-size:11px;border-radius:4px;padding:1px 5px;margin-left:6px;font-weight:500}
+hr{border:none;border-top:1px solid #dee0e3;margin:2px 0;width:100%}
+details summary{font-size:13px;cursor:pointer}a{color:#245bdb;text-decoration:none}
+"""
+
+
+def main():
+    a = sys.argv[1:]
+    if not a or a[0].startswith("-"):
+        print(__doc__)
+        return 2
+    out, rest = Path(a[0]), a[1:]
+    title = ""
+    if "--title" in rest:
+        i = rest.index("--title")
+        title, rest = rest[i + 1], rest[:i] + rest[i + 2:]
+    items = []
+    if "--snapshots" in rest:
+        for f in sorted((ROOT / "tests/cards").glob("*/*.snap.json")):
+            items.append((f"{f.parent.name}/{f.name[:-10]}", json.loads(f.read_text())))
+    for arg in (x for x in rest if "=" in x):
+        label, _, path = arg.partition("=")
+        if path.startswith("text:"):
+            items.append((label, Path(path[5:]).read_text()))
+        else:
+            items.append((label, json.loads(Path(path).read_text())))
+    phones = "".join(f"<div class='phone'><div class='label'>{html.escape(l)}</div>"
+                     f"{text_html(c) if isinstance(c, str) else card_html(c)}</div>" for l, c in items)
+    out.write_text(f"<!doctype html><meta charset='utf-8'><style>{CSS}</style>"
+                   + (f"<h2>{html.escape(title)}</h2>" if title else "") + f"<div class='grid'>{phones}</div>")
+    print(f"wrote {out} ({len(items)} cards)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

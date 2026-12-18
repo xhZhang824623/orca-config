@@ -567,6 +567,8 @@ def render_decision(bot, t, now, named=False):
             continue
         if multi:
             els.append(md(f"**{q['n']}. {q['ask']}**"))
+        if q.get("detail"):  # the full question when `ask` is a short label (relayed Orca questions)
+            els.append(md(f"<font color='grey'>{q['detail']}</font>"))
         els += [option_panel(o) for o in q["options"]]
     note = default_note(t, now)
     how = f"<font color='grey'>↩ {answer_hint(still, t.get('did') if named else None)}"

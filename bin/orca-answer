@@ -1,0 +1,161 @@
+#!/usr/bin/python3
+"""Answer a question an Orca chat agent is waiting on (AskUserQuestion), from outside Orca.
+
+Bots that stop on Orca's question box could only be answered inside Orca, so on the phone the question was a dead
+end (TeleSurgery waited 4 hours on 2026-12-18). This answers it through Orca's own runtime call
+`agentSession.respondToQuestion`, exactly as Orca's chat view does, so Neal can reply 「1A 2B」 on Feishu.
+
+Usage:
+  orca-answer pending [--session ID]          list waiting questions (JSON lines: session, item, questions)
+  orca-answer answer --session ID --item ITEM_ID '1A 2B' | 都按推荐 [--dry-run]
+
+Letters are option order (A = first). 「都按推荐」 picks the option whose label says 推荐/Recommended in each
+question. The answer is refused if the question was already answered or changed (Orca checks the revision).
+"""
+import hashlib
+import json
+import re
+import sqlite3
+import subprocess
+import sys
+import time
+import uuid
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+DB = Path.home() / ".config/orca/agent-session-domain.db"
+RECOMMENDED = re.compile(r"推荐|recommended", re.I)
+
+
+def db():
+    return sqlite3.connect(f"file:{DB}?mode=ro", uri=True, timeout=10)
+
+
+def pending(session=None):
+    """Waiting question items: [{session, item, revision, questions:[{id, question, options:[{id,label,description}]}]}]."""
+    q = "select session_id, item_id, revision, payload_json from journal_items where kind = 'question' " \
+        "and lifecycle_state = 'pending'" + (" and session_id = ?" if session else "")
+    out = []
+    with db() as c:
+        for sid, item, rev, payload in c.execute(q, (session,) if session else ()):
+            try:
+                body = json.loads(payload)["body"]
+            except (ValueError, KeyError):
+                continue
+            single = not body.get("questions")  # one plain question: Orca takes a single optionId
+            qs = body.get("questions") or [{"id": body.get("freeTextQuestionId") or "q1",
+                                            "question": body.get("question", ""), "options": body.get("options") or []}]
+            out.append({"session": sid, "item": item, "revision": rev, "single": single, "questions": qs})
+    return out
+
+
+def fence(session):
+    with db() as c:
+        row = c.execute("select record_json from agent_session_records where session_id = ?", (session,)).fetchone()
+    if not row:
+        raise SystemExit(f"orca-answer: no Orca session {session}")
+    m = re.search(r'"runtimeFence":(\d+)', row[0])
+    if not m:
+        raise SystemExit("orca-answer: session has no runtime fence (not a running chat)")
+    return int(m.group(1))
+
+
+def canonical(v):
+    """Orca's canonical JSON for fingerprints: sorted keys, no spaces, undefined dropped, non-ASCII kept."""
+    return json.dumps(v, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def parse(text, questions):
+    """'1A 2B' / 'A' (one question) / 都按推荐 -> [{questionId, optionIds}] for every question; SystemExit if unclear."""
+    text = text.strip()
+    picks = {}
+    if re.fullmatch(r"(都|全部)?按(推荐|建议)|都行|ok|好", text, re.I):
+        for i, q in enumerate(questions, 1):
+            rec = [o for o in q.get("options") or [] if RECOMMENDED.search(o.get("label", ""))]
+            if len(rec) != 1:
+                raise SystemExit(f"第 {i} 题没有唯一的推荐项，请写字母")
+            picks[i] = rec[0]["id"]
+    else:
+        pairs = re.findall(r"(\d)\s*([A-Za-z])", text)
+        if not pairs and len(questions) == 1 and re.fullmatch(r"[A-Za-z]", text):
+            pairs = [("1", text)]
+        for n, letter in pairs:
+            i, k = int(n), ord(letter.upper()) - ord("A")
+            if not 1 <= i <= len(questions):
+                raise SystemExit(f"没有第 {i} 题")
+            opts = questions[i - 1].get("options") or []
+            if not 0 <= k < len(opts):
+                raise SystemExit(f"第 {i} 题没有选项 {letter.upper()}")
+            picks[i] = opts[k]["id"]
+    missing = [i for i in range(1, len(questions) + 1) if i not in picks]
+    if missing:
+        raise SystemExit("还差第 " + "、".join(map(str, missing)) + " 题")
+    return [{"questionId": questions[i - 1]["id"], "optionIds": [picks[i]]} for i in sorted(picks)]
+
+
+def answer(session, item, text, dry=False):
+    found = [p for p in pending(session) if p["item"] == item]
+    if not found:
+        raise SystemExit("orca-answer: 这个问题已经答过或不在等待了")
+    p = found[0]
+    picks = parse(text, p["questions"])
+    fields = {"itemId": item, "expectedRevision": p["revision"]}
+    if p["single"]:
+        fields["optionId"] = picks[0]["optionIds"][0]
+    else:
+        fields["answers"] = picks
+    method = "agentSession.respondToQuestion"
+    envelope = {"sessionId": session,
+                "clientOperationId": f"{int(time.time() * 1000)}-{uuid.uuid4().hex}",
+                "expectedRuntimeFence": fence(session),
+                # Orca's chat view fingerprints under the label "agentSession.respondTo:<item kind>"
+                "payloadFingerprint": hashlib.sha256(canonical(
+                    {"method": "agentSession.respondTo:question", "sessionId": session, "fields": fields}
+                ).encode()).hexdigest()}
+    params = {"envelope": envelope, **fields}
+    if dry:
+        print(json.dumps(params, ensure_ascii=False, indent=1))
+        return 0
+    r = subprocess.run([str(HERE / "orca-rpc"), method, json.dumps(params, ensure_ascii=False)],
+                       capture_output=True, text=True, timeout=60)
+    if r.returncode:
+        raise SystemExit(f"orca-answer: Orca refused: {(r.stderr or r.stdout).strip()[:300]}")
+    try:
+        res = json.loads(r.stdout)
+    except ValueError:
+        res = {}
+    inner = res.get("result") if isinstance(res, dict) and isinstance(res.get("result"), dict) else res
+    if isinstance(inner, dict) and inner.get("ok") is False:
+        raise SystemExit(f"orca-answer: Orca refused: {json.dumps(inner.get('refusal') or inner, ensure_ascii=False)[:300]}")
+    for _ in range(20):  # Orca resolves the item asynchronously; trust only its recorded resolution
+        time.sleep(0.5)
+        with db() as c:
+            row = c.execute("select lifecycle_state, payload_json from journal_items where item_id = ?",
+                            (item,)).fetchone()
+        if row and row[0] != "pending":
+            res = (json.loads(row[1]).get("body") or {}).get("resolution") or {}
+            if res.get("state") == "cancelled":
+                raise SystemExit(f"orca-answer: Orca recorded the question as cancelled ({res.get('cancelCause')})")
+            print("answered")
+            return 0
+    raise SystemExit("orca-answer: Orca took the call but the question is still waiting")
+
+
+def main():
+    a = sys.argv[1:]
+    opt = lambda k: a[a.index(k) + 1] if k in a and a.index(k) + 1 < len(a) else None
+    if a[:1] == ["pending"]:
+        for p in pending(opt("--session")):
+            print(json.dumps(p, ensure_ascii=False))
+        return 0
+    if a[:1] == ["answer"] and opt("--session") and opt("--item"):
+        rest = [x for i, x in enumerate(a[1:], 1) if not x.startswith("--") and a[i - 1] not in ("--session", "--item")]
+        if not rest:
+            raise SystemExit("orca-answer: what is the answer? e.g. '1A 2B'")
+        return answer(opt("--session"), opt("--item"), rest[0], "--dry-run" in a)
+    print(__doc__)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

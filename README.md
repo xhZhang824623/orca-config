@@ -18,7 +18,9 @@
 | `bin/company-memory` | 公司世界的记忆：飞书多维表格「伙伴记忆（公司）」（我的文档库 / AgentGenerated / Private / CSR），两张表「记忆」「决定」，不删只标过时。DigitalSurgery、TeleSurgery、Assistant（只管 CSR 的事）接新事前 `search` 查背景，Neal 补背景或拍板时 `add` / `decide`；每晚 21:30 / 21:40 / 21:50 的「公司记忆沉淀」自动化按 `automations/company-distill.md` 把当天的补齐 |
 | `bin/card-render` | 所有飞书卡片（早报、日报、今日卡、实时进度卡、决策卡、已定卡、完成卡）的统一入口：agent 只填 JSON，卡片样式由本仓库的脚本画，换机器、换模型、换 agent 都一样。`--check` 用 `tests/cards/` 里的示例数据渲染每种卡，检查结构（schema 2.0、标题中文、大小不超限）并和快照比对；提交改到卡片脚本时 pre-commit 钩子（`.githooks/`，`git config core.hooksPath .githooks`）自动跑；有意改样式就 `--check --update` 后连快照一起提交 |
 | `bin/backup-orca` | 每晚（`orca-snapshot.timer`）把 bot 的说明/记忆/skill、Orca 的 bot 设置和定时任务、全部 systemd 用户单元、邮箱助手代码备份到私有仓库 `orca-backup` 并推送；Juan 的 bot 只备份 SOUL |
-| `bin/needs-you-relay` | 兜底：Orca 里「Needs you」的问题，或 bot 停在 Orca 提问框（AskUserQuestion）上没人答，3 分钟内没有对应的飞书决策卡、飞书里也看不到这个问题，就用那个 bot 的飞书应用把问题和选项发到 Neal 私聊（每个问题一次，免打扰时段等到 08:30；Juan-Assistant 不转）。由 `feishu-push-reap.service` 每 10 分钟跑 |
+| `bin/needs-you-relay` | 兜底：Orca 里「Needs you」的事项 3 分钟内没有飞书决策卡，就发一条提醒；bot 停在 Orca 的提问框上（Orca 会话日志里有待答的问题），就发一张和 `feishu-push --ask` 一样的黄色提问卡。Neal 在那个对话里回「1A 2B」或「都按建议」，`status-truth` 两分钟内用 `orca-answer` 替他在 Orca 里答掉，卡片变绿；回得不全会提示还差哪题。每个问题一次，免打扰时段等到 08:30；Juan-Assistant 不转。由 `feishu-push-reap.service` 每 10 分钟跑 |
+| `bin/orca-answer` | 从 Orca 外面回答 Orca 对话里待答的问题（`agentSession.respondToQuestion`，和 Orca 聊天界面同一个调用）：`pending` 列出待答问题，`answer --session … --item … '1A 2B'` 作答；Orca 按版本号拒绝过期的回答 |
+| `bin/card-preview` | 把飞书卡片 JSON 画成手机宽度的 HTML，不发任何东西就能比较版本：`card-preview out.html 之前=a.json 之后=b.json`，`--snapshots` 画出全部测试卡 |
 | `bin/status-truth` | 让飞书上看到的状态是真的：Orca 发的「额度用完」卡片如果和额度读数、bot 当前模型对不上，就在卡片下面回复一条更正（误报、真实额度、bot 在做什么、没回就重发）；顺带跑 `feishu-push --heartbeat`：进行中的进度卡底部写「HH:MM 仍在干活（…）」，静默编辑，最多 5 分钟一次；超时提醒按心跳说「还在干活 / 等你在 Orca 里回答 / 可能卡住了」。`status-truth.timer` 每 2 分钟 |
 | `bin/feishu-media` | Orca 的飞书入口只转文字：bot 用它取 Neal 最近发来的图片和文件（用 bot 自己的飞书应用下载到 `/tmp/feishu-media/<bot>/`，输出本地路径） |
 | `bin/feishu-send-file` | 反方向：bot 把做好的文件（文档、表格、图片、文件夹自动压缩）用自己的飞书应用发回聊天，可带一句中文说明、可引用回复；30 MB 上限，同一文件 24 小时内不重发，密钥/凭据/数据库文件拒发 |

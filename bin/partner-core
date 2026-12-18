@@ -10,15 +10,16 @@ The core repo holds what makes the partner *this* partner, independent of the to
   CHANGELOG.md   one line per sync that changed something
 
 Phase 1: `sync` copies live -> repo and commits local edits. It fetches but never merges GitHub changes.
-Phase 2: `review` shows incoming changes. Only the owner's `apply --yes` merges and deploys repo -> live,
-after collecting any new live edits. Both directions use FILES below.
+Phase 2: `review` checks GitHub in a temporary repo. Only the owner's `apply --yes` collects live edits,
+merges and deploys repo -> live. Mapped live files deleted by that merge are saved before removal.
+Both directions use FILES below.
 
 Memory is NOT here: it lives per world (Dropbox for personal/study/family, Feishu for company).
 Secrets are NOT here in plain text: only the age-encrypted file in secrets/.
 
 Usage:
   partner-core sync [--no-push]   copy live -> repo, commit, push to GitHub, refresh the Dropbox read-only copy
-  partner-core review             show fetched commits, files and secret checks without changing anything
+  partner-core review             show incoming commits, files and secret checks without changing anything
   partner-core apply --yes        collect live edits, merge GitHub changes, check, deploy and push with approval
   partner-core drift              list live files that differ from the repo (exit 1 if any); changes nothing
   partner-core status             one line for the morning brief
@@ -64,9 +65,9 @@ SECRET = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----|AGE-SECRET-KEY-|\bghp_[
                     r"|[\"']?(password|passwd|token)[\"']?\s*[:=]\s*[\"']?[A-Za-z0-9_\-]{16,}", re.I)
 
 
-def git(*args, check=True):
+def git(*args, check=True, repo=CORE):
     try:
-        r = subprocess.run(["git", "-C", str(CORE), *args], capture_output=True, text=True, errors="replace", timeout=120)
+        r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, errors="replace", timeout=120)
     except subprocess.TimeoutExpired:
         raise SystemExit(f"partner-core: git {args[0]} 超时")
     if check and r.returncode:
@@ -176,25 +177,25 @@ def remote_branch():
         return ref
 
 
-def incoming(ref):
+def incoming(ref, repo=CORE):
     """Commits and net file changes on the remote side only, even when both sides have edits."""
     if not ref:
         return [], {}
-    fields = git("log", "-z", "--format=%as%x00%an%x00%s", f"HEAD..{ref}", "--").split("\0")
+    fields = git("log", "-z", "--format=%as%x00%an%x00%s", f"HEAD..{ref}", "--", repo=repo).split("\0")
     commits = [(date, author, "（标题含疑似密钥，已隐藏）" if SECRET.search(subject) else subject)
                for date, author, subject in zip(fields[::3], fields[1::3], fields[2::3])]
     if not commits:
         return [], {}
-    fields = git("diff", "--name-status", "-z", "--no-renames", f"HEAD...{ref}", "--", *TRACKED).split("\0")
+    fields = git("diff", "--name-status", "-z", "--no-renames", f"HEAD...{ref}", "--", *TRACKED, repo=repo).split("\0")
     return commits, dict(zip(fields[1::2], fields[::2]))
 
 
-def incoming_problem(ref, path):
+def incoming_problem(repo, ref, path):
     """Check the incoming blob without writing its contents to disk."""
     blob = f"{ref}:{path}"
-    if int(git("cat-file", "-s", blob)) > MAX_SCAN:
+    if int(git("cat-file", "-s", blob, repo=repo)) > MAX_SCAN:
         return True
-    text = git("cat-file", "blob", blob)
+    text = git("cat-file", "blob", blob, repo=repo)
     if path.startswith("secrets/") and path.split("/", 1)[1] not in SECRETS_ALLOWED:
         return True
     if path == "secrets/secrets.json.age" and not text.startswith(AGE_HEADER):
@@ -203,13 +204,25 @@ def incoming_problem(ref, path):
 
 
 def review():
-    """Fetch, then read the incoming versions directly from Git, without checking them out."""
-    if git("remote").strip():
-        git("fetch", "-q", "origin", check=False)  # offline: show what was fetched last
-    ref = remote_branch()
-    commits, files = incoming(ref)
+    """Fetch into a throwaway bare clone so even the repo's refs and FETCH_HEAD stay untouched."""
+    branch = git("branch", "--show-current").strip()
+    if branch and "origin" in git("remote").splitlines():
+        with tempfile.TemporaryDirectory(prefix="partner-review-") as tmp:
+            git("clone", "-q", "--bare", "--shared", ".", tmp)
+            url = git("remote", "get-url", "origin").strip()
+            try:
+                git("--git-dir", tmp, "fetch", "-q", "--no-tags", url, f"refs/heads/{branch}")
+            except SystemExit:
+                print("无法从 GitHub 获取最新改动，只显示上次获取的记录。", file=sys.stderr)
+            else:
+                return show_review(tmp, "FETCH_HEAD")
+    show_review(CORE, remote_branch())
+
+
+def show_review(repo, ref):
+    commits, files = incoming(ref, repo)
     if not commits:
-        print("上次获取的 GitHub 改动都已合并。")
+        print("没有待合并的改动。")
         return
     print(f"GitHub 上有 {len(commits)} 条提交待合并：")
     for date, author, subject in commits:
@@ -218,7 +231,7 @@ def review():
     for path, kind in files.items():
         label = {"A": "新增", "D": "删除"}.get(kind, "修改")
         print(f"  {label}  {path}")
-        if kind != "D" and incoming_problem(ref, path):
+        if kind != "D" and incoming_problem(repo, ref, path):
             hits.append(path)
     print("密钥检查：" + ("这些文件有问题，请先处理：" + "、".join(hits) if hits else "没发现可疑内容。"))
 
@@ -267,10 +280,11 @@ def collect():
     paths = [p for p in (*MANAGED, "CHANGELOG.md") if (CORE / p).exists() or git("ls-files", "--", p)]
     if git("status", "--porcelain", "--", *paths).strip():
         git("add", "-A", "--", *paths)
-        git("commit", "-q", "-m", f"sync: live edits ({len(changed)})\n\n" + "\n".join(changed))
-    if git("status", "--porcelain", "--", "secrets", check=False).strip():
+        message = f"sync: live edits ({len(changed)})\n\n" + "\n".join(changed)
+        git("commit", "-q", "-m", message, "--only", "--", *paths)
+    if git("status", "--porcelain", "--", "secrets").strip():
         git("add", "-A", "--", "secrets")
-        git("commit", "-q", "-m", "secrets: re-encrypted (values never in plain text)")
+        git("commit", "-q", "-m", "secrets: re-encrypted (values never in plain text)", "--only", "--", "secrets")
     print(f"partner-core: {len(changed)} change(s) taken in" + (f": {', '.join(changed)}" if changed else "")
           + (f"; live source missing, repo copy kept: {', '.join(missing)}" if missing else ""))
     return changed, missing
