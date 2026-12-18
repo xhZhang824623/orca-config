@@ -1,0 +1,155 @@
+{
+ "body": {
+  "elements": [
+   {
+    "content": "<font color='grey'>这是什么</font>　示例重构第一期\n<font color='grey'>现在</font>　写完了，等你定两件事",
+    "tag": "markdown"
+   },
+   {
+    "content": "正在改示例页面的筛选和空状态。",
+    "tag": "markdown"
+   },
+   {
+    "columns": [
+     {
+      "background_style": "yellow-50",
+      "elements": [
+       {
+        "content": "**最快：回复「都按建议」**<font color='grey'>（= 1A 2A）</font>",
+        "tag": "markdown"
+       }
+      ],
+      "padding": "6px 10px",
+      "tag": "column",
+      "vertical_spacing": "6px",
+      "weight": 1,
+      "width": "weighted"
+     }
+    ],
+    "flex_mode": "none",
+    "margin": "2px 0px",
+    "tag": "column_set"
+   },
+   {
+    "content": "**1. 旧页面怎么处理**",
+    "tag": "markdown"
+   },
+   {
+    "columns": [
+     {
+      "background_style": "blue-50",
+      "elements": [
+       {
+        "content": "**A ★ 建议** · 保留旧页，加一行提示\n<text_tag color='neutral'>改动小</text_tag>",
+        "tag": "markdown"
+       }
+      ],
+      "padding": "6px 10px",
+      "tag": "column",
+      "vertical_spacing": "6px",
+      "weight": 1,
+      "width": "weighted"
+     }
+    ],
+    "flex_mode": "none",
+    "margin": "2px 0px",
+    "tag": "column_set"
+   },
+   {
+    "columns": [
+     {
+      "background_style": "bg-white",
+      "elements": [
+       {
+        "content": "**B** · 直接下线旧页\n<text_tag color='neutral'>更干净</text_tag> <text_tag color='neutral'>要通知用户</text_tag>",
+        "tag": "markdown"
+       }
+      ],
+      "padding": "6px 10px",
+      "tag": "column",
+      "vertical_spacing": "6px",
+      "weight": 1,
+      "width": "weighted"
+     }
+    ],
+    "flex_mode": "none",
+    "margin": "2px 0px",
+    "tag": "column_set"
+   },
+   {
+    "content": "**2. 什么时候验证**",
+    "tag": "markdown"
+   },
+   {
+    "columns": [
+     {
+      "background_style": "blue-50",
+      "elements": [
+       {
+        "content": "**A ★ 建议** · 今天下午",
+        "tag": "markdown"
+       }
+      ],
+      "padding": "6px 10px",
+      "tag": "column",
+      "vertical_spacing": "6px",
+      "weight": 1,
+      "width": "weighted"
+     }
+    ],
+    "flex_mode": "none",
+    "margin": "2px 0px",
+    "tag": "column_set"
+   },
+   {
+    "columns": [
+     {
+      "background_style": "bg-white",
+      "elements": [
+       {
+        "content": "**B** · 明天上午",
+        "tag": "markdown"
+       }
+      ],
+      "padding": "6px 10px",
+      "tag": "column",
+      "vertical_spacing": "6px",
+      "weight": 1,
+      "width": "weighted"
+     }
+    ],
+    "flex_mode": "none",
+    "margin": "2px 0px",
+    "tag": "column_set"
+   },
+   {
+    "content": "<font color='grey'>↩ 逐条回复，如「1A 2A」，或回复「都按建议」 · 不回复就等着</font>",
+    "tag": "markdown"
+   },
+   {
+    "content": "<font color='grey'>DigitalSurgery · 09:00</font>",
+    "tag": "markdown",
+    "text_size": "notation"
+   }
+  ],
+  "vertical_spacing": "6px"
+ },
+ "config": {
+  "summary": {
+   "content": "🔶 2 件事等你定：旧页面怎么处理；什么时候验证"
+  },
+  "update_multi": true
+ },
+ "header": {
+  "subtitle": {
+   "content": "DigitalSurgery · 决策 D3",
+   "tag": "plain_text"
+  },
+  "template": "yellow",
+  "title": {
+   "content": "🔶 示例导出设置：2 件事等你定",
+   "tag": "plain_text"
+  }
+ },
+ "schema": "2.0"
+}

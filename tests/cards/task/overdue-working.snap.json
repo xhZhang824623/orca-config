@@ -2,7 +2,7 @@
  "body": {
   "elements": [
    {
-    "content": "<font color='red'>**已过预计时间 08:50，最后更新 09:20，不过 bot 还在干活（09:30 有动作）**</font>",
+    "content": "<font color='grey'>**已过预计时间 08:50，最后更新 09:20，不过 bot 还在干活（09:30 有动作）**</font>",
     "tag": "markdown"
    },
    {
@@ -129,14 +129,14 @@
  },
  "config": {
   "summary": {
-   "content": "⚠️ 已超时 2/5 · 示例数据整理"
+   "content": "⏳ 超时 · 还在干活 2/5 · 示例数据整理"
   },
   "update_multi": true
  },
  "header": {
-  "template": "red",
+  "template": "orange",
   "title": {
-   "content": "⚠️ 已超时 · 示例数据整理",
+   "content": "⏳ 超时 · 还在干活 · 示例数据整理",
    "tag": "plain_text"
   }
  },

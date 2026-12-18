@@ -24,7 +24,9 @@ HEAD = {"orange": ("#fff3e8", "#de7802"), "yellow": ("#fffbe6", "#a87700"), "gre
 COLOUR = {"green": "#2ea121", "red": "#d83931", "orange": "#de7802", "grey": "#8f959e", "blue": "#245bdb",
           "yellow": "#a87700", "violet": "#7f3bf5", "turquoise": "#04b49c", "neutral": "#646a73"}
 BG = {"blue-50": "#ebf3ff", "green-50": "#eafaef", "yellow-50": "#fffbe6", "red-50": "#ffeceb", "orange-50": "#fff3e8",
-      "grey-50": "#f5f6f7", "bg-white": "#ffffff", "default": "transparent", "grey": "#f2f3f5"}
+      "grey-50": "#f5f6f7", "bg-white": "#ffffff", "default": "transparent", "grey": "#f2f3f5",
+      "green": "#34c724", "green-200": "#b7edb1", "orange-400": "#ff8800", "red": "#f54a45", "grey-200": "#dee0e3",
+      "yellow-400": "#ffc60a"}
 ICON = {"done": "✅", "run": "🟠", "todo": "⚪", "fail": "❌", "skip": "➖", "wait": "⏸"}
 
 
@@ -58,7 +60,8 @@ def element(e):
             bg = BG.get(c.get("background_style", "default"), "transparent")
             inner = "".join(element(x) for x in c.get("elements") or [])
             w = c.get("weight", 1) if c.get("width") == "weighted" else 1
-            cols.append(f"<div class='col' style='flex:{w};background:{bg}'>{inner}</div>")
+            bar = "" if inner else ";border:none;padding:3px;min-height:0"
+            cols.append(f"<div class='col' style='flex:{w};background:{bg}{bar}'>{inner}</div>")
         bg = BG.get(e.get("background_style", "default"), "transparent")
         return f"<div class='cols' style='background:{bg}'>{''.join(cols)}</div>"
     if tag == "collapsible_panel":

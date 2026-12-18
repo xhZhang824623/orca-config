@@ -561,6 +561,9 @@ def render_decision(bot, t, now, named=False):
     if t.get("text") and not live:  # no progress card: the context goes here
         els.append(md(t["text"]))
     els += verdict_and_facts(t)
+    if len(still) > 1 and all(rec_of(q) for q in still) and not t.get("verdict"):
+        quick = " ".join(f"{q['n']}{rec_of(q)}" for q in still)
+        els.append(boxed([md(f"**最快：回复「都按建议」**<font color='grey'>（= {quick}）</font>")], "yellow-50", "6px 10px"))
     for q in qs:
         if q.get("picked"):
             els.append(picked_line(q, multi))
@@ -763,6 +766,15 @@ def overdue(t, now):
     return None
 
 
+def late_look(t, now):
+    """Header (emoji, word, tag, colour) of an overdue card: red only when it may need Neal."""
+    if t.get("alive_what") == ASKING and (t.get("alive_ts") or 0) > t.get("updated_ts", 0):
+        return ("🔶", "超时 · 等你回答", "超时", "yellow")
+    if working(t, now):
+        return ("⏳", "超时 · 还在干活", "超时", "orange")
+    return OVERDUE
+
+
 def late_verdict(t, now):
     """What an overdue card says about the bot, from the heartbeat: working, waiting on Neal, or maybe stuck."""
     if t.get("alive_what") == ASKING and (t.get("alive_ts") or 0) > t.get("updated_ts", 0):
@@ -860,7 +872,7 @@ def step_row(step, icons, state=None):
 
 def render_task(bot, t, now):
     late = overdue(t, now)
-    emoji, word, tag, colour = OVERDUE if late else TASK_STATES[t["state"]]
+    emoji, word, tag, colour = late_look(t, now) if late else TASK_STATES[t["state"]]
     deciding = t["state"] == "decide"
     steps = t.get("steps") or []
     done = sum(s["state"] in ("done", "skip") for s in steps)
@@ -885,7 +897,8 @@ def render_task(bot, t, now):
 
     elements = []
     if late:
-        elements.append(md(f"<font color='red'>**{late}，{late_verdict(t, now)}**</font>"))
+        tone = "red" if colour == "red" else "grey"
+        elements.append(md(f"<font color='{tone}'>**{late}，{late_verdict(t, now)}**</font>"))
     if head and not deciding:
         elements.append(md(f"**{' · '.join(head)}**"))
 
@@ -1355,7 +1368,8 @@ def reap():
             t["overdue_pinged"] = now
             save(path, t)
             if publish(bot, t, now, path):
-                ping(bot, t.get("message_id"), f"⚠️ {t['title']}超时了：{late}，{late_verdict(t, now)}")
+                if late_look(t, now) == OVERDUE:  # only "maybe stuck" rings; working / asking is a silent edit
+                    ping(bot, t.get("message_id"), f"⚠️ {t['title']}超时了：{late}，{late_verdict(t, now)}")
                 print(f"overdue: {path.stem}")
     return 0
 
