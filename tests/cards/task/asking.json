@@ -1,0 +1,19 @@
+{
+ "bot": "assistant",
+ "now": 1797557400,
+ "data": {
+  "title": "会场座位安排",
+  "state": "running",
+  "steps": [
+   {"state": "done", "text": "清点座位"},
+   {"state": "run", "text": "安排座次"},
+   {"state": "todo", "text": "画座位图"}
+  ],
+  "text": "前排可以坐八人。",
+  "started_ts": 1797555600,
+  "updated_ts": 1797556800,
+  "eta_ts": 1797559200,
+  "alive_ts": 1797557280,
+  "alive_what": "停着，等你在 Orca 里回答问题"
+ }
+}

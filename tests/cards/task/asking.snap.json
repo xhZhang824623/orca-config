@@ -1,0 +1,128 @@
+{
+ "body": {
+  "elements": [
+   {
+    "columns": [
+     {
+      "background_style": "yellow-50",
+      "elements": [
+       {
+        "content": "**第 2/3 步 · 安排座次**\n**长按对应的问题卡，点「回复」**\n预计 10:00 完成",
+        "tag": "markdown"
+       }
+      ],
+      "padding": "6px 10px",
+      "tag": "column",
+      "vertical_spacing": "6px",
+      "weight": 1,
+      "width": "weighted"
+     }
+    ],
+    "flex_mode": "none",
+    "margin": "2px 0px",
+    "tag": "column_set"
+   },
+   {
+    "columns": [
+     {
+      "background_style": "green",
+      "elements": [],
+      "padding": "3px",
+      "tag": "column",
+      "weight": 1,
+      "width": "weighted"
+     },
+     {
+      "background_style": "orange-400",
+      "elements": [],
+      "padding": "3px",
+      "tag": "column",
+      "weight": 1,
+      "width": "weighted"
+     },
+     {
+      "background_style": "grey-200",
+      "elements": [],
+      "padding": "3px",
+      "tag": "column",
+      "weight": 1,
+      "width": "weighted"
+     }
+    ],
+    "flex_mode": "none",
+    "horizontal_spacing": "4px",
+    "margin": "2px 0px 6px 0px",
+    "tag": "column_set"
+   },
+   {
+    "icon": {
+     "img_key": "img_test_done",
+     "tag": "custom_icon"
+    },
+    "tag": "div",
+    "text": {
+     "content": "清点座位",
+     "tag": "lark_md"
+    }
+   },
+   {
+    "icon": {
+     "img_key": "img_test_run",
+     "tag": "custom_icon"
+    },
+    "tag": "div",
+    "text": {
+     "content": "**安排座次**",
+     "tag": "lark_md"
+    }
+   },
+   {
+    "icon": {
+     "img_key": "img_test_todo",
+     "tag": "custom_icon"
+    },
+    "tag": "div",
+    "text": {
+     "content": "<font color='grey'>画座位图</font>",
+     "tag": "lark_md"
+    }
+   },
+   {
+    "tag": "hr"
+   },
+   {
+    "content": "<font color='grey'>上次进度记录</font>",
+    "tag": "markdown",
+    "text_size": "notation"
+   },
+   {
+    "content": "前排可以坐八人。",
+    "tag": "markdown"
+   },
+   {
+    "content": "<font color='grey'>09:20 更新 · 09:00 开始</font>",
+    "tag": "markdown",
+    "text_size": "notation"
+   }
+  ],
+  "vertical_spacing": "6px"
+ },
+ "config": {
+  "summary": {
+   "content": "🔶 会场座位安排 · 请回复问题卡"
+  },
+  "update_multi": true
+ },
+ "header": {
+  "subtitle": {
+   "content": "🔶 09:28 助手有提问",
+   "tag": "plain_text"
+  },
+  "template": "yellow",
+  "title": {
+   "content": "会场座位安排",
+   "tag": "plain_text"
+  }
+ },
+ "schema": "2.0"
+}

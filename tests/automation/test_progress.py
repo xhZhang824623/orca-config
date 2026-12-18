@@ -1,0 +1,117 @@
+#!/usr/bin/python3
+"""Progress cards. Only the task update knows the step. A heartbeat is evidence about the assistant."""
+import json
+import os
+from pathlib import Path
+import runpy
+import tempfile
+import time
+from unittest.mock import Mock, patch
+
+ROOT = Path(__file__).resolve().parents[2]
+tmp = tempfile.TemporaryDirectory()
+os.environ.update(XDG_STATE_HOME=tmp.name, TZ="Asia/Singapore")
+time.tzset()
+cards = runpy.run_path(str(ROOT / "bin/card-render"))
+fp = cards["fp"]
+fp.send = fp.patch = fp.ping = fp.lark = fp.wake = Mock(side_effect=AssertionError("offline only"))
+now = cards["FIXED_NOW"]
+failures = []
+
+
+def check(name, condition):
+    print("PASS" if condition else "FAIL", name)
+    if not condition:
+        failures.append(name)
+
+
+def fixture(name):
+    return json.loads((ROOT / f"tests/cards/task/{name}.json").read_text())["data"]
+
+
+def render(data, bot="assistant"):
+    card = cards["render"]("task", data, bot, now)
+    els = card["body"]["elements"]
+    header = card["header"]
+    top = json.dumps([header, els[0]], ensure_ascii=False)
+    summary = card["config"]["summary"]["content"]
+    assert len(summary) <= 80
+    return header["template"], summary, top, els
+
+
+live = fixture("heartbeat")
+colour, summary, top, els = render(live)
+check("current step before the history", "第 6/7 步" in top and "核对费用明细" in top)
+check("estimate in first panel and notification", "预计 10:30 完成" in top and "预计 10:30" in summary)
+check("assistant activity separate from task time", colour == "orange" and "09:29" in top and "查资料" in top
+      and "09:20 更新" in els[-1]["content"] and "09:29" not in els[-1]["content"])
+check("unknown tool is not guessed", "助手有活动" in render(dict(live, alive_what=""))[2])
+check("delegating work", "助手在分派工作" in render(dict(live, alive_what="交给后台助手"))[2])
+panels = [e for e in els if e["tag"] == "collapsible_panel"]
+check("step history separate from evidence", len(panels) == 2 and all(not p["expanded"] for p in panels)
+      and all(step["text"] in str(panels[0]) for step in live["steps"]) and live["details"] in str(panels[1]))
+check("latest note stays outside folds", any(e.get("content") == live["text"] for e in els))
+long_title = "例" * 24
+_, summary, top, _ = render(dict(live, title=long_title))
+check("full capped task name and estimate", f'"content": "{long_title}"' in top and "预计 10:30" in summary)
+
+asking = fixture("asking")
+for name in ("asking", "overdue-asking"):
+    t = fixture(name)
+    colour, summary, top, els = render(t)
+    check(name + " yellow and actionable", colour == "yellow" and "问题卡" in summary
+          and "长按对应的问题卡" in top and "「回复」" in top)
+    check(name + " no desktop instructions", "Orca" not in str(els) and "bot " not in str(els))
+    check(name + " estimate stays distinct from reply", ("超时" in top) == name.startswith("overdue")
+          and ("原预计 08:50" if name.startswith("overdue") else "预计 10:00") in top and "截止" not in top)
+check("short lists stay open", not any(e["tag"] == "collapsible_panel" for e in render(asking)[3]))
+colour, summary, top, _ = render(asking, "mail")
+check("no unreachable phone reply in a one-way chat", colour == "yellow" and "电脑" in top and "长按" not in top)
+colour, _, top, _ = render(dict(asking, updated_ts=now))
+check("newer progress supersedes old question", colour == "orange" and "问题卡" not in top)
+colour, summary, top, els = render(fixture("overdue-working"))
+check("overdue but busy", colour == "orange" and "超时" in summary and "09:30" in top and "后台" in top
+      and "原预计 08:50" in top and "可能卡住" not in top)
+stuck = dict(fixture("overdue-stuck"), updated_ts=now-2400, alive_ts=now-1200, alive_what="查资料")
+colour, summary, top, els = render(stuck)
+check("stuck has an optional way to ask", colour == "red" and "可能卡住" in top and "「进度」" in top
+      and "「进度」" in summary and "原预计 08:50" in top)
+check("stale activity cannot contradict a warning", "查资料" not in str(els) and "仍在干活" not in str(els))
+check("mark old progress as historical", "上次进度记录" in els[-3]["content"] and els[-2]["content"] == stuck["text"])
+warning = fp.stall_warning(dict(stuck, title=long_title, updated_ts=now-86400), now)
+check("one short dated reply under the red card", len(warning) <= 80 and long_title in warning
+      and "12月17日 09:30" in warning and "可能卡住" in warning and "「进度」" in warning)
+colour, _, top, _ = render(dict(stuck, eta_ts=None, started_ts=now-9600, updated_ts=now-7500))
+check("no estimate and two hours of silence", colour == "red" and "07:25" in top and "未更新" in top
+      and "预计" not in top)
+colour, summary, top, _ = render(dict(live, eta_ts=now-300))
+check("grace period uses past tense", colour == "orange" and "原预计 09:25" in top and "原预计 09:25" in summary
+      and "超时" not in top)
+_, summary, top, _ = render(dict(live, eta_ts=now+15*3600))
+check("tomorrow is dated", "12月19日 00:30" in top and "12月19日 00:30" in summary)
+_, _, top, _ = render(dict(live, steps=[], eta_ts=None))
+check("no inferred step or forecast", "完成时间待定" in top and "步" not in top)
+_, _, top, _ = render(dict(live, steps=live["steps"][:3]))
+check("skipped is not done", "完成 2/3 步" in top and "跳过 1 步" in top)
+_, _, top, _ = render(dict(live, steps=[dict(state="fail", text="核对支出")]))
+check("failed step is explicit", "失败" in top and "核对支出" in top)
+with_failure = live["steps"] + [dict(state="fail", text="核对支出")]
+_, _, _, els = render(dict(live, steps=with_failure))
+check("never hide a failure in history", any("核对支出" in str(e) for e in els if e["tag"] == "div"))
+with patch.object(fp, "icon_keys", return_value={}):
+    _, _, _, els = render(dict(live, decisions=[dict(step=2, letter="甲", text="按部门分组", by="neal", at=now)]))
+    check("text fallback and prior decision preserved", "按部门分组" in str(els) and "◉" in str(els))
+
+# Run the timer against one fake task. Its edit must not send a new card or mark a heartbeat as a task update.
+fp.STATE_DIR.mkdir(parents=True, exist_ok=True)
+path = fp.task_file("assistant", "seating")
+fp.save(path, dict(live, alive_ts=None, alive_what=None, message_id="om_example"))
+fp.DRY_RUN = False
+fp.bot_activity = lambda *_: dict(ts=now, what=fp.ASKING, idle=False)
+fp.patch = Mock(return_value=(True, ""))
+with patch.object(fp.time, "time", return_value=now):
+    fp.heartbeat()
+    fp.heartbeat()
+check("one silent yellow edit", fp.patch.call_count == 1 and fp.patch.call_args.args[2]["header"]["template"] == "yellow")
+check("heartbeat does not advance task time", json.loads(path.read_text())["updated_ts"] == live["updated_ts"])
+raise SystemExit(bool(failures))

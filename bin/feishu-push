@@ -46,11 +46,12 @@ Quiet hours 23:00-08:30: new cards (task, question, result) are held and sent by
 Limits: title <= 24 chars and must say what it is (>= 4 Chinese characters), question / option <= 40,
 --about / --now <= 60; text must be Chinese.
 
-Live cards: --state is running (orange) | done (green) | failed (red) | decide (yellow); overdue turns red.
+Live cards: --state is running (orange) | done (green) | failed (red) | decide (yellow).
 Later calls with the same --task merge into what is stored: flags you omit keep their last value;
 --step replaces the whole step list, --step-state N=STATE changes one step (1-based).
 --eta takes HH:MM, 2h, 45m or 1h30m. A running card 15 min past its ETA, or 2 h without updates when
-it has no ETA, is flagged overdue (red tag + warning + one reply) by --reap.
+it has no ETA, is flagged overdue by --reap. Activity stays orange, a question is yellow,
+and only a possible stall turns red and gets a warning reply.
 --repost sends the card again at the bottom; only for cards older than 14 days (Feishu stops edits then).
 --progress [TEXT] answers 「进展/进度」: the live card (--task, or every open one) is sent again at the bottom
 and the old copy shrinks to a pointer; TEXT (1-3 lines) goes on the card first. Then the bot replies NO_REPLY.
@@ -752,19 +753,19 @@ def decided_element(d):
                      f"<font color='grey'> · {who(d['by'])}，{hm(d['at'])}</font>")], "green-50", "6px 10px")
 
 
+def folded_panel(title, elements):
+    return {"tag": "collapsible_panel", "expanded": False,
+            "header": {"title": {"tag": "markdown", "content": f"<font color='blue'>{title}</font>"},
+                       "vertical_align": "center", "icon_position": "left", "icon_expanded_angle": 90,
+                       "icon": {"tag": "standard_icon", "token": "right-small-ccm_outlined",
+                                "color": "blue", "size": "16px 16px"}},
+            "vertical_spacing": "6px", "padding": "2px 0px 2px 0px", "elements": elements}
+
+
 def folds(t, key="details"):
     """Collapsed panel at the bottom: evidence / logs (q_details: the question's own, gone with the question)."""
-    out = []
-    for key, title in ((key, t.get(f"{key}_title") or "证据和日志"),):
-        if t.get(key):
-            out.append({"tag": "collapsible_panel", "expanded": False,
-                        "header": {"title": {"tag": "markdown", "content": f"<font color='blue'>{title}</font>"},
-                                   "vertical_align": "center", "icon_position": "left", "icon_expanded_angle": 90,
-                                   "icon": {"tag": "standard_icon", "token": "right-small-ccm_outlined",
-                                            "color": "blue", "size": "16px 16px"}},
-                        "vertical_spacing": "6px", "padding": "2px 0px 2px 0px",
-                        "elements": [md(t[key])]})
-    return out
+    title = t.get(f"{key}_title") or "证据和日志"
+    return [folded_panel(title, [md(t[key])])] if t.get(key) else []
 
 
 def footer(text):
@@ -859,6 +860,12 @@ def hm(ts):
     return time.strftime("%H:%M", time.localtime(ts))
 
 
+def progress_time(ts, now):
+    if time.localtime(ts)[:3] == time.localtime(now)[:3]:
+        return hm(ts)
+    return time.strftime("%m月%d日 %H:%M", time.localtime(ts))
+
+
 def span(seconds):
     m = max(0, int(seconds)) // 60
     return f"{m // 60} 小时 {m % 60} 分" if m >= 60 else f"{m} 分钟"
@@ -888,22 +895,23 @@ def overdue(t, now):
     return None
 
 
+def asking(t):
+    return t.get("alive_what") == ASKING and (t.get("alive_ts") or 0) > t.get("updated_ts", 0)
+
+
 def late_look(t, now):
     """Header (emoji, word, tag, colour) of an overdue card: red only when it may need Neal."""
-    if t.get("alive_what") == ASKING and (t.get("alive_ts") or 0) > t.get("updated_ts", 0):
+    if asking(t):
         return ("🔶", "超时 · 等你回答", "超时", "yellow")
     if working(t, now):
         return ("⏳", "超时 · 还在干活", "超时", "orange")
     return OVERDUE
 
 
-def late_verdict(t, now):
-    """What an overdue card says about the bot, from the heartbeat: working, waiting on Neal, or maybe stuck."""
-    if t.get("alive_what") == ASKING and (t.get("alive_ts") or 0) > t.get("updated_ts", 0):
-        return f"bot {hm(t['alive_ts'])} 起停在 Orca 的提问框上，等你回答"
-    if working(t, now):
-        return f"不过 bot 还在干活（{hm(t['alive_ts'])} 有动作）"
-    return "bot 可能卡住了"
+def stall_warning(t, now):
+    """The single reply under a red card. Leave room for the action even with a full title."""
+    updated = progress_time(t["updated_ts"], now)
+    return f"⚠️ {t['title']}超时，可能卡住了。{updated} 后进度未更新，可在这里发「进度」。"
 
 
 def draw_icons(folder):
@@ -992,37 +1000,93 @@ def step_row(step, icons, state=None):
     return {"tag": "markdown", "content": f"{STEP_MARKS[state]} {text}"}
 
 
-def render_task(bot, t, now):
+def running_overview(bot, t, now, steps, cur):
+    """A heartbeat describes the assistant, not necessarily this task. Keep the last reported step separate."""
     late = overdue(t, now)
-    emoji, word, tag, colour = late_look(t, now) if late else TASK_STATES[t["state"]]
-    deciding = t["state"] == "decide"
-    steps = t.get("steps") or []
-    done = sum(s["state"] in ("done", "skip") for s in steps)
-    cur = next((i for i, s in enumerate(steps, 1) if s["state"] in ("run", "fail")), None)
+    emoji, word, _, colour = late_look(t, now) if late else TASK_STATES["running"]
+    eta = t.get("eta_ts")
+    if eta:
+        estimate = ("原预计" if eta < now else "预计") + " " + progress_time(eta, now)
+        timing = estimate + " 完成"
+    else:
+        estimate = "进行中"
+        timing = f"{progress_time(t['updated_ts'], now)} 后进度未更新" if late else "完成时间待定"
 
-    # where the task is: a bold first line, or for a decision the header subtitle
-    head = []
-    if t["state"] in OPEN and cur:
-        head.append(f"第 {cur}/{len(steps)} 步" + ("暂停" if deciding else ""))
+    lines = []
+    if cur:
+        step = steps[cur - 1]
+        failed = "失败" if step["state"] == "fail" else ""
+        lines.append(f"**第 {cur}/{len(steps)} 步{failed} · {step['text']}**")
     elif steps:
-        head.append(f"完成 {done}/{len(steps)} 步")
-    if t["state"] == "running" and t.get("eta_ts") and not late:
-        head.append(f"预计 {hm(t['eta_ts'])}")
-    if t["state"] in ("done", "failed"):
-        head.append(f"用时 {span(t['updated_ts'] - t['started_ts'])} · {hm(t['updated_ts'])} 结束")
-    if deciding:
-        if t.get("default_ts"):
-            head.append(f"⏰ 到时未回复，已通知 bot 按{default_label(t)}" if now >= t["default_ts"]
-                        else f"⏱ {hm(t['default_ts'])} 未回复按{default_label(t)}")
-        elif not open_questions(t):
-            head.append("等你回复")
+        done = sum(s["state"] == "done" for s in steps)
+        skipped = sum(s["state"] == "skip" for s in steps)
+        lines.append(f"完成 {done}/{len(steps)} 步" + (f" · 跳过 {skipped} 步" if skipped else ""))
 
+    status = "超时" if late else word
+    hint = estimate
+    if asking(t):
+        emoji, colour = "🔶", "yellow"
+        status = ("超时 · " if late else "") + f"{progress_time(t['alive_ts'], now)} 助手有提问"
+        # The relay may still be held. Only a chat with readable replies can answer the question by phone.
+        if bot["chats"]["dm"].startswith("oc_"):
+            hint = "请回复问题卡"
+            lines.append("**长按对应的问题卡，点「回复」**")
+        else:
+            hint = "请在电脑上回答"
+            lines.append("**请在电脑上打开助手对话回答**")
+    elif colour == "red":
+        status = "已超时 · 可能卡住了"
+        hint = "超时，可问「进度」"
+        lines.append("**可在这里发「进度」**")
+    elif working(t, now) and t["alive_ts"] > t["updated_ts"]:
+        what = t.get("alive_what") or ""
+        if what.startswith("后台"):
+            activity = what
+        elif what == "交给后台助手":
+            activity = "助手在分派工作"
+        else:
+            activity = f"助手在{what}" if what else "助手有活动"
+        status += f" · {progress_time(t['alive_ts'], now)} {activity}"
+        if late:
+            hint = "超时，助手仍在忙"
+    lines.append(timing)
+    title = t["title"]
+    short = title if len(title) <= 10 else title[:9] + "…"
+    header = {"template": colour, "title": {"tag": "plain_text", "content": title},
+              "subtitle": {"tag": "plain_text", "content": f"{emoji} {status}"}}
+    return header, f"{emoji} {short} · {hint}", boxed([md("\n".join(lines))], colour + "-50", "6px 10px")
+
+
+def render_task(bot, t, now):
+    running, deciding = t["state"] == "running", t["state"] == "decide"
+    steps = t.get("steps") or []
+    cur = next((i for i, s in enumerate(steps, 1) if s["state"] in ("run", "fail")), None)
     elements = []
-    if late:
-        tone = "red" if colour == "red" else "grey"
-        elements.append(md(f"<font color='{tone}'>**{late}，{late_verdict(t, now)}**</font>"))
-    if head and not deciding:
-        elements.append(md(f"**{' · '.join(head)}**"))
+    if running:
+        header, summary, panel = running_overview(bot, t, now, steps, cur)
+        elements.append(panel)
+    else:
+        emoji, word, _, colour = TASK_STATES[t["state"]]
+        done = sum(s["state"] in ("done", "skip") for s in steps)
+        summary = f"{emoji} {word}" + (f" {done}/{len(steps)}" if steps else "") + f" · {t['title']}"
+        header = {"title": {"tag": "plain_text", "content": f"{emoji} {word} · {t['title']}"},
+                  "template": colour}
+        head = []
+        if deciding and cur:
+            head.append(f"第 {cur}/{len(steps)} 步暂停")
+        elif steps:
+            head.append(f"完成 {done}/{len(steps)} 步")
+        if deciding:
+            if t.get("default_ts"):
+                head.append(f"⏰ 到时未回复，已通知 bot 按{default_label(t)}" if now >= t["default_ts"]
+                            else f"⏱ {hm(t['default_ts'])} 未回复按{default_label(t)}")
+            elif not open_questions(t):
+                head.append("等你回复")
+            if head:
+                header["subtitle"] = {"tag": "plain_text", "content": " · ".join(head)}
+        else:
+            head.append(f"用时 {span(t['updated_ts'] - t['started_ts'])} · {hm(t['updated_ts'])} 结束")
+            elements.append(md(f"**{' · '.join(head)}**"))
 
     block = [waiting_line(t)] if deciding else []
     decisions = t.get("decisions") or []
@@ -1031,35 +1095,31 @@ def render_task(bot, t, now):
         icons = icon_keys(bot)
         shown = [("wait" if deciding and i == cur else s["state"]) for i, s in enumerate(steps, 1)]
         elements.append(progress_bar([{"state": x} for x in shown]))
+        rows = []
         for i, s in enumerate(steps, 1):
-            elements.append(step_row(s, icons, shown[i - 1]))
-            elements += [decided_element(d) for d in decisions if d.get("step") == i]
+            rows.append(step_row(s, icons, shown[i - 1]))
+            rows += [decided_element(d) for d in decisions if d.get("step") == i]
             if block and i == cur:
-                elements += block
+                rows += block
                 block = []
-    elements += block  # no waiting step: the question goes after the steps (or alone)
+        if running and len(steps) > 3 and "fail" not in shown:
+            label = f"全部 {len(steps)} 步" + ("和已定事项" if decisions else "")
+            elements.append(folded_panel(label, rows))
+        else:
+            elements += rows
+    elements += block
     if t.get("text"):
         if elements:
             elements.append({"tag": "hr"})
+        if running and (overdue(t, now) or asking(t)):
+            elements.append(footer("上次进度记录"))
         elements.append(md(t["text"]))
     elements += folds(t)
-    started = f" · {hm(t['started_ts'])} 开始" if t["state"] in OPEN else ""
-    alive = f" · {alive_note(t)}" if t["state"] == "running" and alive_note(t) else ""
-    elements.append(footer(f"{bot['name']} · {hm(t['updated_ts'])} 更新{alive}{started}"))
-
-    summary = f"{emoji} {word}"
-    if steps:
-        summary += f" {done}/{len(steps)}"
-    summary += f" · {t['title']}"
-    if t["state"] == "running" and t.get("eta_ts") and not late:
-        summary += f" · 预计 {hm(t['eta_ts'])}"
-
-    header = {
-        "title": {"tag": "plain_text", "content": f"{emoji} {word} · {t['title']}"},
-        "template": colour,
-    }
-    if deciding and head:
-        header["subtitle"] = {"tag": "plain_text", "content": " · ".join(head)}
+    if running:
+        elements.append(footer(f"{progress_time(t['updated_ts'], now)} 更新 · {progress_time(t['started_ts'], now)} 开始"))
+    else:
+        started = f" · {hm(t['started_ts'])} 开始" if deciding else ""
+        elements.append(footer(f"{bot['name']} · {hm(t['updated_ts'])} 更新{started}"))
     return {
         "schema": "2.0",
         "config": {"update_multi": True, "summary": {"content": summary}},
@@ -1547,7 +1607,7 @@ def reap():
                 if ring and not quiet_now(time.time()):
                     t["overdue_rang"] = now
                     save(path, t)
-                    ping(bot, t.get("message_id"), f"⚠️ {t['title']}超时了：{late}，{late_verdict(t, now)}")
+                    ping(bot, t.get("message_id"), stall_warning(t, now))
                 print(f"overdue: {path.stem} ({look[1]})")
     return 0
 

@@ -1,0 +1,24 @@
+{
+ "bot": "assistant",
+ "now": 1797557400,
+ "data": {
+  "title": "周会资料核对",
+  "state": "running",
+  "steps": [
+   {"state": "done", "text": "汇总各组记录"},
+   {"state": "done", "text": "核对参会名单"},
+   {"state": "skip", "text": "补充请假记录"},
+   {"state": "done", "text": "整理讨论事项"},
+   {"state": "done", "text": "标出待确认数字"},
+   {"state": "run", "text": "核对费用明细"},
+   {"state": "todo", "text": "生成周会材料"}
+  ],
+  "text": "还差两笔交通费的票据。",
+  "details": "已核对场地、餐饮和住宿三项。",
+  "started_ts": 1797553800,
+  "updated_ts": 1797556800,
+  "eta_ts": 1797561000,
+  "alive_ts": 1797557340,
+  "alive_what": "查资料"
+ }
+}
