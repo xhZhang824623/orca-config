@@ -361,6 +361,8 @@ def resume_after_refusal(r, name, now_tier, handover=""):
     if not wake(name, "额度打断后接着做", body):
         return False
     key = push_key(name)
+    if not DRY_RUN:
+        fp_mod().note_event("resume", key or name, f"{hm(r['at'])} 被额度打断，已换到 {SHORT.get(now_tier, now_tier)} 自动续上")
     if key and r["asked"]:
         where = "" if r["asked"][0].strip() == "direct message" else "（原消息在群里）"
         short = full if len(full) <= 60 else full[:59] + "…"
@@ -457,6 +459,8 @@ def main():
                 text += "\n换了 Agent 的 bot 看不到之前的对话，已各自收到交接说明。飞书里已有的话题串仍走原 Agent，新问题请新开话题。"
         if failed:
             text += f"\n**没切成功：{'、'.join(failed)}**，下一轮会再试。"
+        if not DRY_RUN:
+            fp_mod().note_event("switch", "assistant", text.split("\n")[0][:80])
         push(["--as", "assistant", "--to", "dm", "--urgent",
               "--title", "额度切换：已切回 Fable" if want == "fable" else f"额度切换：bot 改用 {SHORT[want]}",
               "--text", text])

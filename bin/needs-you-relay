@@ -226,6 +226,7 @@ def _relay_questions(done, now, dry):
         state[item] = {"bot": key, "session": p["session"], "msg": data.get("message_id"), "sent": now, "t": t,
                        "rev": p["revision"]}
         save_qstate(state, now)  # at once: a crash later must not lose the card
+        fp.note_event("relay", key, "停在 Orca 提问框上，转成了飞书问题卡")
         print(f"{key}: question card sent ({len(p['questions'])} questions)")
     if not dry:
         save_qstate(state, now)
@@ -377,6 +378,7 @@ def _answers(dry):
             close_card(e, letters, "你在飞书回复", now)
             tell_bot(e["bot"], text)
             fp.ping(fp.BOTS[e["bot"]], mid, "✅ 已替你在 Orca 里回答，bot 接着做了")
+            fp.note_event("answered", e["bot"], "你在飞书回的答案已替你在 Orca 里答掉")
             e["closed"] = now
             break
     if not dry:
@@ -441,6 +443,7 @@ def main():
         done[mark] = now
         if any(q["options"] for q in t["questions"]):
             brief_bot(key, number, t)
+        fp.note_event("relay", key, f"#{number} 等你决定，转成了飞书问题卡")
         print(f"{key} #{number}: relayed")
     rc = relay_questions(done, now, dry) or rc
     if not dry:

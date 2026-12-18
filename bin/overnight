@@ -1,0 +1,95 @@
+#!/usr/bin/python3
+"""What the automations did on Neal's behalf while he was away: one line for the morning brief.
+
+Every automation that acts for Neal appends one JSON line to ~/.local/state/partner-events.jsonl
+(feishu-push note_event; task-relay writes its own): a question relayed to Feishu, an answer applied in Orca,
+a false "out of quota" alarm corrected, a turn resumed after a quota refusal, a model switch, a Codex relay round.
+Nothing to report prints nothing, so the brief shows the line only when something happened.
+
+Usage:
+  overnight [--since EPOCH] [--json]     default window: from 23:00 the evening before until now
+  overnight --prune                      drop entries older than 14 days (by hand; the log grows a few lines a day)
+"""
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+EVENTS = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "partner-events.jsonl"
+NAMES = {"assistant": "Assistant", "ds": "DigitalSurgery", "tele": "TeleSurgery", "cuhk": "CUHK-Assistant",
+         "cuhk-medair": "CUHK-Assistant", "medair": "MedAir-Assistant", "mail": "Mail-Assistant",
+         "juan": "Juan-Assistant"}
+# kind -> how a group of them reads; n = count, who = bots involved
+WORDS = {
+    "resume": lambda n, who: f"额度打断 {n} 次，{'都' if n > 1 else ''}已自动续上（{who}）",
+    "switch": lambda n, who: f"模型切换 {n} 次",
+    "relay": lambda n, who: f"{n} 个卡在 Orca 的问题转到了飞书（{who}）",
+    "answered": lambda n, who: f"{n} 个问题按你在飞书的回复答掉了",
+    "corrected": lambda n, who: f"{n} 次额度误报已更正",
+    "relay-round": lambda n, who: f"长任务停下 {n} 次，Codex 接着做了",
+}
+ORDER = ("resume", "switch", "relay-round", "relay", "answered", "corrected")
+
+
+def window_start(now):
+    lt = time.localtime(now)
+    eleven = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 23, 0, 0, 0, 0, -1))
+    return eleven - 86400 if now < eleven else eleven
+
+
+def events(since, until):
+    out = []
+    try:
+        lines = EVENTS.read_text().splitlines()
+    except OSError:
+        return out
+    for ln in lines:
+        try:
+            e = json.loads(ln)
+        except ValueError:
+            continue
+        if since <= e.get("at", 0) <= until:
+            out.append(e)
+    return out
+
+
+def line(evs, cap=120):
+    """One line, at most `cap` characters: the bots' names go first when it is too long."""
+    for named in (True, False):
+        parts = []
+        for kind in ORDER:
+            group = [e for e in evs if e.get("kind") == kind]
+            if not group:
+                continue
+            who = "、".join(dict.fromkeys(NAMES.get(e.get("bot"), e.get("bot") or "?") for e in group))
+            text = WORDS[kind](len(group), who)
+            parts.append(text if named else text.split("（")[0])
+        out = "；".join(parts)
+        if len(out) <= cap:
+            return out
+    return out[:cap - 1] + "…"
+
+
+def main():
+    a = sys.argv[1:]
+    now = time.time()
+    if "--prune" in a:
+        keep = [json.dumps(e, ensure_ascii=False) for e in events(now - 14 * 86400, now + 60)]
+        tmp = EVENTS.with_suffix(".tmp")
+        tmp.write_text("".join(k + "\n" for k in keep))
+        tmp.replace(EVENTS)
+        return 0
+    since = float(a[a.index("--since") + 1]) if "--since" in a else window_start(now)
+    evs = events(since, now)
+    if "--json" in a:
+        print(json.dumps(evs, ensure_ascii=False, indent=1))
+    else:
+        text = line(evs)
+        if text:
+            print(text)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

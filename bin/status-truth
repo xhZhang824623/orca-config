@@ -120,6 +120,7 @@ def main():
                 rc = 1
                 continue
             seen[mid] = now
+            fp.note_event("corrected", key, "Orca 说额度用完，其实没有，已在卡片下更正")
     if not dry:
         STATE.parent.mkdir(parents=True, exist_ok=True)
         tmp = STATE.with_suffix(".tmp")

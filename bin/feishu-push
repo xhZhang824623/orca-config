@@ -355,6 +355,23 @@ def dm_messages(bot_key, since, until=None):
     return data.get("messages") or []
 
 
+EVENTS = STATE_DIR.parent.parent / "partner-events.jsonl"
+
+
+def note_event(kind, bot_key, text, now=None):
+    """One line in the shared log of what automations did on Neal's behalf (bin/overnight sums it up for the
+    morning brief). kind: relay | answered | corrected | resume | switch | relay-round. Never raises."""
+    if DRY_RUN:
+        return
+    try:
+        EVENTS.parent.mkdir(parents=True, exist_ok=True)
+        line = json.dumps({"at": now or time.time(), "kind": kind, "bot": bot_key, "text": text}, ensure_ascii=False)
+        with EVENTS.open("a") as f:
+            f.write(line + "\n")
+    except OSError:
+        pass
+
+
 def quiet_now(now):
     lt = time.localtime(now)
     hm_ = (lt.tm_hour, lt.tm_min)

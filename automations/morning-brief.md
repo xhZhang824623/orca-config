@@ -20,6 +20,7 @@
 7. **额度**：读 `~/.config/orca/orca-usage-readings.json`，Claude 周额度、Fable 周额度、Antigravity 用量。Fable ≥98% 标 bad，并写明「bot 和开发已自动切到 Opus 5.5，<重置时间> 重置后切回」（`bin/model-policy status` 看当前用哪个）；Gemini 剩不到 20% 标 warn，不到 5% 标 bad。
 
 8. **伙伴底座**：依次跑 `/home/nealzhang/orca/projects/Orca环境搭建/bin/` 下的 `partner-backup status`、`partner-memory status`、`partner-core status`、`outage-ledger summary`，每个一行，原样放进 `more` 的「底座」，写成列表：`["底座", ["第一行", "第二行", "第三行", "第四行"]]`（每行不超过 120 字）。里面有「天没备份成功」「要你合并」「没收录」「要查」的，再缩成一句不超过 80 字的话放进 `warn`（例如「规则库有 2 处改动要你合并：先说「看规则改动」，同意就说「合并规则」」）。
+9. **夜里自动处理**：跑 `/home/nealzhang/orca/projects/Orca环境搭建/bin/overnight`，有输出就原样放进 `night`（一行，不超过 120 字），没输出就不放。不要自己改写或补充。
 
 某一项拿不到数据就写「取不到：原因」，不要编。
 

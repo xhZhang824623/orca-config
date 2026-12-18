@@ -151,6 +151,13 @@ def check(dry):
             marker.unlink(missing_ok=True)
         with open(t["journal"], "a") as j:
             j.write(f"{time.strftime('%H:%M')} task-relay: Codex round finished ({result})\n")
+        try:
+            with (Path.home() / ".local/state/partner-events.jsonl").open("a") as ev:
+                ev.write(json.dumps({"at": time.time(), "kind": "relay-round", "bot": name,
+                                     "text": f"「{name}」停了 {int(age // 60)} 分钟，Codex 接着做了一轮（{result}）"},
+                                    ensure_ascii=False) + "\n")
+        except OSError:
+            pass
         print(f"{name}: relay round {result}")
     return 0
 
