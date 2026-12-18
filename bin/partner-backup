@@ -13,6 +13,10 @@ included the same way, Juan-Assistant too. Dropbox is sync, not backup, so the D
   partner-backup run       back up now if the laptop is reachable; otherwise note the miss and exit 0
   partner-backup status    one line for the morning brief (warns after 3 days without a backup)
   partner-backup snapshots list what is there
+  partner-backup offline [--if-due]
+        the monthly offline copy: when a disk labelled PARTNER-OFFLINE is mounted (any USB disk; label it once),
+        back up to its own restic repo on that disk (same password). --if-due: only if the last offline copy is
+        older than 25 days (a 15-minute timer calls this, so plugging the disk in is all Neal does)
 """
 import json
 import os
@@ -32,6 +36,9 @@ PASS = HOME / ".config/partner/restic.pass"
 STAGE = HOME / ".cache/partner-backup/db"
 STATE = HOME / ".local/state/partner-backup"
 WARN_DAYS = 3
+OFFLINE_LABEL = "PARTNER-OFFLINE"
+OFFLINE_DUE_DAYS = 25
+OFFLINE_WARN_DAYS = 35
 DBS = {  # live SQLite -> name in the staging dir (copied with the online backup API, so it is consistent)
     HOME / ".config/orca/bot-items.sqlite": "bot-items.sqlite",
     HOME / ".config/orca/orchestration.db": "orchestration.db",
@@ -53,12 +60,12 @@ EXCLUDES = [
 ]
 
 
-def env():
-    return dict(os.environ, RESTIC_REPOSITORY=REPO, RESTIC_PASSWORD_FILE=str(PASS))
+def env(repo=REPO):
+    return dict(os.environ, RESTIC_REPOSITORY=repo, RESTIC_PASSWORD_FILE=str(PASS))
 
 
-def restic(*args, check=True, timeout=3 * 3600):
-    r = subprocess.run([RESTIC, *args], env=env(), capture_output=True, text=True, timeout=timeout)
+def restic(*args, check=True, timeout=3 * 3600, repo=REPO):
+    r = subprocess.run([RESTIC, *args], env=env(repo), capture_output=True, text=True, timeout=timeout)
     if check and r.returncode:
         raise SystemExit(f"partner-backup: restic {args[0]} failed: {(r.stderr or r.stdout).strip()[-600:]}")
     return r
@@ -68,6 +75,20 @@ def reachable():
     r = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", HOST, "true"],
                        capture_output=True, timeout=30)
     return r.returncode == 0
+
+
+def offline_mount():
+    """Mount point of the disk labelled PARTNER-OFFLINE, if it is plugged in and mounted."""
+    for line in Path("/proc/self/mounts").read_text().splitlines():
+        dev, mnt = line.split()[:2]
+        mnt = mnt.replace("\\040", " ")
+        if Path(mnt).name == OFFLINE_LABEL and os.access(mnt, os.W_OK):
+            return Path(mnt)
+    return None
+
+
+def backup_args():
+    return ["backup", "--tag", "daily", "--one-file-system"] + [a for e in EXCLUDES for a in ("--exclude", e)]
 
 
 def claude_memory_dirs():
@@ -117,8 +138,7 @@ def main():
             return 0
         stage_dbs()
         paths = [str(p) for p in SOURCES + claude_memory_dirs() if p.exists()]
-        args = ["backup", "--tag", "daily", "--one-file-system"] + [a for e in EXCLUDES for a in ("--exclude", e)]
-        r = restic(*args, *paths)
+        r = restic(*backup_args(), *paths)
         summary = r.stdout.strip().splitlines()[-3:]
         if time.localtime().tm_wday == 6:
             restic("forget", "--keep-daily", "14", "--keep-weekly", "8", "--keep-monthly", "12", "--prune")
@@ -126,6 +146,30 @@ def main():
         shutil.rmtree(STAGE, ignore_errors=True)
         record(ok_at=time.time(), summary=summary)
         print("partner-backup: done\n" + "\n".join(summary))
+    elif cmd == "offline":
+        try:
+            last = json.loads((STATE / "last.json").read_text())
+        except (OSError, ValueError):
+            last = {}
+        if "--if-due" in sys.argv and time.time() - last.get("offline_at", 0) < OFFLINE_DUE_DAYS * 86400:
+            return 0
+        mnt = offline_mount()
+        if not mnt:
+            if "--if-due" not in sys.argv:
+                print(f"partner-backup: no disk labelled {OFFLINE_LABEL} is mounted")
+            return 0
+        repo = str(mnt / "partner-backup/restic")
+        if restic("cat", "config", check=False, repo=repo).returncode:
+            (mnt / "partner-backup").mkdir(exist_ok=True)
+            restic("init", repo=repo)
+        stage_dbs()
+        paths = [str(p) for p in SOURCES + claude_memory_dirs() if p.exists()]
+        r = restic(*backup_args()[:1], "--tag", "offline", *backup_args()[3:], *paths, repo=repo)
+        restic("forget", "--keep-monthly", "24", "--prune", repo=repo)
+        shutil.rmtree(STAGE, ignore_errors=True)
+        record(offline_at=time.time())
+        subprocess.run(["sync"], timeout=600)
+        print("partner-backup: offline copy done, the disk can be unplugged\n" + "\n".join(r.stdout.strip().splitlines()[-3:]))
     elif cmd == "status":
         try:
             last = json.loads((STATE / "last.json").read_text())
@@ -134,9 +178,15 @@ def main():
             return 0
         days = (time.time() - last.get("ok_at", 0)) / 86400
         if days > WARN_DAYS:
-            print(f"备份到笔记本：已经 {days:.0f} 天没备份成功了（笔记本连不上），开一下笔记本并连上网。")
+            line = f"备份到笔记本：已经 {days:.0f} 天没备份成功了（笔记本连不上），开一下笔记本并连上网。"
         else:
-            print(f"备份到笔记本：{days * 24:.0f} 小时前备份成功。")
+            line = f"备份到笔记本：{days * 24:.0f} 小时前备份成功。"
+        off = last.get("offline_at")
+        if not off:
+            line += "离线硬盘还没备份过：插上标着 PARTNER-OFFLINE 的硬盘就会自动备份。"
+        elif (time.time() - off) / 86400 > OFFLINE_WARN_DAYS:
+            line += f"离线硬盘 {(time.time() - off) / 86400:.0f} 天没备份了，插上 PARTNER-OFFLINE 硬盘就会自动备份。"
+        print(line)
     elif cmd == "snapshots":
         print(restic("snapshots").stdout)
     else:

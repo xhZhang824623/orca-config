@@ -140,6 +140,8 @@ restic snapshots                                   # 看有哪些
 restic restore latest --target /tmp/r --include ~/.orca/bots   # 先恢复到临时目录，核对后再拷回
 ```
 
+离线硬盘（每月一份，放家里）：在硬盘根目录的 `partner-backup/restic`，同一个密码，`RESTIC_REPOSITORY=/media/nealzhang/PARTNER-OFFLINE/partner-backup/restic`。
+
 Orca 的 SQLite 工作记录在快照的 `~/.cache/partner-backup/db/` 里（一致的拷贝），Orca 停着的时候拷回 `~/.config/orca/` 对应位置。
 
 ## 卡片样式

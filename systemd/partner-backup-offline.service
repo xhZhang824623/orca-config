@@ -1,0 +1,8 @@
+[Unit]
+Description=Monthly offline copy of the partner backup when the PARTNER-OFFLINE disk is plugged in
+
+[Service]
+Type=oneshot
+Nice=10
+IOSchedulingClass=idle
+ExecStart=/usr/bin/python3 /home/nealzhang/orca/projects/Orca环境搭建/bin/partner-backup offline --if-due
