@@ -129,3 +129,16 @@ crontab：目前只有一条一次性的飞书提醒脚本，与 Orca 无关。
 2. `bin/partner-secrets init`：生成这台机器的钥匙，打印一条 `add-device` 命令。
 3. 在一台已信任的机器上运行那条命令（批准），推送；或者没有旧机器时，用 Bitwarden 里的「伙伴机密恢复钥匙」：存成 `~/.config/partner/age/device.key`（600），解开后再 `add-device` 新机器的公钥、删掉恢复钥匙文件。
 4. `git pull` 后 `bin/partner-secrets restore`：写回 Mail-Assistant 的登录文件、补上缺的 lark-cli bot profile。Orca 里每个 bot 的飞书应用要在 Orca 设置里重新关联（appId 见 orca-backup 的 `orca/bots.json`）。
+
+## 从备份恢复（restic，在笔记本上）
+
+`partner-secrets restore` 会写回备份密码 `~/.config/partner/restic.pass`。然后：
+
+```
+export RESTIC_REPOSITORY=sftp:Laptop:/home/nealzhang/partner-backup/restic RESTIC_PASSWORD_FILE=~/.config/partner/restic.pass
+restic snapshots                                   # 看有哪些
+restic restore latest --target /tmp/r --include ~/.orca/bots   # 先恢复到临时目录，核对后再拷回
+```
+
+Orca 的 SQLite 工作记录在快照的 `~/.cache/partner-backup/db/` 里（一致的拷贝），Orca 停着的时候拷回 `~/.config/orca/` 对应位置。
+

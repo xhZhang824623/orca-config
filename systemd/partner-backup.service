@@ -1,0 +1,9 @@
+[Unit]
+Description=Daily restic backup of the partner (all assistants, memory, records, Dropbox) to the laptop
+After=network-online.target
+
+[Service]
+Type=oneshot
+Nice=10
+IOSchedulingClass=idle
+ExecStart=/usr/bin/python3 /home/nealzhang/orca/projects/Orca环境搭建/bin/partner-backup run

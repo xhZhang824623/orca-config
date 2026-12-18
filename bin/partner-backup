@@ -1,0 +1,149 @@
+#!/usr/bin/python3
+"""Daily restic backup of everything the partner needs, to the laptop over SSH (sftp). Every assistant is
+included the same way, Juan-Assistant too. Dropbox is sync, not backup, so the Dropbox folders are included.
+
+  repo      sftp:Laptop:/home/nealzhang/partner-backup/restic  (restic encrypts it; the password is in
+            ~/.config/partner/restic.pass and inside the age-encrypted secrets of the core repo)
+  sources   core repo + memory history, all bots (~/.orca), Orca working records (SQLite copied consistently
+            first), ~/.local/state, Dropbox, Claude/Codex rules and memory, Mail-Assistant config, systemd units
+  never     device keys (~/.config/partner/age), caches, session transcripts, model files
+  keep      14 daily, 8 weekly, 12 monthly; prune and check on Sundays
+
+  partner-backup init      make the password (once) and the repo on the laptop
+  partner-backup run       back up now if the laptop is reachable; otherwise note the miss and exit 0
+  partner-backup status    one line for the morning brief (warns after 3 days without a backup)
+  partner-backup snapshots list what is there
+"""
+import json
+import os
+import secrets
+import shutil
+import sqlite3
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+HOME = Path.home()
+RESTIC = shutil.which("restic") or str(HOME / ".local/bin/restic")
+HOST = "Laptop"
+REPO = f"sftp:{HOST}:/home/nealzhang/partner-backup/restic"
+PASS = HOME / ".config/partner/restic.pass"
+STAGE = HOME / ".cache/partner-backup/db"
+STATE = HOME / ".local/state/partner-backup"
+WARN_DAYS = 3
+DBS = {  # live SQLite -> name in the staging dir (copied with the online backup API, so it is consistent)
+    HOME / ".config/orca/bot-items.sqlite": "bot-items.sqlite",
+    HOME / ".config/orca/orchestration.db": "orchestration.db",
+    HOME / ".config/orca/agent-session-domain.db": "agent-session-domain.db",
+    HOME / ".config/orca/profiles/local-default/profile-state.db": "profile-state.db",
+    HOME / ".config/orca/agent-hooks/last-status.db": "agent-hooks-last-status.db",
+}
+SOURCES = [
+    HOME / "partner", HOME / ".partner", HOME / ".orca", STAGE,
+    HOME / ".config/orca/bot-memory-history", HOME / ".config/orca/agent-session-recovery-automatic.json",
+    HOME / ".config/orca/profiles", HOME / ".local/state", HOME / "Dropbox",
+    HOME / ".claude/CLAUDE.md", HOME / ".codex/AGENTS.md", HOME / ".config/mail-assistant",
+    HOME / ".config/systemd/user", HOME / ".config/partner",
+]
+EXCLUDES = [
+    str(HOME / ".config/partner/age"), "*.db-wal", "*.db-shm", "*.sqlite-wal", "*.sqlite-shm",
+    str(HOME / ".local/state/pnpm"), str(HOME / ".local/state/claude"), str(HOME / ".local/state/wireplumber"),
+    "__pycache__", ".playwright-mcp", str(HOME / "Dropbox/.dropbox.cache"),
+]
+
+
+def env():
+    return dict(os.environ, RESTIC_REPOSITORY=REPO, RESTIC_PASSWORD_FILE=str(PASS))
+
+
+def restic(*args, check=True, timeout=3 * 3600):
+    r = subprocess.run([RESTIC, *args], env=env(), capture_output=True, text=True, timeout=timeout)
+    if check and r.returncode:
+        raise SystemExit(f"partner-backup: restic {args[0]} failed: {(r.stderr or r.stdout).strip()[-600:]}")
+    return r
+
+
+def reachable():
+    r = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", HOST, "true"],
+                       capture_output=True, timeout=30)
+    return r.returncode == 0
+
+
+def claude_memory_dirs():
+    return sorted(p for p in (HOME / ".claude/projects").glob("*/memory") if p.is_dir())
+
+
+def stage_dbs():
+    shutil.rmtree(STAGE, ignore_errors=True)
+    STAGE.mkdir(parents=True)
+    for src, name in DBS.items():
+        if src.exists():
+            s = sqlite3.connect(f"file:{src}?mode=ro", uri=True, timeout=30)
+            d = sqlite3.connect(STAGE / name)
+            with d:
+                s.backup(d)
+            s.close()
+            d.close()
+
+
+def record(**kw):
+    STATE.mkdir(parents=True, exist_ok=True)
+    p = STATE / "last.json"
+    try:
+        last = json.loads(p.read_text())
+    except (OSError, ValueError):
+        last = {}
+    last.update(kw)
+    p.write_text(json.dumps(last, ensure_ascii=False))
+
+
+def main():
+    cmd = sys.argv[1] if len(sys.argv) > 1 else "status"
+    if cmd == "init":
+        if not PASS.exists():
+            PASS.parent.mkdir(parents=True, exist_ok=True)
+            fd = os.open(PASS, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "w") as f:
+                f.write(secrets.token_urlsafe(32) + "\n")
+        if restic("cat", "config", check=False).returncode:
+            subprocess.run(["ssh", HOST, "mkdir -p ~/partner-backup"], check=True, timeout=30)
+            restic("init")
+        print("partner-backup: repo ready on the laptop")
+    elif cmd == "run":
+        if not reachable():
+            record(missed_at=time.time())
+            print("partner-backup: laptop not reachable, skipped")
+            return 0
+        stage_dbs()
+        paths = [str(p) for p in SOURCES + claude_memory_dirs() if p.exists()]
+        args = ["backup", "--tag", "daily", "--one-file-system"] + [a for e in EXCLUDES for a in ("--exclude", e)]
+        r = restic(*args, *paths)
+        summary = r.stdout.strip().splitlines()[-3:]
+        if time.localtime().tm_wday == 6:
+            restic("forget", "--keep-daily", "14", "--keep-weekly", "8", "--keep-monthly", "12", "--prune")
+            restic("check")
+        shutil.rmtree(STAGE, ignore_errors=True)
+        record(ok_at=time.time(), summary=summary)
+        print("partner-backup: done\n" + "\n".join(summary))
+    elif cmd == "status":
+        try:
+            last = json.loads((STATE / "last.json").read_text())
+        except (OSError, ValueError):
+            print("备份到笔记本：还没备份过。")
+            return 0
+        days = (time.time() - last.get("ok_at", 0)) / 86400
+        if days > WARN_DAYS:
+            print(f"备份到笔记本：已经 {days:.0f} 天没备份成功了（笔记本连不上），开一下笔记本并连上网。")
+        else:
+            print(f"备份到笔记本：{days * 24:.0f} 小时前备份成功。")
+    elif cmd == "snapshots":
+        print(restic("snapshots").stdout)
+    else:
+        print(__doc__)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

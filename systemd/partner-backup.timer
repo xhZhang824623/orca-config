@@ -1,0 +1,10 @@
+[Unit]
+Description=Back up the partner to the laptop every night (catches up after missed nights)
+
+[Timer]
+OnCalendar=*-*-* 02:30:00
+Persistent=true
+RandomizedDelaySec=10min
+
+[Install]
+WantedBy=timers.target
