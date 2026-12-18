@@ -1,0 +1,7 @@
+[Unit]
+Description=Correct Orca's false "out of usage" cards on Feishu; heartbeat on open progress cards
+
+[Service]
+Type=oneshot
+Environment=PATH=/home/nealzhang/.config/orca/linux-orca-cli-shim:/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/python3 /home/nealzhang/orca/projects/Orca环境搭建/bin/status-truth

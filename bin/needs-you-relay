@@ -5,11 +5,15 @@ A bot that asks Neal something in an Orca chat, or in a background turn (worker 
 "Needs you" in Orca only: Orca's Feishu connector renders a question card only for turns that came from
 Feishu. Bots are told to push a feishu-push decision card as well; this catches the ones that did not.
 
-Every run (after `feishu-push --reap`, every 10 minutes):
-  - items in bot-items.sqlite with status needs_you, for at least 3 minutes;
-  - skipped when that bot pushed or updated a decision card within 10 minutes of the question;
-  - otherwise the bot's own Feishu app sends one plain message with the question, once per question;
-  - quiet hours (23:00-08:30): waits until morning. Juan-Assistant's questions are Juan's, never relayed.
+Every run (after `feishu-push --reap`, every 10 minutes) looks at two things:
+  1. items in bot-items.sqlite with status needs_you, for at least 3 minutes;
+  2. a bot stopped on an unanswered Orca question (AskUserQuestion with no answer in its Claude log), for at
+     least 3 minutes, whatever its item says. On 2026-12-18 TeleSurgery waited 4 hours on 4 questions that never
+     reached Feishu: its item said "working", so (1) skipped it, and Orca's own question card did not show.
+Either is skipped when that bot pushed or updated a decision card within 10 minutes of the question, and (2)
+also when the question's text already shows in the bot's Feishu DM. Otherwise the bot's own Feishu app sends
+one plain message with the question, once per question. Quiet hours (23:00-08:30): waits until morning.
+Juan-Assistant's questions are Juan's, never relayed.
 Usage: needs-you-relay [--dry-run]
 """
 import importlib.machinery
@@ -31,6 +35,12 @@ STATE = fp.STATE_DIR.parent / "needs-you-relayed.json"
 # Orca bot id (prefix) -> feishu-push bot key; bots not listed are never relayed
 BOT_KEYS = {"fa98bdd8": "assistant", "70ca692f": "ds", "f9638f83": "tele", "1f17475a": "cuhk",
             "cd7d8fc5": "medair", "dbbe513a": "mail"}
+# feishu-push bot key -> the bot's Claude log folder (~/.claude/projects/-home-nealzhang--orca-bots-<name>)
+LOG_DIRS = {"assistant": "assistant", "ds": "digitalsurgery", "tele": "telesurgery", "cuhk": "cuhk-assistant",
+            "medair": "medair-assistant", "mail": "mail-assistant"}
+CLAUDE_LOGS = Path.home() / ".claude/projects"
+TAIL = 6_000_000        # bytes read from the end of a log; a waiting question is always near the end
+MAX_AGE = 24 * 3600     # older unanswered questions belong to a session that was closed or interrupted
 GRACE = 3 * 60          # give the bot time to push its own card
 CARD_WINDOW = 10 * 60   # a decision card this close to the question counts as "already on Feishu"
 
@@ -48,6 +58,127 @@ def card_near(key, ts):
         if any(x and abs(x - ts) <= CARD_WINDOW for x in times):
             return True
     return False
+
+
+def log_tail(path):
+    """Parsed JSON lines from the last TAIL bytes of a Claude log (the first, cut line is dropped)."""
+    with open(path, "rb") as f:
+        size = f.seek(0, 2)
+        f.seek(max(0, size - TAIL))
+        raw = f.read().decode("utf-8", "ignore").splitlines()
+    out = []
+    for line in raw[1:] if size > TAIL else raw:
+        try:
+            out.append(json.loads(line))
+        except ValueError:
+            continue
+    return out
+
+
+def epoch(iso):
+    from datetime import datetime
+    try:
+        return datetime.fromisoformat(iso.replace("Z", "+00:00")).timestamp()
+    except (AttributeError, ValueError):
+        return None
+
+
+def waiting_question(key, now):
+    """(tool_use_id, asked_ts, questions) when the bot's current Claude session is stopped on an unanswered
+    AskUserQuestion, else None. Only the most recently written session counts: that is the bot's live chat."""
+    folder = CLAUDE_LOGS / f"-home-nealzhang--orca-bots-{LOG_DIRS[key]}"
+    logs = list(folder.glob("*.jsonl")) if folder.is_dir() else []
+    if not logs:
+        return None
+    lines = log_tail(max(logs, key=lambda f: f.stat().st_mtime))
+    asked, answered = None, set()
+    for d in lines:
+        content = (d.get("message") or {}).get("content")
+        if not isinstance(content, list):
+            continue
+        for b in content:
+            if not isinstance(b, dict):
+                continue
+            if b.get("type") == "tool_use" and b.get("name") == "AskUserQuestion":
+                asked = (b.get("id"), epoch(d.get("timestamp")), (b.get("input") or {}).get("questions") or [])
+            elif b.get("type") == "tool_result":
+                answered.add(b.get("tool_use_id"))
+    if not asked or not asked[0] or asked[0] in answered or not asked[1] or now - asked[1] > MAX_AGE:
+        return None
+    return asked
+
+
+def shown_in_dm(key, ts, questions):
+    """True when the question's text already appears in the bot's Feishu DM after it was asked."""
+    msgs = fp.dm_messages(key, ts - 60)
+    if not msgs:
+        return False
+    probes = [q.get("question", "").strip()[:16] for q in questions if q.get("question")]
+    for m in msgs:
+        if (m.get("sender") or {}).get("sender_type") != "app" or m.get("deleted"):
+            continue
+        if probes and all(pr and pr in (m.get("content") or "") for pr in probes[:1]):
+            return True
+    return False
+
+
+def question_text(questions):
+    parts = []
+    for i, q in enumerate(questions, 1):
+        head = f"{i}. " if len(questions) > 1 else ""
+        lines = [f"{head}{q.get('question', '').strip()}"]
+        for j, o in enumerate(q.get("options") or []):
+            letter = chr(ord("A") + j)
+            desc = (o.get("description") or "").strip()
+            lines.append(f"   {letter}. {o.get('label', '').strip()}" + (f"：{desc[:80]}" if desc else ""))
+        parts.append("\n".join(lines))
+    text = "\n\n".join(parts)
+    return text if len(text) <= 1800 else text[:1800] + "…"
+
+
+def send(key, text, idem, dry, label):
+    if dry:
+        print(f"[dry-run] {key} {label}\n{text}\n")
+        return True
+    bot = fp.BOTS[key]
+    chat = bot["chats"]["dm"]
+    target = ["--user-id", chat] if chat.startswith("ou_") else ["--chat-id", chat]
+    _, err = fp.lark(["--profile", bot["profile"], "im", "+messages-send", "--as", "bot", *target,
+                      "--text", text, "--idempotency-key", idem[:50]])
+    if err:
+        print(f"{key} {label}: send failed: {err}", file=sys.stderr)
+        return False
+    print(f"{key} {label}: relayed")
+    return True
+
+
+def relay_questions(done, now, dry):
+    rc = 0
+    for key in sorted(set(BOT_KEYS.values())):
+        try:
+            asked = waiting_question(key, now)
+        except OSError as e:
+            print(f"{key}: log unreadable: {e}", file=sys.stderr)
+            continue
+        if not asked:
+            continue
+        tool_id, ts, questions = asked
+        mark = f"ask:{tool_id}"
+        if mark in done or now - ts < GRACE or card_near(key, ts) or fp.quiet_now(now):
+            continue
+        if shown_in_dm(key, ts, questions):
+            done[mark] = now  # Orca's own card showed it; nothing to add
+            continue
+        bot = fp.BOTS[key]
+        text = (f"🔶 {bot['name']} 从 {time.strftime('%H:%M', time.localtime(ts))} 起停在 Orca 的提问框上，等你回答"
+                f"（这些问题没有出现在飞书里）：\n\n{question_text(questions) or '（问题内容见 Orca）'}\n\n"
+                f"请在 Orca 里打开 {bot['name']} 的对话点选回答。它停在提问框上时，在这里回复的消息要等问题答完才会被看到。")
+        if send(key, text, f"nyq-{tool_id}", dry, f"question {tool_id[-8:]}"):
+            if not dry:
+                done[mark] = now
+        else:
+            rc = 1
+    return rc
 
 
 def main():
@@ -100,6 +231,7 @@ def main():
             continue
         done[mark] = now
         print(f"{key} #{number}: relayed")
+    rc = relay_questions(done, now, dry) or rc
     if not dry:
         cutoff = now - 30 * 86400
         done = {k: v for k, v in done.items() if v > cutoff}

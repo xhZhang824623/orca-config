@@ -1,0 +1,10 @@
+[Unit]
+Description=Check what Neal sees on Feishu every 2 minutes (false limit cards, progress heartbeat)
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=2min
+AccuracySec=15s
+
+[Install]
+WantedBy=timers.target

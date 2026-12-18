@@ -1,0 +1,130 @@
+#!/usr/bin/python3
+"""Make what Neal sees on Feishu true: correct Orca's false "out of usage" cards, keep progress cards' heartbeat.
+
+On 2026-12-18 at 14:18 Orca posted "The bot's owner's Claude account hit its weekly limit until Thu 9:00 AM" in the
+Assistant's chat while the Assistant was working on Opus with 79% of the weekly quota left. model-policy never saw it:
+the card goes straight to Feishu and is not in the bots' Claude logs.
+
+Each run (status-truth.timer, every 2 minutes):
+  1. false alarms: reads each bot's Feishu DM (as Neal) for Orca's usage cards posted since the last run and checks
+     them against Orca's quota readings and the model the bot is on now. A false one gets a reply right under it
+     within minutes: it is a false alarm, the real quota, what the bot is doing, and "resend if unanswered".
+     A real limit, or quota that cannot be read, gets no reply (the card may be true; model-policy handles limits).
+  2. heartbeat: `feishu-push --heartbeat` (open progress cards say the bot still works; silent edits).
+Juan-Assistant's chat is in Juan's own tenant and is not read. Replies go out in quiet hours too: they correct
+a card that has just arrived.
+
+Usage: status-truth [--dry-run]
+"""
+import importlib.machinery
+import importlib.util
+import json
+import re
+import sys
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+STATE = Path.home() / ".local/state/status-truth.json"
+LIMIT_CARD = re.compile(r"(?:hit its weekly limit|is out of usage)")
+LOOKBACK = 15 * 60          # first run, or after a gap: how far back to read
+KEEP = 3 * 86400            # remembered message ids
+
+
+def load(name):
+    loader = importlib.machinery.SourceFileLoader(name.replace("-", "_"), str(HERE / name))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+fp = load("feishu-push")
+mp = load("model-policy")
+
+
+def bot_models():
+    """{Orca bot name: tier} ('fable', 'opus', 'agy', 'codex', …); {} when Orca cannot be asked."""
+    try:
+        return {b["name"]: mp.tier_of(b) for b in mp.bots()}
+    except Exception as e:  # noqa: BLE001 - Orca down or restarting: say nothing rather than guess
+        print(f"status-truth: cannot read bots from Orca: {e}", file=sys.stderr)
+        return {}
+
+
+def verdict(key, now, tiers):
+    """Correction text when the limit card is false, else (None, why)."""
+    name = fp.BOTS[key]["name"]
+    tier = tiers.get(name)
+    weekly, fable = mp.quota("weekly", now), mp.quota("fableWeekly", now)
+    if tier not in ("fable", "opus") or weekly is None:
+        return None, f"cannot check (model {tier}, weekly {'unknown' if weekly is None else weekly['pct']})"
+    if weekly["pct"] >= 100:
+        return None, "real: Claude weekly quota used up"
+    if tier == "fable" and (fable is None or fable["pct"] >= 100):
+        return None, "real or unknown: bot on Fable, Fable quota used up or unread"
+    model = mp.NAMES[tier]
+    act = fp.bot_activity(key, now)
+    if act and act["what"] == fp.ASKING:
+        doing = f"它 {fp.hm(act['ts'])} 起停在 Orca 的提问框上，等你回答。"
+    elif act and not act["idle"] and now - act["ts"] < fp.ALIVE_FRESH:
+        doing = f"它 {fp.hm(act['ts'])} 还在干活" + (f"（{act['what']}）" if act["what"] else "") + "。"
+    else:
+        doing = "它现在没有在跑的活。"
+    text = (f"⚠️ 上面这条「额度用完」是 Orca 的误报，不用等到重置时间。\n"
+            f"核对过：Claude 总周额度用了 {weekly['pct']:g}%（{fp.hm(weekly['at'])} 的读数），"
+            f"{name} 现在用的是 {model}，还有额度。{doing}\n"
+            "你刚才的消息如果没有得到回复，直接再发一次就行。")
+    return text, "false alarm"
+
+
+def main():
+    dry = "--dry-run" in sys.argv
+    fp.DRY_RUN = dry
+    now = time.time()
+    try:
+        state = json.loads(STATE.read_text())
+    except (OSError, ValueError):
+        state = {}
+    seen = state.get("seen") or {}
+    since = max(state.get("since") or 0, now - LOOKBACK) - 180  # overlap: Feishu lists by minute
+    tiers = None
+    rc = 0
+    for key, bot in fp.BOTS.items():
+        if bot.get("other_tenant"):
+            continue
+        msgs = fp.dm_messages(key, since)
+        if msgs is None:
+            continue
+        for m in msgs:
+            mid = m.get("message_id")
+            if (not mid or mid in seen or m.get("deleted") or (m.get("sender") or {}).get("sender_type") != "app"
+                    or not LIMIT_CARD.search(m.get("content") or "")):
+                continue
+            if tiers is None:
+                tiers = bot_models()
+            text, why = verdict(key, now, tiers)
+            print(f"{key} {mid}: {why}")
+            if not text:
+                seen[mid] = now
+                continue
+            if dry:
+                print(f"[dry-run] reply under {mid}:\n{text}\n")
+                continue
+            _, err = fp.lark(["--profile", bot["profile"], "im", "+messages-reply", "--as", "bot", "--message-id", mid,
+                              "--text", text, "--idempotency-key", f"st-{mid}"[:50]])
+            if err:
+                print(f"{key} {mid}: reply failed, next run tries again: {err[:200]}", file=sys.stderr)
+                rc = 1
+                continue
+            seen[mid] = now
+    if not dry:
+        STATE.parent.mkdir(parents=True, exist_ok=True)
+        tmp = STATE.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"since": now if not rc else state.get("since") or now - LOOKBACK, "seen": {k: v for k, v in seen.items() if v > now - KEEP}}))
+        tmp.replace(STATE)
+    return fp.heartbeat() or rc
+
+
+if __name__ == "__main__":
+    sys.exit(main())

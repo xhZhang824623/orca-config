@@ -198,6 +198,114 @@ def plain(what, raw, cap=None, min_cjk=0):
     return s
 
 
+# ---------------------------------------------------------------- what a bot is really doing
+# Silence looked like a stop on 2026-12-18 (Assistant: 10 minutes of background work, no card update), so open
+# progress cards carry a heartbeat taken from the bot's own Claude log, and "overdue" says whether it still works.
+LOG_DIRS = {"assistant": "assistant", "ds": "digitalsurgery", "tele": "telesurgery", "cuhk": "cuhk-assistant",
+            "cuhk-medair": "cuhk-assistant", "medair": "medair-assistant", "mail": "mail-assistant",
+            "juan": "juan-assistant"}
+CLAUDE_LOGS = Path.home() / ".claude/projects"
+ALIVE_FRESH = 10 * 60        # activity this recent means the bot is working
+HEARTBEAT_EVERY = 5 * 60     # at most one heartbeat edit per card this often (edits are silent)
+ASKING = "停着，等你在 Orca 里回答问题"
+TOOL_WORDS = [("AskUserQuestion", ASKING), ("Agent", "交给后台助手"), ("Task", "交给后台助手"),
+              ("Bash", "跑命令"), ("MultiEdit", "改文件"), ("Edit", "改文件"), ("Write", "写文件"), ("Read", "看文件"),
+              ("Grep", "查文件"), ("Glob", "查文件"), ("WebSearch", "查资料"), ("WebFetch", "查资料"), ("lark", "查飞书"),
+              ("playwright", "操作浏览器"), ("computer", "操作桌面程序")]
+
+
+def bot_session_log(bot_key):
+    """The bot's live Claude chat log: the most recently written session in its folder (None for other agents)."""
+    folder = CLAUDE_LOGS / f"-home-nealzhang--orca-bots-{LOG_DIRS.get(bot_key, '')}"
+    logs = list(folder.glob("*.jsonl")) if bot_key in LOG_DIRS and folder.is_dir() else []
+    return max(logs, key=lambda f: f.stat().st_mtime) if logs else None
+
+
+def log_state(path, tail=300_000):
+    """(last tool called or None, idle): idle when the newest chat entry is a reply that ended the turn."""
+    with open(path, "rb") as f:
+        size = f.seek(0, 2)
+        f.seek(max(0, size - tail))
+        lines = f.read().decode("utf-8", "ignore").splitlines()
+    idle, tool = None, None
+    for line in reversed(lines):
+        if '"type":"user"' not in line and '"type":"assistant"' not in line \
+                and '"type": "user"' not in line and '"type": "assistant"' not in line:
+            continue
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue
+        if d.get("type") not in ("user", "assistant"):
+            continue
+        m = d.get("message") or {}
+        if idle is None:
+            idle = d["type"] == "assistant" and m.get("stop_reason") == "end_turn"
+        for b in reversed(m.get("content") if isinstance(m.get("content"), list) else []):
+            if isinstance(b, dict) and b.get("type") == "tool_use":
+                tool = b.get("name") or ""
+                break
+        if tool is not None:
+            break
+    return tool, bool(idle)
+
+
+def bot_activity(bot_key, now=None):
+    """{"ts": last write to the bot's chat log or its background helpers' logs, "what": plain Chinese,
+    "helpers": helpers that wrote in the last 5 minutes}, or None when there is no Claude log to read."""
+    now = now or time.time()
+    main = bot_session_log(bot_key)
+    if not main:
+        return None
+    try:
+        files = [main] + list((main.parent / main.stem / "subagents").glob("*.jsonl"))
+        stamped = sorted(((f.stat().st_mtime, f) for f in files), key=lambda x: x[0])
+        helpers = sum(1 for ts, f in stamped if f != main and now - ts < 300)
+        name, idle = log_state(main)
+        name = name or ""
+    except OSError:
+        return None
+    if idle and not helpers:
+        return {"ts": stamped[-1][0], "what": "", "helpers": 0, "idle": True}
+    what = next((w for k, w in TOOL_WORDS if k in name), "")
+    if helpers and what != ASKING:
+        what = f"后台 {helpers} 个助手在跑"
+    return {"ts": stamped[-1][0], "what": what, "helpers": helpers, "idle": False}
+
+
+def alive_note(t):
+    """'14:21 仍在干活（跑命令）' when the heartbeat saw the bot work after the card's last update, else None."""
+    a, what = t.get("alive_ts"), t.get("alive_what") or ""
+    if not a or a <= t.get("updated_ts", 0) + 60:
+        return None
+    if what == ASKING:
+        return f"{hm(a)} 起{what}"
+    return f"{hm(a)} 仍在干活" + (f"（{what}）" if what else "")
+
+
+def working(t, now):
+    return bool(t.get("alive_ts") and now - t["alive_ts"] < ALIVE_FRESH)
+
+
+def dm_messages(bot_key, since, until=None):
+    """Messages in the bot's DM with Neal since `since` (epoch), oldest first, read as Neal.
+    None when the DM cannot be listed (a user-id DM, or lark-cli failed): callers then act as if nothing was seen."""
+    bot = BOTS[bot_key]
+    chat = bot["chats"]["dm"]
+    if not chat.startswith("oc_"):
+        return None
+    from datetime import datetime
+    iso = lambda ts: datetime.fromtimestamp(ts).astimezone().isoformat(timespec="seconds")
+    cmd = ["im", "+chat-messages-list", "--as", "user", "--chat-id", chat, "--start", iso(since),
+           "--order", "asc", "--page-size", "50"] + (["--end", iso(until)] if until else [])
+    if bot.get("user_profile"):
+        cmd = ["--profile", bot["user_profile"]] + cmd
+    data, err = lark(cmd)
+    if err or data is None:
+        return None
+    return data.get("messages") or []
+
+
 def quiet_now(now):
     lt = time.localtime(now)
     hm_ = (lt.tm_hour, lt.tm_min)
@@ -653,6 +761,15 @@ def overdue(t, now):
     return None
 
 
+def late_verdict(t, now):
+    """What an overdue card says about the bot, from the heartbeat: working, waiting on Neal, or maybe stuck."""
+    if t.get("alive_what") == ASKING and (t.get("alive_ts") or 0) > t.get("updated_ts", 0):
+        return f"bot {hm(t['alive_ts'])} 起停在 Orca 的提问框上，等你回答"
+    if working(t, now):
+        return f"不过 bot 还在干活（{hm(t['alive_ts'])} 有动作）"
+    return "bot 可能卡住了"
+
+
 def draw_icons(folder):
     """Stepper icons like the mockup: green tick, orange 3/4 ring, grey ring, red cross, grey dash."""
     from PIL import Image, ImageDraw
@@ -766,7 +883,7 @@ def render_task(bot, t, now):
 
     elements = []
     if late:
-        elements.append(md(f"<font color='red'>**{late}，bot 可能卡住了**</font>"))
+        elements.append(md(f"<font color='red'>**{late}，{late_verdict(t, now)}**</font>"))
     if head and not deciding:
         elements.append(md(f"**{' · '.join(head)}**"))
 
@@ -790,7 +907,8 @@ def render_task(bot, t, now):
         elements.append(md(t["text"]))
     elements += folds(t)
     started = f" · {hm(t['started_ts'])} 开始" if t["state"] in OPEN else ""
-    elements.append(footer(f"{bot['name']} · {hm(t['updated_ts'])} 更新{started}"))
+    alive = f" · {alive_note(t)}" if t["state"] == "running" and alive_note(t) else ""
+    elements.append(footer(f"{bot['name']} · {hm(t['updated_ts'])} 更新{alive}{started}"))
 
     summary = f"{emoji} {word}"
     if steps:
@@ -1110,6 +1228,8 @@ def run_task(a, bot_key, bot, body):
                 sys.exit(f"unknown target {a.to!r}; use one of {sorted(bot['chats'])} or an oc_ chat id / ou_ user id")
             t["started_ts"] = now
         t["updated_ts"] = now
+        t.pop("alive_ts", None)   # the bot spoke for itself; the heartbeat starts again from here
+        t.pop("alive_what", None)
         if not overdue(t, now):
             t.pop("overdue_pinged", None)  # late again later means a new warning; still late means no repeat
 
@@ -1233,8 +1353,53 @@ def reap():
             t["overdue_pinged"] = now
             save(path, t)
             if publish(bot, t, now, path):
-                ping(bot, t.get("message_id"), f"⚠️ {t['title']}超时了：{late}，bot 可能卡住了")
+                ping(bot, t.get("message_id"), f"⚠️ {t['title']}超时了：{late}，{late_verdict(t, now)}")
                 print(f"overdue: {path.stem}")
+    return 0
+
+
+def heartbeat():
+    """Run by status-truth every 2 minutes: an open progress card whose bot is still working (its Claude log, or a
+    background helper's, was written after the card's last update) gets a silent edit saying so, at most every
+    5 minutes. A card whose bot is silent is left alone; --reap flags it once it is overdue."""
+    now = time.time()
+    seen = {}
+    for path in sorted(STATE_DIR.glob("*__*.json")):
+        bot_key, task = path.stem.split("__", 1)
+        if bot_key not in BOTS:
+            continue
+        try:
+            t = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        if t.get("state") != "running" or not t.get("message_id") or t.get("held"):
+            continue
+        if bot_key not in seen:
+            seen[bot_key] = bot_activity(bot_key, now)
+        act = seen[bot_key]
+        last = max(t.get("updated_ts", 0), t.get("alive_ts") or 0)
+        if not act or act["idle"] or (now - act["ts"] > ALIVE_FRESH and act["what"] != ASKING):
+            continue  # an idle bot is not "still working"; an overdue card says so through --reap
+        if act["ts"] <= last + 60 and act["what"] == t.get("alive_what"):
+            continue  # nothing new since the card last changed
+        if now - last < HEARTBEAT_EVERY and act["what"] == t.get("alive_what"):
+            continue
+        if act["ts"] <= t.get("updated_ts", 0) + 60:
+            continue  # the bot's last activity was its own update of this card
+        with contextlib.nullcontext() if DRY_RUN else locked(path):
+            t = json.loads(path.read_text())
+            if t.get("state") != "running" or not t.get("message_id"):
+                continue
+            t["alive_ts"], t["alive_what"] = act["ts"], act["what"]
+            if DRY_RUN:
+                print(f"[dry-run] heartbeat {path.stem}: {alive_note(t)}")
+                continue
+            ok, err = patch(BOTS[bot_key], t["message_id"], render_task(BOTS[bot_key], t, now))
+            if ok:
+                save(path, t)
+                print(f"heartbeat {path.stem}: {alive_note(t)}")
+            else:
+                print(f"heartbeat {path.stem}: edit failed, next run tries again: {err[:200]}", file=sys.stderr)
     return 0
 
 
@@ -1488,6 +1653,7 @@ def main():
     ap.add_argument("--answer", metavar="'#1 A #2 1B'", help="answer numbered questions from the brief")
     ap.add_argument("--recent", action="store_true", help="tasks ended in the last 24 h and still running, all bots")
     ap.add_argument("--reap", action="store_true", help="timer: held cards, due defaults, overdue cards")
+    ap.add_argument("--heartbeat", action="store_true", help="timer: say on open cards that the bot still works")
     ap.add_argument("--demo", action="store_true", help="use the demo state dir, which bots never read")
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args()
@@ -1500,6 +1666,8 @@ def main():
 
     if a.reap:
         return reap()
+    if a.heartbeat:
+        return heartbeat()
     if a.pending:
         return list_pending()
     if a.recent:
