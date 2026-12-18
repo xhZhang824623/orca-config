@@ -250,11 +250,56 @@ def log_state(path, tail=300_000):
     return tool, bool(idle)
 
 
+ORCA_DB = Path.home() / ".config/orca/agent-session-domain.db"
+
+
+def orca_activity(bot_key, now):
+    """What the bot is doing according to Orca's own session journal: works for every agent (Claude, AGY, Codex),
+    so the heartbeat keeps working after model-policy moves a bot off Claude. None if Orca's journal is unreadable."""
+    import sqlite3
+    folder = LOG_DIRS.get(bot_key)
+    if not folder or not ORCA_DB.exists():
+        return None
+    try:
+        c = sqlite3.connect(f"file:{ORCA_DB}?mode=ro", uri=True, timeout=5)
+        sids = [r[0] for r in c.execute("select session_id from agent_session_records where record_json like ?",
+                                        (f'%"launchDirectory":"{Path.home()}/.orca/bots/{folder}"%',))]
+        if not sids:
+            return None
+        marks = ",".join("?" * len(sids))
+        row = c.execute(f"select session_id, max(saved_at) from journal_events where session_id in ({marks}) "
+                        "group by session_id order by max(saved_at) desc limit 1", sids).fetchone()
+        if not row:
+            return None
+        sid, last = row[0], row[1] / 1000
+        asking = c.execute("select 1 from journal_items where session_id = ? and kind = 'question' "
+                           "and lifecycle_state = 'pending' limit 1", (sid,)).fetchone()
+        running = c.execute("select 1 from journal_items where session_id = ? and kind = 'turn' "
+                            "and lifecycle_state = 'running' limit 1", (sid,)).fetchone()
+        tools = [json.loads(r[0]).get("body", {}).get("name", "") for r in c.execute(
+            "select payload_json from journal_items where session_id = ? and kind = 'tool-call' "
+            "and lifecycle_state = 'running' order by sequence desc limit 5", (sid,))]
+        c.close()
+    except Exception:  # noqa: BLE001 - locked or changed schema: fall back to the Claude log
+        return None
+    helpers = sum(1 for n in tools if n in ("Agent", "Task"))
+    if asking:
+        return {"ts": last, "what": ASKING, "helpers": helpers, "idle": False}
+    if not running and not helpers:
+        return {"ts": last, "what": "", "helpers": 0, "idle": True}
+    name = tools[0] if tools else ""
+    what = f"后台 {helpers} 个助手在跑" if helpers else next((w for k, w in TOOL_WORDS if k in name), "")
+    return {"ts": max(last, now - 60) if tools else last, "what": what, "helpers": helpers, "idle": False}
+
+
 def bot_activity(bot_key, now=None):
     """{"ts": last write to the bot's chat log or its background helpers' logs, "what": plain Chinese,
     "helpers": helpers that wrote in the last 5 minutes}, or None when there is no Claude log to read."""
     now = now or time.time()
-    main = bot_session_log(bot_key)
+    act = orca_activity(bot_key, now)
+    if act:
+        return act
+    main = bot_session_log(bot_key)  # fallback: the bot's Claude log (Claude bots only)
     if not main:
         return None
     try:
