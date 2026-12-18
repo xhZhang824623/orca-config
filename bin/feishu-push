@@ -546,21 +546,25 @@ def parse_picks(raw, qs, did=None):
     return out
 
 
-def answer_hint(qs, did=None):
-    """did is given when other question cards are open in the same chat: then the answer names the card."""
-    pre = f"{did} " if did else ""
+def answer_hint(qs, did=None, multi=False):
+    """Name the card on every example in a busy chat. Keep the original numbers after a partial answer."""
+    if did and any(not q["options"] for q in qs):
+        return f"在这里先写 {did} 再" + ("按题号回复" if multi else "写答案")
     if len(qs) == 1:
         letters = [o["letter"] for o in qs[0]["options"]]
-        if not letters:
-            return f"直接回复{'（开头写 ' + did + '）' if did else ''}即可"
-        return "回复" + "或".join(f"「{pre}{x}」" for x in letters) if did else "回复 " + " 或 ".join(letters)
+        if not did:
+            return "回复 " + " 或 ".join(letters) if letters else "直接回复即可"
+        number = str(qs[0]["n"]) if multi else ""
+        if len(letters) > 2:
+            return f"在这里回卡号和选项，如「{did} {number}{rec_of(qs[0]) or letters[0]}」"
+        return "这里回" + "或".join(f"「{did} {number}{x}」" for x in letters)
     if not any(q["options"] for q in qs):
-        return f"{pre}按题号逐条回复，如「1. … 2. …」"
+        return "按题号逐条回复，如「1. … 2. …」"
     example = " ".join(f"{q['n']}{rec_of(q) or (q['options'][0]['letter'] if q['options'] else '…')}" for q in qs)
-    hint = f"逐条回复，如「{pre}{example}」"
-    if all(rec_of(q) for q in qs):
-        hint += f"，或回复「{pre}都按建议」"
-    return hint
+    quick = all(rec_of(q) for q in qs)
+    if did:
+        return f"在这里回，如「{did} {example}」" + (f"\n也可回「{did} 都按建议」" if quick else "")
+    return f"逐条回复，如「{example}」" + ("，或回复「都按建议」" if quick else "")
 
 
 def default_label(t):
@@ -609,20 +613,25 @@ def default_note(t, now):
     return f"{hm(t['default_ts'])} 未回复按{default_label(t)}（已预先授权）"
 
 
-def decision_summary(t):
+def decision_summary(t, did=None):
     """The chat-list / lock-screen line: the question and what the options mean, about 60 characters."""
     still = open_questions(t)
+    prefix = f"🔶 {did} · " if did else "🔶 "
     if len(still) > 1:
-        line = f"🔶 {len(still)} 件事等你定：" + "；".join(q["ask"] for q in still)
+        if did:
+            line = f"{prefix}{t['title']} · " + " ".join(q["ask"] for q in still)
+        else:
+            line = f"{prefix}{len(still)} 件事等你定：" + "；".join(q["ask"] for q in still)
         return line if len(line) <= 60 else line[:59] + "…"
     q = still[0]
-    head = f"🔶 {q['ask']} "
+    head = f"{prefix}{q['ask']} "
     opts = q["options"]
     if not opts:
         return head.strip()
     room = max(6, (60 - len(head)) // len(opts) - 2)
     cut = lambda x: x if len(x) <= room else x[:room - 1] + "…"
-    return head + "／".join(f"{o['letter']}{'★' if o['rec'] else ''}{cut(o['text'])}" for o in opts)
+    line = head + "／".join(f"{o['letter']}{'★' if o['rec'] else ''}{cut(o['text'])}" for o in opts)
+    return line[:59] + "…" if did and len(line) > 60 else line
 
 
 def context_lines(t):
@@ -631,17 +640,54 @@ def context_lines(t):
     return [md("\n".join(rows))] if rows else []
 
 
+def named_decision(t, still, multi, now):
+    """Keep the ID visible even when the full question needs a second line."""
+    did = t["did"]
+    what = t["title"] if multi else still[0]["ask"]
+    room = CAPS["title"] - len(f"🔶 （{did}）")
+    short = what if len(what) <= room else what[:room - 1] + "…"
+    lines = [f"**{what}**"] if short != what else []
+    hint = t.get("hint") or answer_hint(still, did, multi)
+    lines.extend(f"**{line}**" for line in hint.splitlines())
+    timing = "等你回复再继续"
+    if t.get("default_ts") and t.get("default_kind") and t.get("default_letter"):
+        ts = t["default_ts"]
+        same_day = time.localtime(ts)[:3] == time.localtime(now)[:3]
+        when = time.strftime("%H:%M" if same_day else "%m月%d日 %H:%M", time.localtime(ts))
+        pick = "采纳建议" if t["default_letter"] == "*" else f"选 {t['default_letter']}"
+        timing = (f"{when} 前没回复，按预先授权{pick}" if now < ts else
+                  f"已过 {when}，原定{pick}，仍可回复更改")
+    lines.append(f"<font color='grey'>{timing}</font>")
+    return f"🔶 {short}（{did}）", boxed([md("\n".join(lines))], "yellow-50", "6px 10px")
+
+
 def render_decision(bot, t, now, named=False):
     """The question card: its own message at the bottom of the chat, so the alert itself carries the question.
     named: other question cards are open in this chat, so the answer has to name this one (「D12 A」)."""
     qs, live = questions(t), bool(t.get("message_id"))
     multi = len(qs) > 1
     still = open_questions(t)
-    els = context_lines(t)
+    did = t.get("did") if named else None
+    summary = decision_summary(t, did)
+    sub = [bot["name"]]
+    els = []
+    if did:
+        title, panel = named_decision(t, still, multi, now)
+        els.append(panel)
+        if multi:
+            sub.append(f"还剩第 {still[0]['n']} 题" if len(still) == 1 else f"{len(still)} 题等你定")
+    else:
+        note = default_note(t, now)
+        title = f"🔶 {qs[0]['ask']}" if not multi else f"🔶 {t['title']}：{len(still)} 件事等你定"
+        if t.get("did"):
+            sub.append(f"决策 {t['did']}")
+        if note and now < t["default_ts"]:
+            sub.append(f"{hm(t['default_ts'])} 未回复按{default_label(t)}")
+    els += context_lines(t)
     if t.get("text") and not live:  # no progress card: the context goes here
         els.append(md(t["text"]))
     els += verdict_and_facts(t)
-    if len(still) > 1 and all(rec_of(q) for q in still) and not t.get("verdict"):
+    if not did and len(still) > 1 and all(rec_of(q) for q in still) and not t.get("verdict"):
         quick = " ".join(f"{q['n']}{rec_of(q)}" for q in still)
         els.append(boxed([md(f"**最快：回复「都按建议」**<font color='grey'>（= {quick}）</font>")], "yellow-50", "6px 10px"))
     for q in qs:
@@ -653,24 +699,20 @@ def render_decision(bot, t, now, named=False):
         if q.get("detail"):  # the full question when `ask` is a short label (relayed Orca questions)
             els.append(md(f"<font color='grey'>{q['detail']}</font>"))
         els += [option_panel(o) for o in q["options"]]
-    note = default_note(t, now)
-    how = f"<font color='grey'>↩ {t.get('hint') or answer_hint(still, t.get('did') if named else None)}"
-    if note and now >= t["default_ts"]:
-        how = f"<font color='orange'>**{note}**</font>"
-    else:
-        how += f" · {note}</font>" if note else " · 不回复就等着</font>"
-    els.append(md(how))
+    if not did:
+        how = f"<font color='grey'>↩ {t.get('hint') or answer_hint(still)}"
+        if note and now >= t["default_ts"]:
+            how = f"<font color='orange'>**{note}**</font>"
+        else:
+            how += f" · {note}</font>" if note else " · 不回复就等着</font>"
+        els.append(md(how))
     els += folds(t, "q_details")
     where = f" · 进度在上方「{t['title']}」卡" if live else ""
     els.append(footer(f"{bot['name']} · {hm(t.get('asked_ts') or t['updated_ts'])}{where}"))
 
-    title = f"🔶 {qs[0]['ask']}" if not multi else f"🔶 {t['title']}：{len(still)} 件事等你定"
-    sub = [bot["name"]] + ([f"决策 {t['did']}"] if t.get("did") else [])
-    if note and now < t["default_ts"]:
-        sub.append(f"{hm(t['default_ts'])} 未回复按{default_label(t)}")
     header = {"title": {"tag": "plain_text", "content": title}, "template": "yellow",
               "subtitle": {"tag": "plain_text", "content": " · ".join(sub)}}
-    return {"schema": "2.0", "config": {"update_multi": True, "summary": {"content": decision_summary(t)}},
+    return {"schema": "2.0", "config": {"update_multi": True, "summary": {"content": summary}},
             "header": header, "body": {"elements": els, "vertical_spacing": "6px"}}
 
 

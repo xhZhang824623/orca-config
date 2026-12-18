@@ -1,0 +1,147 @@
+{
+ "body": {
+  "elements": [
+   {
+    "columns": [
+     {
+      "background_style": "yellow-50",
+      "elements": [
+       {
+        "content": "**在这里回，如「D13 1A 2B」**\n**也可回「D13 都按建议」**\n<font color='grey'>等你回复再继续</font>",
+        "tag": "markdown"
+       }
+      ],
+      "padding": "6px 10px",
+      "tag": "column",
+      "vertical_spacing": "6px",
+      "weight": 1,
+      "width": "weighted"
+     }
+    ],
+    "flex_mode": "none",
+    "margin": "2px 0px",
+    "tag": "column_set"
+   },
+   {
+    "content": "<font color='grey'>这是什么</font>　会场有六排座位，前排方便听讲，后排靠近出口。\n<font color='grey'>现在</font>　座位图画好了，等确认后就能打印。",
+    "tag": "markdown"
+   },
+   {
+    "content": "**1. 讲者坐在哪一排？**",
+    "tag": "markdown"
+   },
+   {
+    "columns": [
+     {
+      "background_style": "blue-50",
+      "elements": [
+       {
+        "content": "**A ★ 建议** · 第一排，方便上台",
+        "tag": "markdown"
+       }
+      ],
+      "padding": "6px 10px",
+      "tag": "column",
+      "vertical_spacing": "6px",
+      "weight": 1,
+      "width": "weighted"
+     }
+    ],
+    "flex_mode": "none",
+    "margin": "2px 0px",
+    "tag": "column_set"
+   },
+   {
+    "columns": [
+     {
+      "background_style": "bg-white",
+      "elements": [
+       {
+        "content": "**B** · 最后一排",
+        "tag": "markdown"
+       }
+      ],
+      "padding": "6px 10px",
+      "tag": "column",
+      "vertical_spacing": "6px",
+      "weight": 1,
+      "width": "weighted"
+     }
+    ],
+    "flex_mode": "none",
+    "margin": "2px 0px",
+    "tag": "column_set"
+   },
+   {
+    "content": "**2. 要留几个机动座位？**",
+    "tag": "markdown"
+   },
+   {
+    "columns": [
+     {
+      "background_style": "bg-white",
+      "elements": [
+       {
+        "content": "**A** · 留两个",
+        "tag": "markdown"
+       }
+      ],
+      "padding": "6px 10px",
+      "tag": "column",
+      "vertical_spacing": "6px",
+      "weight": 1,
+      "width": "weighted"
+     }
+    ],
+    "flex_mode": "none",
+    "margin": "2px 0px",
+    "tag": "column_set"
+   },
+   {
+    "columns": [
+     {
+      "background_style": "blue-50",
+      "elements": [
+       {
+        "content": "**B ★ 建议** · 留四个，方便临时加人",
+        "tag": "markdown"
+       }
+      ],
+      "padding": "6px 10px",
+      "tag": "column",
+      "vertical_spacing": "6px",
+      "weight": 1,
+      "width": "weighted"
+     }
+    ],
+    "flex_mode": "none",
+    "margin": "2px 0px",
+    "tag": "column_set"
+   },
+   {
+    "content": "<font color='grey'>Assistant · 09:25</font>",
+    "tag": "markdown",
+    "text_size": "notation"
+   }
+  ],
+  "vertical_spacing": "6px"
+ },
+ "config": {
+  "summary": {
+   "content": "🔶 D13 · 会场座位安排 · 讲者坐在哪一排？ 要留几个机动座位？"
+  },
+  "update_multi": true
+ },
+ "header": {
+  "subtitle": {
+   "content": "Assistant · 2 题等你定",
+   "tag": "plain_text"
+  },
+  "template": "yellow",
+  "title": {
+   "content": "🔶 会场座位安排（D13）",
+   "tag": "plain_text"
+  }
+ },
+ "schema": "2.0"
+}

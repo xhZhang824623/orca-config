@@ -57,7 +57,8 @@ def render(kind, data, bot_key="assistant", now=None):
     if kind == "task":
         return fp.render_task(bot, data, now)
     if kind == "decision":
-        return fp.render_decision(bot, data, now)
+        # Offline fixtures can model a chat with other open cards without reading live state.
+        return fp.render_decision(bot, data, now, named=data.get("named", False))
     if kind == "closed":
         return fp.render_closed(bot, data, fp.questions(data), data.get("closed_by", "neal"), now)
     if kind == "result":

@@ -1,0 +1,31 @@
+{
+ "bot": "assistant",
+ "data": {
+  "named": true,
+  "title": "会场座位安排",
+  "state": "decide",
+  "chat": "oc_example",
+  "did": "D13",
+  "asked_ts": 1797557100,
+  "about": "会场有六排座位，前排方便听讲，后排靠近出口。",
+  "now": "座位图画好了，等确认后就能打印。",
+  "questions": [
+   {
+    "n": 1,
+    "ask": "讲者坐在哪一排？",
+    "options": [
+     {"letter": "A", "rec": true, "text": "第一排，方便上台", "chips": []},
+     {"letter": "B", "rec": false, "text": "最后一排", "chips": []}
+    ]
+   },
+   {
+    "n": 2,
+    "ask": "要留几个机动座位？",
+    "options": [
+     {"letter": "A", "rec": false, "text": "留两个", "chips": []},
+     {"letter": "B", "rec": true, "text": "留四个，方便临时加人", "chips": []}
+    ]
+   }
+  ]
+ }
+}
