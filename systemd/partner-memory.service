@@ -1,0 +1,6 @@
+[Unit]
+Description=Two-way sync of the assistants' memory with Dropbox (personal, study, family worlds)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /home/nealzhang/orca/projects/Orca环境搭建/bin/partner-memory sync
