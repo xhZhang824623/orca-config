@@ -1,0 +1,12 @@
+{
+ "bot": "assistant",
+ "now": 1797589800,
+ "data": {
+  "state": "submitted",
+  "status": "已于 18:15 提交",
+  "items": [
+   {"kr": "会务", "project": "读书会", "lines": ["确认座位表（已完成）"]}
+  ],
+  "plan": ["发放座位牌"]
+ }
+}

@@ -1,9 +1,10 @@
 {
  "bot": "assistant",
+ "now": 1797589800,
  "data": {
   "state": "filled",
   "status": "网页已填好，等你检查后提交",
-  "where": "这台电脑 Chrome 的「工作日志」标签页",
+  "where": "这台电脑的「工作日志」标签页",
   "notes": [
    "和网页版的差别：示例加了一行"
   ],

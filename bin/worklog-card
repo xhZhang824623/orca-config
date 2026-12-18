@@ -12,7 +12,7 @@ worklog.json:
   "state":  "filled",        # filled: typed into the web form | kept: the form already had a draft, not touched
                               # not_filled: the form could not be filled (copy the text) | submitted: already done
   "status": "网页已填好，等你检查后提交",                     # subtitle, ≤ 40 chars
-  "where":  "这台电脑 Chrome 的「工作日志」标签页（12-16）",   # optional
+  "where":  "这台电脑的「工作日志」标签页（12-16）",   # optional
   "notes":  ["和网页版的差别：学苑加了页面开发…"],            # optional, ≤ 3 short lines
   "items": [ {"kr": "O2-KR7", "kr_name": "完成思腾学苑重构需求对齐和开发", "project": "思腾学苑重构",
               "lines": ["存量数据审计和全站权限修复（可合并）", "第一期集成合并（进行中）"]} ],
@@ -41,11 +41,12 @@ _loader.exec_module(fp)
 
 md, boxed, footer = fp.md, fp.boxed, fp.footer
 WEEK = "一二三四五六日"
-STATES = {  # state -> header colour, title mark
-    "filled": ("green", "📝"), "kept": ("blue", "📝"), "not_filled": ("orange", "⚠️"), "submitted": ("grey", "✅")}
-STATUS_COLOUR = [(r"已完成|已发布|已上线|已合并|可上线|可合并|审查通过|已解决|完成", "green"),
-                 (r"进行中|开发中|审查修改中|修改中|联调|测试中|待验证|待合并", "orange"),
-                 (r"持续观察|暂缓|搁置|等待", "neutral")]
+# Short action for the notification, full instruction for the first screen.
+ACTIONS = {
+    "filled": ("日报", "去「工作日志」核对后提交"),
+    "kept": ("日报待核对原稿", "去「工作日志」核对原稿后提交"),
+    "not_filled": ("日报待复制", "复制纯文本到「工作日志」后提交"),
+}
 TRAILING = re.compile(r"^(.*?)[（(]([^（）()]{1,12})[）)]\s*$")
 
 
@@ -53,9 +54,17 @@ def zh(what, s, cap):
     return fp.plain(what, s, cap=cap)
 
 
-def status_tag(st):
-    colour = next((c for pat, c in STATUS_COLOUR if re.search(pat, st)), "blue")
-    return f"<text_tag color='{colour}'>{st}</text_tag>"
+def status_colour(st):
+    # Only explicit completion counts. 未完成 and 可合并 are not finished work.
+    if st in {"完成", "已完成", "已发布", "已上线", "已合并", "审查通过", "已解决"}:
+        return "green"
+    if re.search(r"进行中|开发中|修改中|联调|测试中|待验证|待合并", st):
+        return "orange"
+    return "neutral"
+
+
+def status_tag(st, colour=None):
+    return f"<text_tag color='{colour or status_colour(st)}'>{st}</text_tag>"
 
 
 def item_line(i, raw):
@@ -100,26 +109,30 @@ def plain_text(b):
     return "\n".join(out)
 
 
-def render(bot, b, now):
-    lt = time.localtime(now)
-    colour, mark = STATES.get(b.get("state"), ("blue", "📝"))
-    status = zh("status", b["status"], 40)
+def panel(title, elements, expanded=False):
+    return {"tag": "collapsible_panel", "expanded": expanded, "margin": "4px 0px 0px 0px",
+            "header": {"title": {"tag": "markdown", "content": f"<font color='blue'>{title}</font>"},
+                       "vertical_align": "center", "icon_position": "left", "icon_expanded_angle": 90,
+                       "icon": {"tag": "standard_icon", "token": "right-small-ccm_outlined",
+                                "color": "blue", "size": "16px 16px"}},
+            "elements": elements}
+
+
+def report(b):
     els = []
-    top = []
-    if b.get("where"):
-        top.append(f"📍 {zh('where', b['where'], 60)}")
-    top += [f"<font color='grey'>{zh('note', x, 80)}</font>" for x in (b.get("notes") or [])[:3]]
-    if top:
-        els.append(md("\n".join(top)))
     if b.get("items"):
-        sts = [m.group(2) for it in b["items"] for ln in it.get("lines") or [] for m in [TRAILING.match(ln)] if m]
-        done = sum(bool(re.search(STATUS_COLOUR[0][0], x)) for x in sts)
-        going = sum(bool(re.search(STATUS_COLOUR[1][0], x)) for x in sts)
-        n = sum(len(it.get("lines") or []) for it in b["items"])
-        els.append(md(f"**今日工作** <font color='grey'>{len(b['items'])} 个项目 · {n} 件事</font>　"
-                      + (f"{status_tag(f'完成 {done}')} " if done else "")
-                      + (status_tag(f"进行中 {going}") if going else ""), margin="6px 0px 0px 0px"))
-        els += kr_modules(b["items"])
+        lines = [line for it in b["items"] for line in it.get("lines") or []]
+        colours = [status_colour(m.group(2)) for line in lines if (m := TRAILING.match(line.strip()))]
+        counts = [status_tag(f"{label} {colours.count(c)}", c)
+                  for c, label in (("green", "完成"), ("orange", "进行中")) if c in colours]
+        heading = f"**今日工作** <font color='grey'>{len(b['items'])} 个项目 · {len(lines)} 件事</font>"
+        els.append(md(" ".join([heading] + counts), margin="6px 0px 0px 0px"))
+        projects = kr_modules(b["items"])
+        # Manual entry already folds the entire breakdown. Panels cannot nest.
+        if b.get("state") != "not_filled" and (len(lines) > 6 or len(b["items"]) > 3):
+            els.append(panel("查看各项目明细", projects))
+        else:
+            els += projects
     plan, probs = b.get("plan") or [], b.get("problems") or []
     # stacked, not side by side: the card is read on a phone
     els.append(md("**明日计划**\n" + ("\n".join(f"{n}. {zh('plan', x, 60)}" for n, x in enumerate(plan, 1))
@@ -127,19 +140,55 @@ def render(bot, b, now):
     els.append(md("**遇到的问题**\n" + ("\n".join(f"<font color='red'>{n}. {zh('problem', x, 60)}</font>"
                                                 for n, x in enumerate(probs, 1))
                                         or "<font color='grey'>（空）</font>")))
-    els.append({"tag": "collapsible_panel", "expanded": b.get("state") == "not_filled", "margin": "4px 0px 0px 0px",
-                "header": {"title": {"tag": "markdown", "content": "<font color='blue'>纯文本（复制粘贴用）</font>"},
-                           "vertical_align": "center", "icon_position": "left", "icon_expanded_angle": 90,
-                           "icon": {"tag": "standard_icon", "token": "right-small-ccm_outlined",
-                                    "color": "blue", "size": "16px 16px"}},
-                "elements": [md(plain_text(b))]})
+    return els
+
+
+def render(bot, b, now):
+    lt = time.localtime(now)
+    state, status = b.get("state"), zh("status", b["status"], 40)
+    where = f"📍 {zh('where', b['where'], 60)}" if b.get("where") else ""
+    els = []
+    if state in ACTIONS:
+        title, colour = "📝 日报草稿", "yellow"
+        short, action = ACTIONS[state]
+        # Keep supplied timing intact. The update time is not a deadline.
+        if "提交" in status:
+            summary = f"{short} · {status}"
+        else:
+            summary = f"日报 · {action}"
+            if re.search(r"\d|前|截止|点|今天|今晚|明天|上午|下午|晚上", status):
+                summary += f" · {status}"
+        top = [md(f"👉 **{action}**")]
+        if where:
+            top.append(md(where, text_size="notation"))
+        els.append(boxed(top, "yellow-50"))
+    else:
+        title, colour = ("✅ 今日日报", "green") if state == "submitted" else ("📝 今日日报", "grey")
+        summary = f"{title} · {status}"
+        if where:
+            els.append(md(where, text_size="notation"))
+
     if b.get("missed"):
-        els.append(md(f"没读到：{zh('missed', b['missed'], 120)}", text_size="notation"))
-    els.append(footer(f"{bot['name']} · {fp.hm(now)} · 只填表、不提交，提交由你来点"))
+        missed = zh("missed", b["missed"], 120)
+        els.append(md(f"⚠️ 资料不全 · {missed}") if len(missed) <= 60 else panel("⚠️ 有资料没读到", [md(missed)]))
+    notes = [zh("note", x, 80) for x in (b.get("notes") or [])[:3]]
+    if notes:
+        note = md("\n".join(notes), text_size="notation")
+        els.append(note if sum(map(len, notes)) <= 60 else panel("查看补充说明", [note]))
+
+    # When the form is empty, the copyable draft is the primary view.
+    manual = state == "not_filled"
+    details = report(b)
+    copy = panel("纯文本（复制粘贴用）", [md(plain_text(b))], expanded=manual)
+    if manual:
+        els += [copy, panel("查看分项明细", details)]
+    else:
+        els += details + [copy]
+    els.append(footer(f"{fp.hm(now)} 更新"))
     return {"schema": "2.0",
-            "config": {"update_multi": True, "summary": {"content": f"{mark} 日报：{status}"}},
+            "config": {"update_multi": True, "summary": {"content": summary}},
             "header": {"title": {"tag": "plain_text",
-                                 "content": f"{mark} 今日日报 · {lt.tm_mon}月{lt.tm_mday}日 周{WEEK[lt.tm_wday]}"},
+                                 "content": f"{title} · {lt.tm_mon}月{lt.tm_mday}日 周{WEEK[lt.tm_wday]}"},
                        "subtitle": {"tag": "plain_text", "content": status}, "template": colour},
             "body": {"elements": els, "vertical_spacing": "6px", "padding": "10px 12px 12px 12px"}}
 

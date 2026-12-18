@@ -1,0 +1,123 @@
+{
+ "body": {
+  "elements": [
+   {
+    "columns": [
+     {
+      "background_style": "yellow-50",
+      "elements": [
+       {
+        "content": "👉 **去「工作日志」核对原稿后提交**",
+        "tag": "markdown"
+       },
+       {
+        "content": "📍 电脑浏览器里的「工作日志」",
+        "tag": "markdown",
+        "text_size": "notation"
+       }
+      ],
+      "padding": "8px 10px",
+      "tag": "column",
+      "vertical_spacing": "6px",
+      "weight": 1,
+      "width": "weighted"
+     }
+    ],
+    "flex_mode": "none",
+    "margin": "2px 0px",
+    "tag": "column_set"
+   },
+   {
+    "content": "网页原稿里少了会场布置的进展\n下方列出了这项进展",
+    "tag": "markdown",
+    "text_size": "notation"
+   },
+   {
+    "content": "**今日工作** <font color='grey'>1 个项目 · 2 件事</font> <text_tag color='green'>完成 1</text_tag> <text_tag color='orange'>进行中 1</text_tag>",
+    "margin": "6px 0px 0px 0px",
+    "tag": "markdown"
+   },
+   {
+    "columns": [
+     {
+      "background_style": "grey-50",
+      "elements": [
+       {
+        "content": "<text_tag color='indigo'>会务</text_tag>\n**【读书会】**\n1. 确认到场名单 <text_tag color='green'>已完成</text_tag>\n2. 布置会场 <text_tag color='orange'>进行中</text_tag>",
+        "tag": "markdown"
+       }
+      ],
+      "padding": "8px 10px",
+      "tag": "column",
+      "vertical_spacing": "6px",
+      "weight": 1,
+      "width": "weighted"
+     }
+    ],
+    "flex_mode": "none",
+    "margin": "2px 0px",
+    "tag": "column_set"
+   },
+   {
+    "content": "**明日计划**\n1. 核对签到表",
+    "margin": "6px 0px 0px 0px",
+    "tag": "markdown"
+   },
+   {
+    "content": "**遇到的问题**\n<font color='grey'>（空）</font>",
+    "tag": "markdown"
+   },
+   {
+    "elements": [
+     {
+      "content": "今日工作\n[会务] 【读书会】\n1. 确认到场名单（已完成）\n2. 布置会场（进行中）\n\n明日计划\n1. 核对签到表\n\n遇到的问题\n（空）",
+      "tag": "markdown"
+     }
+    ],
+    "expanded": false,
+    "header": {
+     "icon": {
+      "color": "blue",
+      "size": "16px 16px",
+      "tag": "standard_icon",
+      "token": "right-small-ccm_outlined"
+     },
+     "icon_expanded_angle": 90,
+     "icon_position": "left",
+     "title": {
+      "content": "<font color='blue'>纯文本（复制粘贴用）</font>",
+      "tag": "markdown"
+     },
+     "vertical_align": "center"
+    },
+    "margin": "4px 0px 0px 0px",
+    "tag": "collapsible_panel"
+   },
+   {
+    "content": "<font color='grey'>18:30 更新</font>",
+    "tag": "markdown",
+    "text_size": "notation"
+   }
+  ],
+  "padding": "10px 12px 12px 12px",
+  "vertical_spacing": "6px"
+ },
+ "config": {
+  "summary": {
+   "content": "日报 · 去「工作日志」核对原稿后提交"
+  },
+  "update_multi": true
+ },
+ "header": {
+  "subtitle": {
+   "content": "网页上已有草稿，内容没改",
+   "tag": "plain_text"
+  },
+  "template": "yellow",
+  "title": {
+   "content": "📝 日报草稿 · 12月18日 周五",
+   "tag": "plain_text"
+  }
+ },
+ "schema": "2.0"
+}

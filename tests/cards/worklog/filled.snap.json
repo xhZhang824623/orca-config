@@ -2,11 +2,42 @@
  "body": {
   "elements": [
    {
-    "content": "📍 这台电脑 Chrome 的「工作日志」标签页\n<font color='grey'>和网页版的差别：示例加了一行</font>",
+    "columns": [
+     {
+      "background_style": "yellow-50",
+      "elements": [
+       {
+        "content": "👉 **去「工作日志」核对后提交**",
+        "tag": "markdown"
+       },
+       {
+        "content": "📍 这台电脑的「工作日志」标签页",
+        "tag": "markdown",
+        "text_size": "notation"
+       }
+      ],
+      "padding": "8px 10px",
+      "tag": "column",
+      "vertical_spacing": "6px",
+      "weight": 1,
+      "width": "weighted"
+     }
+    ],
+    "flex_mode": "none",
+    "margin": "2px 0px",
+    "tag": "column_set"
+   },
+   {
+    "content": "⚠️ 资料不全 · 3 个只有机器人消息的会话没读",
     "tag": "markdown"
    },
    {
-    "content": "**今日工作** <font color='grey'>2 个项目 · 3 件事</font>　<text_tag color='green'>完成 2</text_tag> <text_tag color='orange'>进行中 1</text_tag>",
+    "content": "和网页版的差别：示例加了一行",
+    "tag": "markdown",
+    "text_size": "notation"
+   },
+   {
+    "content": "**今日工作** <font color='grey'>2 个项目 · 3 件事</font> <text_tag color='green'>完成 1</text_tag> <text_tag color='orange'>进行中 1</text_tag>",
     "margin": "6px 0px 0px 0px",
     "tag": "markdown"
    },
@@ -16,7 +47,7 @@
       "background_style": "grey-50",
       "elements": [
        {
-        "content": "<text_tag color='indigo'>O2-KR7</text_tag> <font color='grey'>完成示例重构需求对齐和开发</font>\n**【示例重构】**\n1. 存量数据审计 <text_tag color='green'>可合并</text_tag>\n2. 第一期集成合并 <text_tag color='orange'>进行中</text_tag>",
+        "content": "<text_tag color='indigo'>O2-KR7</text_tag> <font color='grey'>完成示例重构需求对齐和开发</font>\n**【示例重构】**\n1. 存量数据审计 <text_tag color='neutral'>可合并</text_tag>\n2. 第一期集成合并 <text_tag color='orange'>进行中</text_tag>",
         "tag": "markdown"
        }
       ],
@@ -88,12 +119,7 @@
     "tag": "collapsible_panel"
    },
    {
-    "content": "没读到：3 个只有机器人消息的会话没读",
-    "tag": "markdown",
-    "text_size": "notation"
-   },
-   {
-    "content": "<font color='grey'>Assistant · 09:30 · 只填表、不提交，提交由你来点</font>",
+    "content": "<font color='grey'>18:30 更新</font>",
     "tag": "markdown",
     "text_size": "notation"
    }
@@ -103,7 +129,7 @@
  },
  "config": {
   "summary": {
-   "content": "📝 日报：网页已填好，等你检查后提交"
+   "content": "日报 · 网页已填好，等你检查后提交"
   },
   "update_multi": true
  },
@@ -112,9 +138,9 @@
    "content": "网页已填好，等你检查后提交",
    "tag": "plain_text"
   },
-  "template": "green",
+  "template": "yellow",
   "title": {
-   "content": "📝 今日日报 · 12月18日 周五",
+   "content": "📝 日报草稿 · 12月18日 周五",
    "tag": "plain_text"
   }
  },

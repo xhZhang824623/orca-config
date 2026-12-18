@@ -2,7 +2,7 @@
  "body": {
   "elements": [
    {
-    "content": "**今日工作** <font color='grey'>1 个项目 · 1 件事</font>　<text_tag color='green'>完成 1</text_tag> ",
+    "content": "**今日工作** <font color='grey'>1 个项目 · 1 件事</font> <text_tag color='green'>完成 1</text_tag>",
     "margin": "6px 0px 0px 0px",
     "tag": "markdown"
    },
@@ -63,7 +63,7 @@
     "tag": "collapsible_panel"
    },
    {
-    "content": "<font color='grey'>Assistant · 18:30 更新</font>",
+    "content": "<font color='grey'>18:30 更新</font>",
     "tag": "markdown",
     "text_size": "notation"
    }

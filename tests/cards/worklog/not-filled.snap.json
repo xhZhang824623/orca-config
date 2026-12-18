@@ -1,0 +1,135 @@
+{
+ "body": {
+  "elements": [
+   {
+    "columns": [
+     {
+      "background_style": "yellow-50",
+      "elements": [
+       {
+        "content": "👉 **复制纯文本到「工作日志」后提交**",
+        "tag": "markdown"
+       }
+      ],
+      "padding": "8px 10px",
+      "tag": "column",
+      "vertical_spacing": "6px",
+      "weight": 1,
+      "width": "weighted"
+     }
+    ],
+    "flex_mode": "none",
+    "margin": "2px 0px",
+    "tag": "column_set"
+   },
+   {
+    "elements": [
+     {
+      "content": "今日工作\n[会务] 【读书会】\n1. 整理签到表（完成）\n2. 核对座位（未完成）\n\n明日计划\n1. 补齐座位号\n\n遇到的问题\n1. 还有两位未确认到场",
+      "tag": "markdown"
+     }
+    ],
+    "expanded": true,
+    "header": {
+     "icon": {
+      "color": "blue",
+      "size": "16px 16px",
+      "tag": "standard_icon",
+      "token": "right-small-ccm_outlined"
+     },
+     "icon_expanded_angle": 90,
+     "icon_position": "left",
+     "title": {
+      "content": "<font color='blue'>纯文本（复制粘贴用）</font>",
+      "tag": "markdown"
+     },
+     "vertical_align": "center"
+    },
+    "margin": "4px 0px 0px 0px",
+    "tag": "collapsible_panel"
+   },
+   {
+    "elements": [
+     {
+      "content": "**今日工作** <font color='grey'>1 个项目 · 2 件事</font> <text_tag color='green'>完成 1</text_tag>",
+      "margin": "6px 0px 0px 0px",
+      "tag": "markdown"
+     },
+     {
+      "columns": [
+       {
+        "background_style": "grey-50",
+        "elements": [
+         {
+          "content": "<text_tag color='indigo'>会务</text_tag>\n**【读书会】**\n1. 整理签到表 <text_tag color='green'>完成</text_tag>\n2. 核对座位 <text_tag color='neutral'>未完成</text_tag>",
+          "tag": "markdown"
+         }
+        ],
+        "padding": "8px 10px",
+        "tag": "column",
+        "vertical_spacing": "6px",
+        "weight": 1,
+        "width": "weighted"
+       }
+      ],
+      "flex_mode": "none",
+      "margin": "2px 0px",
+      "tag": "column_set"
+     },
+     {
+      "content": "**明日计划**\n1. 补齐座位号",
+      "margin": "6px 0px 0px 0px",
+      "tag": "markdown"
+     },
+     {
+      "content": "**遇到的问题**\n<font color='red'>1. 还有两位未确认到场</font>",
+      "tag": "markdown"
+     }
+    ],
+    "expanded": false,
+    "header": {
+     "icon": {
+      "color": "blue",
+      "size": "16px 16px",
+      "tag": "standard_icon",
+      "token": "right-small-ccm_outlined"
+     },
+     "icon_expanded_angle": 90,
+     "icon_position": "left",
+     "title": {
+      "content": "<font color='blue'>查看分项明细</font>",
+      "tag": "markdown"
+     },
+     "vertical_align": "center"
+    },
+    "margin": "4px 0px 0px 0px",
+    "tag": "collapsible_panel"
+   },
+   {
+    "content": "<font color='grey'>18:30 更新</font>",
+    "tag": "markdown",
+    "text_size": "notation"
+   }
+  ],
+  "padding": "10px 12px 12px 12px",
+  "vertical_spacing": "6px"
+ },
+ "config": {
+  "summary": {
+   "content": "日报待复制 · 网页没填上，今天 20:00 前提交"
+  },
+  "update_multi": true
+ },
+ "header": {
+  "subtitle": {
+   "content": "网页没填上，今天 20:00 前提交",
+   "tag": "plain_text"
+  },
+  "template": "yellow",
+  "title": {
+   "content": "📝 日报草稿 · 12月18日 周五",
+   "tag": "plain_text"
+  }
+ },
+ "schema": "2.0"
+}

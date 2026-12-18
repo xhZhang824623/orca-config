@@ -139,29 +139,16 @@ def render(bot, day, now):
     brief, wl = day.get("brief"), day.get("worklog")
     if wl:
         wcard = wc.render(bot, wl, now)
-        status = wcard["header"]["subtitle"]["content"]
-        state = wl.get("state")
-        action = {"filled": "去「工作日志」核对后提交", "kept": "去「工作日志」核对原稿后提交",
-                  "not_filled": "复制下方纯文本，填入「工作日志」后提交"}.get(state)
-        if action:
-            title, colour = "📝 日报草稿", "yellow"
-        elif state == "submitted":
-            title, colour = "✅ 今日日报", "green"
-        else:
-            title, colour = "📝 今日日报", "grey"
-        summary = f"{title} · {status}"
-        if action and "提交" not in status:
-            summary = f"{title} · {action} · {status}"
-        els = [fp.boxed([md(f"👉 **{action}**")], "yellow-50")] if action else []
-        els += body_of(wcard)
         if brief:
-            els.append(folded(f"☀️ 早上的进展和安排（{fp.hm(day['brief_ts'])}）", body_of(bc.render(bot, brief, day["brief_ts"]))))
-        foot = f"{bot['name']} · {fp.hm(now)} 更新"
-    else:
-        title = "☀️ 今日早报"
-        status = bc.zh("status", brief["status"], 40)
-        colour, summary, els = morning(brief, status)
-        foot = f"{bot['name']} · {fp.hm(now)} 只读汇总 · 预计 18:30 更新日报草稿"
+            morning_card = bc.render(bot, brief, day["brief_ts"])
+            earlier = folded(f"☀️ 早上的进展和安排（{fp.hm(day['brief_ts'])}）", body_of(morning_card))
+            wcard["body"]["elements"].insert(-1, earlier)  # before the worklog footer
+        return wcard
+
+    title = "☀️ 今日早报"
+    status = bc.zh("status", brief["status"], 40)
+    colour, summary, els = morning(brief, status)
+    foot = f"{bot['name']} · {fp.hm(now)} 只读汇总 · 预计 18:30 更新日报草稿"
     els.append(footer(foot))
     return {"schema": "2.0",
             "config": {"update_multi": True, "summary": {"content": summary}},
