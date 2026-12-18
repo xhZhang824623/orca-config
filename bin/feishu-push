@@ -1417,6 +1417,11 @@ def reap():
             # the card is redrawn when its look changes (working → stuck, asking → working …); only "maybe stuck"
             # rings, once per lateness: a card that was silently orange still rings when the bot then stops
             look = late_look(t, now)
+            if t.get("overdue_pinged") and not t.get("overdue_look"):  # flagged before looks were recorded
+                t["overdue_look"], t["overdue_rang"] = look[3], t["overdue_pinged"]
+                if not DRY_RUN:
+                    save(path, t)
+                continue
             if t.get("overdue_pinged") and look[3] == t.get("overdue_look"):
                 continue
             ring = look == OVERDUE and not t.get("overdue_rang")
