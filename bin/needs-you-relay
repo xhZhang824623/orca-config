@@ -23,6 +23,7 @@ import importlib.util
 import json
 import re
 import sqlite3
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -177,6 +178,15 @@ def close_card(entry, picks, by, now):
         fp.patch(bot, entry["msg"], card)
 
 
+def tell_bot(key, text):
+    """Neal's Feishu reply also sits in the bot's queue: say it is the same answer, so it is not applied twice."""
+    name = fp.BOTS[key]["name"]
+    body = (f"Neal 在飞书回的「{text[:40]}」已经作为你在 Orca 里那次提问的回答交给你了。稍后你还会收到这条飞书消息，"
+            "那是同一个回答，不要再当成新的决定（尤其不要拿去回答别的决策卡）。不用回复这条。")
+    subprocess.run(["orca", "orchestration", "send", "--to", f"bot:{name}", "--type", "status",
+                    "--subject", "飞书回复已作答", "--body", body], capture_output=True, text=True, timeout=60)
+
+
 def answers(dry=False):
     """Run by status-truth every 2 minutes: Neal's reply under a relayed Orca question answers it in Orca.
     A question answered in Orca itself just turns its card green. Replies that are not answers are left alone."""
@@ -220,6 +230,7 @@ def answers(dry=False):
                 rc = 1
                 break
             close_card(e, letters, "你在飞书回复", now)
+            tell_bot(e["bot"], text)
             fp.ping(fp.BOTS[e["bot"]], m.get("message_id"), "✅ 已替你在 Orca 里回答，bot 接着做了")
             e["closed"] = now
             break
