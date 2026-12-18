@@ -1,0 +1,41 @@
+{
+ "bot": "assistant",
+ "data": {
+  "title": "会场座位安排",
+  "state": "decide",
+  "steps": [
+   {"state": "done", "text": "核对报名人数"},
+   {"state": "done", "text": "确认会场容量"},
+   {"state": "done", "text": "标出出口和通道"},
+   {"state": "done", "text": "安排各组座次"},
+   {"state": "done", "text": "核对讲者名单"},
+   {"state": "run", "text": "预留座位"},
+   {"state": "todo", "text": "打印座位图"}
+  ],
+  "did": "D13",
+  "ask_msg": "om_seats",
+  "questions": [
+   {
+    "n": 1, "ask": "讲者坐在哪一排？", "picked": "A",
+    "options": [
+     {"letter": "A", "rec": true, "text": "第一排", "chips": []},
+     {"letter": "B", "rec": false, "text": "最后一排", "chips": []}
+    ]
+   },
+   {
+    "n": 2, "ask": "要留几个机动座位？",
+    "options": [
+     {"letter": "A", "rec": false, "text": "留两个", "chips": []},
+     {"letter": "B", "rec": true, "text": "留四个", "chips": []}
+    ]
+   }
+  ],
+  "decisions": [
+   {"step": 6, "ask": "讲者坐在哪一排？", "letter": "A", "text": "第一排", "by": "小林", "at": 1797557280}
+  ],
+  "text": "后排还有六个空位。",
+  "details": "两侧各有一条通道。",
+  "started_ts": 1797553800,
+  "updated_ts": 1797557280
+ }
+}

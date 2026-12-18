@@ -1,0 +1,270 @@
+{
+ "body": {
+  "elements": [
+   {
+    "columns": [
+     {
+      "background_style": "yellow-50",
+      "elements": [
+       {
+        "content": "**第 2 题 · 要留几个机动座位？**\n长按决策卡 D13，点「回复」\n等你回复再继续",
+        "tag": "markdown"
+       }
+      ],
+      "padding": "6px 10px",
+      "tag": "column",
+      "vertical_spacing": "6px",
+      "weight": 1,
+      "width": "weighted"
+     }
+    ],
+    "flex_mode": "none",
+    "margin": "2px 0px",
+    "tag": "column_set"
+   },
+   {
+    "columns": [
+     {
+      "background_style": "green",
+      "elements": [],
+      "padding": "3px",
+      "tag": "column",
+      "weight": 1,
+      "width": "weighted"
+     },
+     {
+      "background_style": "green",
+      "elements": [],
+      "padding": "3px",
+      "tag": "column",
+      "weight": 1,
+      "width": "weighted"
+     },
+     {
+      "background_style": "green",
+      "elements": [],
+      "padding": "3px",
+      "tag": "column",
+      "weight": 1,
+      "width": "weighted"
+     },
+     {
+      "background_style": "green",
+      "elements": [],
+      "padding": "3px",
+      "tag": "column",
+      "weight": 1,
+      "width": "weighted"
+     },
+     {
+      "background_style": "green",
+      "elements": [],
+      "padding": "3px",
+      "tag": "column",
+      "weight": 1,
+      "width": "weighted"
+     },
+     {
+      "background_style": "yellow-400",
+      "elements": [],
+      "padding": "3px",
+      "tag": "column",
+      "weight": 1,
+      "width": "weighted"
+     },
+     {
+      "background_style": "grey-200",
+      "elements": [],
+      "padding": "3px",
+      "tag": "column",
+      "weight": 1,
+      "width": "weighted"
+     }
+    ],
+    "flex_mode": "none",
+    "horizontal_spacing": "4px",
+    "margin": "2px 0px 6px 0px",
+    "tag": "column_set"
+   },
+   {
+    "elements": [
+     {
+      "icon": {
+       "img_key": "img_test_done",
+       "tag": "custom_icon"
+      },
+      "tag": "div",
+      "text": {
+       "content": "核对报名人数",
+       "tag": "lark_md"
+      }
+     },
+     {
+      "icon": {
+       "img_key": "img_test_done",
+       "tag": "custom_icon"
+      },
+      "tag": "div",
+      "text": {
+       "content": "确认会场容量",
+       "tag": "lark_md"
+      }
+     },
+     {
+      "icon": {
+       "img_key": "img_test_done",
+       "tag": "custom_icon"
+      },
+      "tag": "div",
+      "text": {
+       "content": "标出出口和通道",
+       "tag": "lark_md"
+      }
+     },
+     {
+      "icon": {
+       "img_key": "img_test_done",
+       "tag": "custom_icon"
+      },
+      "tag": "div",
+      "text": {
+       "content": "安排各组座次",
+       "tag": "lark_md"
+      }
+     },
+     {
+      "icon": {
+       "img_key": "img_test_done",
+       "tag": "custom_icon"
+      },
+      "tag": "div",
+      "text": {
+       "content": "核对讲者名单",
+       "tag": "lark_md"
+      }
+     },
+     {
+      "icon": {
+       "img_key": "img_test_wait",
+       "tag": "custom_icon"
+      },
+      "tag": "div",
+      "text": {
+       "content": "**预留座位**",
+       "tag": "lark_md"
+      }
+     },
+     {
+      "columns": [
+       {
+        "background_style": "green-50",
+        "elements": [
+         {
+          "content": "<font color='green'>**✓ 讲者坐在哪一排？ → A**</font> · 第一排<font color='grey'> · 小林，09:28</font>",
+          "tag": "markdown"
+         }
+        ],
+        "padding": "6px 10px",
+        "tag": "column",
+        "vertical_spacing": "6px",
+        "weight": 1,
+        "width": "weighted"
+       }
+      ],
+      "flex_mode": "none",
+      "margin": "2px 0px",
+      "tag": "column_set"
+     },
+     {
+      "icon": {
+       "img_key": "img_test_todo",
+       "tag": "custom_icon"
+      },
+      "tag": "div",
+      "text": {
+       "content": "<font color='grey'>打印座位图</font>",
+       "tag": "lark_md"
+      }
+     }
+    ],
+    "expanded": false,
+    "header": {
+     "icon": {
+      "color": "blue",
+      "size": "16px 16px",
+      "tag": "standard_icon",
+      "token": "right-small-ccm_outlined"
+     },
+     "icon_expanded_angle": 90,
+     "icon_position": "left",
+     "title": {
+      "content": "<font color='blue'>全部 7 步和已定事项</font>",
+      "tag": "markdown"
+     },
+     "vertical_align": "center"
+    },
+    "padding": "2px 0px 2px 0px",
+    "tag": "collapsible_panel",
+    "vertical_spacing": "6px"
+   },
+   {
+    "tag": "hr"
+   },
+   {
+    "content": "后排还有六个空位。",
+    "tag": "markdown"
+   },
+   {
+    "elements": [
+     {
+      "content": "两侧各有一条通道。",
+      "tag": "markdown"
+     }
+    ],
+    "expanded": false,
+    "header": {
+     "icon": {
+      "color": "blue",
+      "size": "16px 16px",
+      "tag": "standard_icon",
+      "token": "right-small-ccm_outlined"
+     },
+     "icon_expanded_angle": 90,
+     "icon_position": "left",
+     "title": {
+      "content": "<font color='blue'>证据和日志</font>",
+      "tag": "markdown"
+     },
+     "vertical_align": "center"
+    },
+    "padding": "2px 0px 2px 0px",
+    "tag": "collapsible_panel",
+    "vertical_spacing": "6px"
+   },
+   {
+    "content": "<font color='grey'>09:28 更新 · 08:30 开始</font>",
+    "tag": "markdown",
+    "text_size": "notation"
+   }
+  ],
+  "vertical_spacing": "6px"
+ },
+ "config": {
+  "summary": {
+   "content": "🔶 会场座位安排 · 待定 D13"
+  },
+  "update_multi": true
+ },
+ "header": {
+  "subtitle": {
+   "content": "🔶 第 6/7 步暂停 · 预留座位",
+   "tag": "plain_text"
+  },
+  "template": "yellow",
+  "title": {
+   "content": "会场座位安排",
+   "tag": "plain_text"
+  }
+ },
+ "schema": "2.0"
+}

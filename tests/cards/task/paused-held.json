@@ -1,0 +1,19 @@
+{
+ "bot": "assistant",
+ "now": 1797607800,
+ "data": {
+  "title": "整理参会名单",
+  "state": "decide",
+  "steps": [
+   {"state": "done", "text": "核对报名表"},
+   {"state": "run", "text": "补充讲者名单"}
+  ],
+  "did": "D14",
+  "ask_held": true,
+  "questions": [
+   {"n": 1, "ask": "还需要加上哪几位讲者？", "options": []}
+  ],
+  "started_ts": 1797600900,
+  "updated_ts": 1797607800
+ }
+}

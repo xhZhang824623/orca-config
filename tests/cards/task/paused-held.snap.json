@@ -1,0 +1,97 @@
+{
+ "body": {
+  "elements": [
+   {
+    "columns": [
+     {
+      "background_style": "yellow-50",
+      "elements": [
+       {
+        "content": "**还需要加上哪几位讲者？**\n收到决策卡 D14 后按提示回复\n最早 12月19日 08:30 发卡\n等你回复再继续",
+        "tag": "markdown"
+       }
+      ],
+      "padding": "6px 10px",
+      "tag": "column",
+      "vertical_spacing": "6px",
+      "weight": 1,
+      "width": "weighted"
+     }
+    ],
+    "flex_mode": "none",
+    "margin": "2px 0px",
+    "tag": "column_set"
+   },
+   {
+    "columns": [
+     {
+      "background_style": "green",
+      "elements": [],
+      "padding": "3px",
+      "tag": "column",
+      "weight": 1,
+      "width": "weighted"
+     },
+     {
+      "background_style": "yellow-400",
+      "elements": [],
+      "padding": "3px",
+      "tag": "column",
+      "weight": 1,
+      "width": "weighted"
+     }
+    ],
+    "flex_mode": "none",
+    "horizontal_spacing": "4px",
+    "margin": "2px 0px 6px 0px",
+    "tag": "column_set"
+   },
+   {
+    "icon": {
+     "img_key": "img_test_done",
+     "tag": "custom_icon"
+    },
+    "tag": "div",
+    "text": {
+     "content": "核对报名表",
+     "tag": "lark_md"
+    }
+   },
+   {
+    "icon": {
+     "img_key": "img_test_wait",
+     "tag": "custom_icon"
+    },
+    "tag": "div",
+    "text": {
+     "content": "**补充讲者名单**",
+     "tag": "lark_md"
+    }
+   },
+   {
+    "content": "<font color='grey'>23:30 更新 · 21:35 开始</font>",
+    "tag": "markdown",
+    "text_size": "notation"
+   }
+  ],
+  "vertical_spacing": "6px"
+ },
+ "config": {
+  "summary": {
+   "content": "🔶 整理参会名单 · 待定 D14"
+  },
+  "update_multi": true
+ },
+ "header": {
+  "subtitle": {
+   "content": "🔶 第 2/2 步暂停 · 补充讲者名单",
+   "tag": "plain_text"
+  },
+  "template": "yellow",
+  "title": {
+   "content": "整理参会名单",
+   "tag": "plain_text"
+  }
+ },
+ "schema": "2.0"
+}

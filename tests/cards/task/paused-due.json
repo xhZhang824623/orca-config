@@ -1,0 +1,27 @@
+{
+ "bot": "assistant",
+ "data": {
+  "title": "制作签到表",
+  "state": "decide",
+  "steps": [
+   {"state": "run", "text": "排列名单"},
+   {"state": "todo", "text": "生成表格"}
+  ],
+  "did": "D15",
+  "ask_msg": "om_list",
+  "questions": [
+   {
+    "n": 1, "ask": "签到表按什么顺序排？",
+    "options": [
+     {"letter": "A", "rec": true, "text": "按姓名排", "chips": []},
+     {"letter": "B", "rec": false, "text": "按报名时间排", "chips": []}
+    ]
+   }
+  ],
+  "default_kind": "example-sort",
+  "default_letter": "A",
+  "default_ts": 1797555600,
+  "started_ts": 1797553800,
+  "updated_ts": 1797554700
+ }
+}

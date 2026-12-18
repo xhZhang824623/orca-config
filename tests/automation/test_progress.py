@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import sys
 import tempfile
 import time
 from unittest.mock import Mock, patch
@@ -29,8 +30,8 @@ def fixture(name):
     return json.loads((ROOT / f"tests/cards/task/{name}.json").read_text())["data"]
 
 
-def render(data, bot="assistant"):
-    card = cards["render"]("task", data, bot, now)
+def render(data, bot="assistant", at=now):
+    card = cards["render"]("task", data, bot, at)
     els = card["body"]["elements"]
     header = card["header"]
     top = json.dumps([header, els[0]], ensure_ascii=False)
@@ -114,4 +115,64 @@ with patch.object(fp.time, "time", return_value=now):
     fp.heartbeat()
 check("one silent yellow edit", fp.patch.call_count == 1 and fp.patch.call_args.args[2]["header"]["template"] == "yellow")
 check("heartbeat does not advance task time", json.loads(path.read_text())["updated_ts"] == live["updated_ts"])
+
+# Paused tasks have their own decision card. Keep the open question above the history.
+paused = fixture("paused")
+colour, summary, top, els = render(paused)
+check("paused step and task first", colour == "yellow" and paused["title"] in top and "第 6/7 步暂停" in top
+      and "预留座位" in top)
+check("only the unanswered question", "第 2 题" in top and "要留几个机动座位？" in top and "讲者" not in top)
+check("reply to the matching decision", "D13" in summary and "长按决策卡 D13" in top and "「回复」" in top)
+check("no deadline from task ETA", "等你回复" in top and "10:00" not in render(dict(paused, eta_ts=now+1800))[2])
+check("question shown just once", str(els).count("要留几个机动座位？") == 1)
+panels = [e for e in els if e["tag"] == "collapsible_panel"]
+check("history folds with earlier answer and pause icon", len(panels) == 2 and "第一排" in str(panels[0])
+      and "img_test_wait" in str(panels[0]) and paused["details"] in str(panels[1]))
+first, second = paused["questions"]
+both = dict(paused, questions=[dict(first, picked=None), second], decisions=[])
+check("more questions indicated", "共 2 题" in render(both)[2] and first["ask"] in render(both)[2])
+failed = dict(paused, steps=[*paused["steps"][:5], dict(state="fail", text="核对座位")])
+_, _, top, els = render(failed)
+check("paused failure still visible", "失败" in top and any("img_test_fail" in str(e) for e in els if e["tag"] == "div"))
+_, _, top, els = render(dict(paused, steps=[], title=long_title))
+check("no steps or clipped title", f'"content": "{long_title}"' in top and "步" not in top and "D13" in top)
+check("legacy unnumbered question", "长按决策卡" in render(dict(paused, did=None, questions=[], ask="保留几排？"))[2])
+_, _, top, els = render(dict(paused, questions=[], text="请确认座位图。"))
+check("plain text request before history, no invented card", "决策卡" not in top and "这里回复" in top
+      and "请确认座位图。" in str(els[:2]) and str(els).count("请确认座位图。") == 1)
+check("no request provided", "需要确认什么" in render(dict(paused, questions=[], text=None))[2])
+
+due = fixture("paused-due")
+for pinged in (None, now):
+    _, _, top, els = render(dict(due, default_pinged=pinged))
+    check(f"due plan does not prove notification or execution ({bool(pinged)})", "已过 09:00" in top
+          and "原定选 A" in top and "回复" in top and not any(s in top for s in ("已通知", "已执行", "bot")))
+check("ignore unauthorized legacy default", "09:00" not in render(dict(due, default_kind=None))[2])
+check("date the next day's authorized plan", "12月19日 09:30" in render(dict(due, default_ts=now+86400))[2])
+check("authorized recommendation", "采纳建议" in render(dict(both, default_ts=now+60, default_kind="example",
+                                                        default_letter="*"))[2])
+
+held = fixture("paused-held")
+night = held["updated_ts"]
+_, _, top, _ = render(held, at=night)
+check("quiet hours show the earliest dispatch, not an exact promise", "最早" in top and "12月19日 08:30" in top
+      and "收到决策卡 D14" in top and "下方" not in top)
+check("after midnight just the time", "08:30" in render(held, at=night+3600)[2]
+      and "12月19日" not in render(held, at=night+3600)[2])
+_, _, top, _ = render(held, at=night+9*3600)
+check("daytime retry has no invented time", "收到决策卡 D14" in top and "08:30" not in top and "长按" not in top)
+check("already delivered before quiet hours", "08:30" not in render(paused, at=night)[2])
+check("urgent question has no quiet-hours delay", "08:30" not in render(dict(held, ask_held=False), at=night)[2])
+check("unnumbered held question", "收到决策卡后" in render(dict(held, did=None), at=night)[2])
+
+# The first live edit precedes writing ask_held. Exercise that order without touching a real chat.
+fp.patch.reset_mock()
+fp.save(path, dict(live, message_id="om_example", chat="oc_example"))
+args = ["feishu-push", "--as", "assistant", "--task", "seating", "--ask", "还需要加上哪几位讲者？",
+        "--about", "会场需要核对讲者名单。"]
+with patch.object(fp.time, "time", return_value=night), patch.object(sys, "argv", args):
+    assert fp.main() == 0
+saved = json.loads(path.read_text())
+check("first edit names the held card", fp.patch.call_count == 1 and saved["ask_held"] and not fp.send.called
+      and "12月19日 08:30" in str(fp.patch.call_args.args[2]) and saved["did"] in str(fp.patch.call_args.args[2]))
 raise SystemExit(bool(failures))

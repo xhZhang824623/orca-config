@@ -641,6 +641,17 @@ def context_lines(t):
     return [md("\n".join(rows))] if rows else []
 
 
+def decision_timing(t, now):
+    """A deadline records the plan, not whether a wake or the action succeeded."""
+    ts, letter = t.get("default_ts"), t.get("default_letter")
+    if not (ts and t.get("default_kind") and letter):
+        return "等你回复再继续"
+    when = progress_time(ts, now)
+    pick = "采纳建议" if letter == "*" else f"选 {letter}"
+    return (f"{when} 前没回复，按预先授权{pick}" if now < ts else
+            f"已过 {when}，原定{pick}，仍可回复更改")
+
+
 def named_decision(t, still, multi, now):
     """Keep the ID visible even when the full question needs a second line."""
     did = t["did"]
@@ -650,15 +661,7 @@ def named_decision(t, still, multi, now):
     lines = [f"**{what}**"] if short != what else []
     hint = t.get("hint") or answer_hint(still, did, multi)
     lines.extend(f"**{line}**" for line in hint.splitlines())
-    timing = "等你回复再继续"
-    if t.get("default_ts") and t.get("default_kind") and t.get("default_letter"):
-        ts = t["default_ts"]
-        same_day = time.localtime(ts)[:3] == time.localtime(now)[:3]
-        when = time.strftime("%H:%M" if same_day else "%m月%d日 %H:%M", time.localtime(ts))
-        pick = "采纳建议" if t["default_letter"] == "*" else f"选 {t['default_letter']}"
-        timing = (f"{when} 前没回复，按预先授权{pick}" if now < ts else
-                  f"已过 {when}，原定{pick}，仍可回复更改")
-    lines.append(f"<font color='grey'>{timing}</font>")
+    lines.append(f"<font color='grey'>{decision_timing(t, now)}</font>")
     return f"🔶 {short}（{did}）", boxed([md("\n".join(lines))], "yellow-50", "6px 10px")
 
 
@@ -733,18 +736,6 @@ def render_closed(bot, t, qs, by, now):
             "header": {"title": {"tag": "plain_text", "content": title}, "template": "green" if answered else "grey",
                        "subtitle": {"tag": "plain_text", "content": sub}},
             "body": {"elements": els, "vertical_spacing": "6px"}}
-
-
-def waiting_line(t):
-    """On the progress card: one line pointing at the question card below."""
-    still = open_questions(t)
-    if not still:
-        return boxed([md("**⏸ 等你回复**")], "yellow-50", "6px 10px")
-    more = f"（共 {len(still)} 件）" if len(still) > 1 else ""
-    where = ("问题和选项 08:30 发到下方" if t.get("ask_held") else "问题和选项在下方决策卡") + \
-            (f"（{t['did']}）" if t.get("did") else "")
-    return boxed([md(f"**⏸ 等你决定：**{still[0]['ask']}{more}\n<font color='grey'>{where}</font>")],
-                 "yellow-50", "6px 10px")
 
 
 def decided_element(d):
@@ -1057,14 +1048,53 @@ def running_overview(bot, t, now, steps, cur):
     return header, f"{emoji} {short} · {hint}", boxed([md("\n".join(lines))], colour + "-50", "6px 10px")
 
 
-def render_task(bot, t, now):
+def paused_overview(t, now, steps, cur, still, hold):
+    """The progress edit can precede both delivery of the question and recording its quiet-hours hold."""
+    status = "等你回复"
+    if cur:
+        step = steps[cur - 1]
+        state = "失败" if step["state"] == "fail" else "暂停"
+        status = f"第 {cur}/{len(steps)} 步{state} · {step['text']}"
+    title = t["title"]
+    header = {"template": "yellow", "title": {"tag": "plain_text", "content": title},
+              "subtitle": {"tag": "plain_text", "content": f"🔶 {status}"}}
+    short = title if len(title) <= 10 else title[:9] + "…"
+    if not still:
+        summary = f"🔶 {short} · 等你回复"
+        lines = ["**请在这里回复助手**" if t.get("text") else "**可在这里问「需要确认什么？」**"]
+    else:
+        did = f" {t['did']}" if t.get("did") else ""
+        summary = f"🔶 {short} · 待定{did}"
+        number = f"第 {still[0]['n']} 题 · " if len(questions(t)) > 1 else ""
+        more = f"（共 {len(still)} 题待答）" if len(still) > 1 else ""
+        lines = [f"**{number}{still[0]['ask']}{more}**"]
+        if t.get("ask_msg"):
+            lines.append(f"长按决策卡{did}，点「回复」")
+        else:
+            lines.append(f"收到决策卡{did} 后按提示回复" if did else "收到决策卡后按提示回复")
+            if (hold or t.get("ask_held")) and quiet_now(now):
+                earliest = parse_eta("%02d:%02d" % QUIET[1], now)
+                lines.append(f"最早 {progress_time(earliest, now)} 发卡")
+        lines.append(decision_timing(t, now))
+    return header, summary, boxed([md("\n".join(lines))], "yellow-50", "6px 10px")
+
+
+def render_task(bot, t, now, hold=False):
     running, deciding = t["state"] == "running", t["state"] == "decide"
     steps = t.get("steps") or []
     cur = next((i for i, s in enumerate(steps, 1) if s["state"] in ("run", "fail")), None)
     elements = []
+    text = t.get("text")
     if running:
         header, summary, panel = running_overview(bot, t, now, steps, cur)
         elements.append(panel)
+    elif deciding:
+        still = open_questions(t)
+        header, summary, panel = paused_overview(t, now, steps, cur, still, hold)
+        elements.append(panel)
+        if not still and text:  # --state decide without --ask: the request is in the progress text
+            elements.append(md(text))
+            text = None
     else:
         emoji, word, _, colour = TASK_STATES[t["state"]]
         done = sum(s["state"] in ("done", "skip") for s in steps)
@@ -1072,54 +1102,38 @@ def render_task(bot, t, now):
         header = {"title": {"tag": "plain_text", "content": f"{emoji} {word} · {t['title']}"},
                   "template": colour}
         head = []
-        if deciding and cur:
-            head.append(f"第 {cur}/{len(steps)} 步暂停")
-        elif steps:
+        if steps:
             head.append(f"完成 {done}/{len(steps)} 步")
-        if deciding:
-            if t.get("default_ts"):
-                head.append(f"⏰ 到时未回复，已通知 bot 按{default_label(t)}" if now >= t["default_ts"]
-                            else f"⏱ {hm(t['default_ts'])} 未回复按{default_label(t)}")
-            elif not open_questions(t):
-                head.append("等你回复")
-            if head:
-                header["subtitle"] = {"tag": "plain_text", "content": " · ".join(head)}
-        else:
-            head.append(f"用时 {span(t['updated_ts'] - t['started_ts'])} · {hm(t['updated_ts'])} 结束")
-            elements.append(md(f"**{' · '.join(head)}**"))
+        head.append(f"用时 {span(t['updated_ts'] - t['started_ts'])} · {hm(t['updated_ts'])} 结束")
+        elements.append(md(f"**{' · '.join(head)}**"))
 
-    block = [waiting_line(t)] if deciding else []
     decisions = t.get("decisions") or []
     elements += [decided_element(d) for d in decisions if not d.get("step") or d["step"] > len(steps)]
     if steps:
         icons = icon_keys(bot)
-        shown = [("wait" if deciding and i == cur else s["state"]) for i, s in enumerate(steps, 1)]
+        shown = [("wait" if deciding and i == cur and s["state"] == "run" else s["state"])
+                 for i, s in enumerate(steps, 1)]
         elements.append(progress_bar([{"state": x} for x in shown]))
         rows = []
         for i, s in enumerate(steps, 1):
             rows.append(step_row(s, icons, shown[i - 1]))
             rows += [decided_element(d) for d in decisions if d.get("step") == i]
-            if block and i == cur:
-                rows += block
-                block = []
-        if running and len(steps) > 3 and "fail" not in shown:
+        if (running or deciding) and len(steps) > 3 and "fail" not in shown:
             label = f"全部 {len(steps)} 步" + ("和已定事项" if decisions else "")
             elements.append(folded_panel(label, rows))
         else:
             elements += rows
-    elements += block
-    if t.get("text"):
+    if text:
         if elements:
             elements.append({"tag": "hr"})
         if running and (overdue(t, now) or asking(t)):
             elements.append(footer("上次进度记录"))
-        elements.append(md(t["text"]))
+        elements.append(md(text))
     elements += folds(t)
-    if running:
+    if running or deciding:
         elements.append(footer(f"{progress_time(t['updated_ts'], now)} 更新 · {progress_time(t['started_ts'], now)} 开始"))
     else:
-        started = f" · {hm(t['started_ts'])} 开始" if deciding else ""
-        elements.append(footer(f"{bot['name']} · {hm(t['updated_ts'])} 更新{started}"))
+        elements.append(footer(f"{bot['name']} · {hm(t['updated_ts'])} 更新"))
     return {
         "schema": "2.0",
         "config": {"update_multi": True, "summary": {"content": summary}},
@@ -1208,7 +1222,7 @@ def publish(bot, t, now, path, hold=False):
     if not has_live_card(t):
         save(path, t)
         return True
-    card = render_task(bot, t, now)
+    card = render_task(bot, t, now, hold=hold)
     if t.get("message_id"):
         ok, err = patch(bot, t["message_id"], card)
         if ok:
@@ -1456,16 +1470,16 @@ def run_task(a, bot_key, bot, body):
 
         ends = t["state"] in ("done", "failed") and t["state"] != before
         wants_result = ends and not a.no_ping and (t["state"] == "failed" or a.notify)
+        hold = quiet_now(now) and not a.urgent
         if a.dry_run:
             if has_live_card(t):
-                print(json.dumps(render_task(bot, t, now), ensure_ascii=False, indent=1))
+                print(json.dumps(render_task(bot, t, now, hold=hold), ensure_ascii=False, indent=1))
             if t["state"] == "decide" and questions(t):
                 print(json.dumps(render_decision(bot, t, now), ensure_ascii=False, indent=1))
             if wants_result:
                 print(json.dumps(result_card(bot, t, now), ensure_ascii=False, indent=1))
             return 0
 
-        hold = quiet_now(now) and not a.urgent
         if a.repost and old and now - (old.get("sent_ts") or old.get("started_ts") or now) < EDIT_WINDOW - 86400:
             sys.exit("--repost 只用于超过 13 天、快不能改的卡；问进度时回一条短文字，并照常更新卡片")
         old_id = t.pop("message_id", None) if a.repost and not hold and not fresh and has_live_card(old) else None
