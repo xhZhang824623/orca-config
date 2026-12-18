@@ -1,0 +1,38 @@
+{
+ "body": {
+  "elements": [
+   {
+    "content": "<font color='grey'>1. 旧页面怎么处理</font>\n<font color='green'>**✓ A**</font> · 保留旧页，加一行提示",
+    "tag": "markdown"
+   },
+   {
+    "content": "<font color='grey'>2. 什么时候验证</font>\n<font color='green'>**✓ A**</font> · 今天下午",
+    "tag": "markdown"
+   },
+   {
+    "content": "<font color='grey'>DigitalSurgery · neal · 09:30</font>",
+    "tag": "markdown",
+    "text_size": "notation"
+   }
+  ],
+  "vertical_spacing": "6px"
+ },
+ "config": {
+  "summary": {
+   "content": "✅ 已定：示例页面修复"
+  },
+  "update_multi": true
+ },
+ "header": {
+  "subtitle": {
+   "content": "DigitalSurgery · 决策 D3",
+   "tag": "plain_text"
+  },
+  "template": "green",
+  "title": {
+   "content": "✅ 已定：示例页面修复",
+   "tag": "plain_text"
+  }
+ },
+ "schema": "2.0"
+}

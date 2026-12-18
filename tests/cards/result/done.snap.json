@@ -1,0 +1,38 @@
+{
+ "body": {
+  "elements": [
+   {
+    "content": "**不用你动手**",
+    "tag": "markdown"
+   },
+   {
+    "content": "示例页面修复已合并。",
+    "tag": "markdown"
+   },
+   {
+    "content": "<font color='grey'>DigitalSurgery · 示例页面修复</font>",
+    "tag": "markdown",
+    "text_size": "notation"
+   }
+  ],
+  "vertical_spacing": "6px"
+ },
+ "config": {
+  "summary": {
+   "content": "✅ 已合并，等你验收"
+  },
+  "update_multi": true
+ },
+ "header": {
+  "subtitle": {
+   "content": "用时 1 小时 59 分 · 09:29",
+   "tag": "plain_text"
+  },
+  "template": "green",
+  "title": {
+   "content": "✅ 已合并，等你验收",
+   "tag": "plain_text"
+  }
+ },
+ "schema": "2.0"
+}

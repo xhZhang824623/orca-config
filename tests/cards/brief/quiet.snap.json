@@ -1,0 +1,97 @@
+{
+ "body": {
+  "elements": [
+   {
+    "columns": [
+     {
+      "background_style": "green-50",
+      "elements": [
+       {
+        "content": "✅ **各助理都没有在跑的活，也没有等你的事**",
+        "tag": "markdown"
+       }
+      ],
+      "padding": "6px 10px",
+      "tag": "column",
+      "vertical_spacing": "6px",
+      "weight": 1,
+      "width": "weighted"
+     }
+    ],
+    "flex_mode": "none",
+    "margin": "2px 0px",
+    "tag": "column_set"
+   },
+   {
+    "margin": "6px 0px",
+    "tag": "hr"
+   },
+   {
+    "content": "**② 今日建议安排** <font color='grey'>按这个顺序做</font>",
+    "margin": "8px 0px 0px 0px",
+    "tag": "markdown"
+   },
+   {
+    "columns": [
+     {
+      "background_style": "blue-50",
+      "elements": [
+       {
+        "content": "**上午**\n<text_tag color='blue'>动手</text_tag>",
+        "tag": "markdown",
+        "text_align": "center",
+        "text_size": "notation"
+       }
+      ],
+      "padding": "6px 6px",
+      "tag": "column",
+      "vertical_align": "center",
+      "width": "84px"
+     },
+     {
+      "elements": [
+       {
+        "content": "**示例专注时间**",
+        "tag": "markdown"
+       }
+      ],
+      "padding": "4px 0px",
+      "tag": "column",
+      "vertical_align": "center",
+      "weight": 1,
+      "width": "weighted"
+     }
+    ],
+    "flex_mode": "none",
+    "horizontal_spacing": "8px",
+    "margin": "2px 0px",
+    "tag": "column_set"
+   },
+   {
+    "content": "<font color='grey'>Assistant · 09:30 生成 · 只读汇总，没有派活</font>",
+    "tag": "markdown",
+    "text_size": "notation"
+   }
+  ],
+  "padding": "10px 12px 12px 12px",
+  "vertical_spacing": "6px"
+ },
+ "config": {
+  "summary": {
+   "content": "☀️ 早报：今天没有在跑的活"
+  },
+  "update_multi": true
+ },
+ "header": {
+  "subtitle": {
+   "content": "今天没有在跑的活",
+   "tag": "plain_text"
+  },
+  "template": "green",
+  "title": {
+   "content": "☀️ 早报 · 12月18日 周五",
+   "tag": "plain_text"
+  }
+ },
+ "schema": "2.0"
+}

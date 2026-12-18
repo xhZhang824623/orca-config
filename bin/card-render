@@ -1,0 +1,148 @@
+#!/usr/bin/python3
+"""One entry point for every Feishu card the partner sends, so the look of the cards lives in this repo and
+survives any change of machine, model or agent: the agent only fills JSON fields, these scripts draw the card.
+
+  card types  brief (morning brief) · worklog (日报草稿) · day (the one card per day) · task (live progress card)
+              decision (question card) · closed (question card after the answer) · result (finished task)
+  renderers   bin/brief-card, bin/worklog-card, bin/day-card and bin/feishu-push; all share feishu-push's
+              building blocks (md, boxed, footer, tags), so a style change is made once
+
+  card-render <type> --file data.json [--as assistant] [--now EPOCH]   print the card JSON (sends nothing)
+  card-render --check [--update]                                        render every fixture in tests/cards/,
+        check the card shape (schema 2.0, header, elements, size under Feishu's limit, Chinese header) and compare
+        with the saved snapshot; --update rewrites the snapshots after an intended style change
+Fixtures are made-up examples (this repo is public): tests/cards/<type>/<name>.json, snapshot <name>.snap.json.
+"""
+import argparse
+import difflib
+import importlib.machinery
+import importlib.util
+import json
+import re
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+TESTS = HERE.parent / "tests/cards"
+FIXED_NOW = 1797557400.0          # 2026-12-18 08:50 +08: fixtures render at a fixed time
+MAX_BYTES = 28 * 1024             # Feishu rejects cards over ~30 KB
+CJK = re.compile(r"[㐀-鿿]")
+
+
+def load(name, file):
+    loader = importlib.machinery.SourceFileLoader(name, str(HERE / file))
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, loader))
+    loader.exec_module(mod)
+    return mod
+
+
+dc = load("day_card", "day-card")
+bc, wc, fp = dc.bc, dc.wc, dc.fp
+
+
+def render(kind, data, bot_key="assistant", now=None):
+    bot = fp.BOTS[bot_key]
+    now = FIXED_NOW if now is None else now
+    if kind == "brief":
+        return bc.render(bot, data, now)
+    if kind == "worklog":
+        return wc.render(bot, data, now)
+    if kind == "day":
+        return dc.render(bot, data, now)
+    if kind == "task":
+        return fp.render_task(bot, data, now)
+    if kind == "decision":
+        return fp.render_decision(bot, data, now)
+    if kind == "closed":
+        return fp.render_closed(bot, data, fp.questions(data), data.get("closed_by", "neal"), now)
+    if kind == "result":
+        return fp.result_card(bot, data, now)
+    raise SystemExit(f"card-render: unknown card type {kind}")
+
+
+def shape_errors(card):
+    errs = []
+    if card.get("schema") != "2.0":
+        errs.append("schema is not 2.0")
+    els = (card.get("body") or {}).get("elements")
+    if not els:
+        errs.append("body.elements is empty")
+    for i, e in enumerate(els or []):
+        if not isinstance(e, dict) or not e.get("tag"):
+            errs.append(f"element {i} has no tag")
+    header = card.get("header")
+    if header:
+        title = header.get("title", {}).get("content", "")
+        if not title:
+            errs.append("header has no title")
+        elif not CJK.search(title):
+            errs.append(f"header title is not Chinese: {title}")
+        if header.get("template") not in (None, "blue", "wathet", "turquoise", "green", "yellow", "orange", "red",
+                                          "carmine", "violet", "purple", "indigo", "grey", "default"):
+            errs.append(f"unknown header colour {header.get('template')}")
+    size = len(json.dumps(card, ensure_ascii=False).encode())
+    if size > MAX_BYTES:
+        errs.append(f"card is {size} bytes, over {MAX_BYTES}")
+    return errs
+
+
+def check(update):
+    # stepper icons are image keys uploaded per Feishu app (feishu-push draws and uploads them on a machine's first
+    # card); tests use fixed stand-ins so they never touch the network and render the same on every machine
+    fp.icon_keys = lambda bot: {"version": fp.ICON_VERSION, **{k: f"img_test_{k}" for k in fp.STEP_MARKS}}
+    try:
+        import PIL  # noqa: F401  (feishu-push needs Pillow to draw the icons on a new machine)
+    except ImportError:
+        print("WARN Pillow is missing: on this machine task cards would fall back to text markers "
+              "(install python3-pil)")
+    fixtures = sorted(p for p in TESTS.glob("*/*.json") if not p.name.endswith(".snap.json"))
+    if not fixtures:
+        raise SystemExit(f"card-render: no fixtures in {TESTS}")
+    bad = 0
+    for fx in fixtures:
+        kind, name = fx.parent.name, fx.stem
+        spec = json.loads(fx.read_text())
+        card = render(kind, spec["data"], spec.get("bot", "assistant"), spec.get("now"))
+        errs = shape_errors(card)
+        snap = fx.with_name(f"{name}.snap.json")
+        text = json.dumps(card, ensure_ascii=False, indent=1, sort_keys=True) + "\n"
+        if update or not snap.exists():
+            snap.write_text(text)
+            state = "written"
+        elif snap.read_text() != text:
+            diff = difflib.unified_diff(snap.read_text().splitlines(), text.splitlines(), "snapshot", "now",
+                                        lineterm="", n=1)
+            errs.append("differs from snapshot:\n" + "\n".join(list(diff)[:40]))
+            state = "DIFF"
+        else:
+            state = "same"
+        bad += bool(errs)
+        print(f"{'FAIL' if errs else 'ok  '} {kind}/{name}: {state}" + "".join(f"\n     {e}" for e in errs))
+    print(f"{len(fixtures) - bad}/{len(fixtures)} cards ok")
+    return 1 if bad else 0
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("kind", nargs="?")
+    ap.add_argument("--file")
+    ap.add_argument("--as", dest="bot", default="assistant")
+    ap.add_argument("--now", type=float)
+    ap.add_argument("--check", action="store_true")
+    ap.add_argument("--update", action="store_true")
+    a = ap.parse_args()
+    if a.check:
+        return check(a.update)
+    if not (a.kind and a.file):
+        ap.error("give a card type and --file, or --check")
+    card = render(a.kind, json.loads(Path(a.file).read_text()), a.bot, a.now)
+    print(json.dumps(card, ensure_ascii=False, indent=1))
+    errs = shape_errors(card)
+    if errs:
+        print("\n".join(errs), file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -142,3 +142,7 @@ restic restore latest --target /tmp/r --include ~/.orca/bots   # 先恢复到临
 
 Orca 的 SQLite 工作记录在快照的 `~/.cache/partner-backup/db/` 里（一致的拷贝），Orca 停着的时候拷回 `~/.config/orca/` 对应位置。
 
+## 卡片样式
+
+`git config core.hooksPath .githooks`（换机后在本仓库里跑一次），然后 `bin/card-render --check` 应该全部 ok。进度卡的步骤图标是每个飞书应用各自上传的图片：新机器第一次发卡时自动画好并上传（需要 `python3-pil` 和已恢复的 lark-cli profile）。
+

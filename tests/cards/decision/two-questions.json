@@ -1,0 +1,84 @@
+{
+ "bot": "ds",
+ "data": {
+  "title": "示例页面修复",
+  "state": "decide",
+  "steps": [
+   {
+    "state": "done",
+    "text": "读需求"
+   },
+   {
+    "state": "done",
+    "text": "写方案"
+   },
+   {
+    "state": "run",
+    "text": "改代码"
+   },
+   {
+    "state": "todo",
+    "text": "本地验证"
+   },
+   {
+    "state": "todo",
+    "text": "合并"
+   }
+  ],
+  "text": "正在改示例页面的筛选和空状态。",
+  "started_ts": 1797550200.0,
+  "updated_ts": 1797556800.0,
+  "progress_ts": 1797556800.0,
+  "eta_ts": 1797561000.0,
+  "chat": "oc_example",
+  "decisions": [],
+  "questions": [
+   {
+    "n": 1,
+    "ask": "旧页面怎么处理",
+    "options": [
+     {
+      "letter": "A",
+      "rec": true,
+      "text": "保留旧页，加一行提示",
+      "chips": [
+       "改动小"
+      ]
+     },
+     {
+      "letter": "B",
+      "rec": false,
+      "text": "直接下线旧页",
+      "chips": [
+       "更干净",
+       "要通知用户"
+      ]
+     }
+    ]
+   },
+   {
+    "n": 2,
+    "ask": "什么时候验证",
+    "options": [
+     {
+      "letter": "A",
+      "rec": true,
+      "text": "今天下午",
+      "chips": []
+     },
+     {
+      "letter": "B",
+      "rec": false,
+      "text": "明天上午",
+      "chips": []
+     }
+    ]
+   }
+  ],
+  "did": "D3",
+  "asked_ts": 1797555600.0,
+  "about": "示例重构第一期",
+  "now": "写完了，等你定两件事",
+  "verdict": "建议 1A 2A：改动最小，今天能验证完"
+ }
+}

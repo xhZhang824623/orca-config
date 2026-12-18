@@ -1,0 +1,14 @@
+{
+ "bot": "assistant",
+ "data": {
+  "status": "今天没有在跑的活",
+  "bots": [],
+  "plan": [
+   {
+    "time": "上午",
+    "what": "示例专注时间",
+    "kind": "work"
+   }
+  ]
+ }
+}

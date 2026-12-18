@@ -1,0 +1,8 @@
+#!/bin/sh
+# Card look is part of the partner's core: any change to the card scripts must pass the snapshot check.
+# After an intended style change: bin/card-render --check --update, look at the diff, commit the snapshots too.
+if git diff --cached --name-only | grep -qE '^bin/(feishu-push|brief-card|worklog-card|day-card|card-render)$|^tests/cards/'; then
+  bin/card-render --check >/tmp/card-render-check.$$ 2>&1 || { cat /tmp/card-render-check.$$; rm -f /tmp/card-render-check.$$;
+    echo "pre-commit: card snapshots differ (see above). Intended? bin/card-render --check --update, then commit the snapshots."; exit 1; }
+  rm -f /tmp/card-render-check.$$
+fi
