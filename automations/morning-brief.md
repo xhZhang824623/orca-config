@@ -6,7 +6,7 @@
 
 ## 先收集
 
-1. **各助理在做什么**（以 `orca bot list` 为准，Juan-Assistant 除外）：
+1. **各助理在做什么**（以 `orca bot list` 为准，所有助理一样，包括 Juan-Assistant；它的决定在 Juan 自己的飞书里回，所以不编号）：
    - `feishu-push --recent`：过去 24 小时完成（✅）、中止（❌）的任务和还在跑（⏳，超时 ⚠️）的任务。
    - 每个 bot 的 `feishu-push --as <bot> --list-tasks`：开着的实时卡、进度、ETA。
    - `feishu-push --pending`：等 Neal 定的决策卡，每件一个编号 #1 #2 …（当天不变），带建议和等了多久。
@@ -15,9 +15,11 @@
 2. **Neal 今天的日程**：`lark-cli calendar +agenda --as user`，记下每个会的时间和名字；时间撞了的要指出来。
 3. **反馈巡检**：读 `~/.orca/bots/digitalsurgery/patrol/<今天日期>/summary.md`（08:30 的巡检写的）。没有新问题写「没有新问题」；有要批准的一句话写清是什么，并说「去巡检群看报告」。文件不存在写「今天还没出结果」。
 4. **GitLab**：用环境变量 `GITLAB_TOKEN` 只读调用 gitlab.csrbtx.com 的 API，查 `software/sentireecosystem/sentireecosystemcontainer` 的 open MR（标题、作者、CI 状态、是否在等人审）和 master 最近一次 pipeline 的状态。
-5. **CUHK 截止日期**：只读 `/home/nealzhang/Dropbox/Self/AI-Config/NOW.md`，列出 7 天内到期的行，没有就写「7 天内无」。不改这个文件。
+5. **CUHK 截止日期**：只读 `/home/nealzhang/Dropbox/Xianghui/AI-Config/NOW.md`，列出 7 天内到期的行，没有就写「7 天内无」。不改这个文件。
 6. **本地环境**：`/home/nealzhang/orca/projects/Orca环境搭建/bin/slot-lease status` 的槽位占用。
 7. **额度**：读 `~/.config/orca/orca-usage-readings.json`，Claude 周额度、Fable 周额度、Antigravity 用量。Fable ≥98% 标 bad，并写明「bot 和开发已自动切到 Opus 5.5，<重置时间> 重置后切回」（`bin/model-policy status` 看当前用哪个）；Gemini 剩不到 20% 标 warn，不到 5% 标 bad。
+
+8. **伙伴底座**：依次跑 `/home/nealzhang/orca/projects/Orca环境搭建/bin/` 下的 `partner-backup status`、`partner-memory status`、`partner-core status`、`outage-ledger summary`，每个一行，原样放进 `more` 的「底座」。里面有「天没备份成功」「要你合并」「没收录」「要查」的，同一句也放进 `warn`。
 
 某一项拿不到数据就写「取不到：原因」，不要编。
 
@@ -42,7 +44,7 @@
 - `plan`：上面排好的今天安排，每条 `time`（如 `09:30`、`11:30–12:00`、`上午`）、`what`（≤40 字）、`why`（一句）、`kind`（decide 决定 / meeting 会议 / work 动手 / check 验收 / due 截止）。
 - `tiles`：最多 4 个数字块：本地槽位、Fable 周额度、Gemini 额度等，`tone` 用 ok / warn / bad。
 - `warn`：要提醒的一两句（额度快用完、某个服务挂了）。
-- `more`：放折叠区的次要信息：`[["巡检","…"],["GitLab","…"],["master","…"],["CUHK","…"],["自动任务","…"]]`。
+- `more`：放折叠区的次要信息：`[["巡检","…"],["GitLab","…"],["master","…"],["CUHK","…"],["自动任务","…"],["底座","四行，换行分开"]]`。
 - `today`：助理自己今天会做的事（`HH:MM 事情`）。
 
 然后跑 `/home/nealzhang/orca/projects/Orca环境搭建/bin/day-card --as assistant --part brief --file /tmp/brief-<YYYYMMDD>.json`（今天的卡：早上是进展和安排，18:30 日报起草后同一张卡会加上日报草稿重发）。看到 `OK day card …` 就发出去了，不要再跑，这一轮回复只写 `NO_REPLY`。脚本报错（某段太长、不是中文）就按提示改 JSON 再跑；实在发不出去才退回用文字回复，第一行写「卡片没发出去：原因」。

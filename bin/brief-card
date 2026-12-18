@@ -218,8 +218,8 @@ def main():
     ap.add_argument("--again", action="store_true", help="send even if the same brief went out in the last 30 min")
     a = ap.parse_args()
     bot = fp.BOTS[a.bot]
-    if bot.get("private"):
-        sys.exit("brief-card is Neal's brief: not for a private bot")
+    if bot.get("other_tenant"):
+        sys.exit("brief-card is Neal's brief: not for a bot in another Feishu tenant")
     try:
         b = json.loads(Path(a.file).read_text())
     except (OSError, ValueError) as e:

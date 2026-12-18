@@ -8,7 +8,7 @@ minutes after it (Orca's start = its window app's start; a logout kills that, an
   - workers still marked in progress whose process is gone (liveness exited),
   - live cards still 「进行中」 / 「等你定」 in feishu-push,
 grouped by bot. Each bot gets one message in its Feishu DM (as Neal, like the timers do) listing what to
-check and continue. Bots with nothing interrupted get nothing. Private bots (Juan) are skipped.
+check and continue. Bots with nothing interrupted get nothing. Bots in another Feishu tenant (Juan-Assistant) are skipped: the wake-up is posted as Neal, who is not in that tenant.
 
 Usage: resume-after-boot [--dry-run] [--force]   (--force: ignore the once-per-start stamp and Orca's age)
 """
@@ -118,7 +118,7 @@ def main():
         todo.setdefault(bot_of(w["workspace"]), []).append(
             f"worker {w['dispatchId']}（{Path(path).name}）进程没了，状态还是进行中")
     for bot_key, task, t in fp.all_tasks():
-        if fp.BOTS[bot_key].get("private") or t.get("state") not in ("running", "decide"):
+        if fp.BOTS[bot_key].get("other_tenant") or t.get("state") not in ("running", "decide"):
             continue
         word = "等 Neal 定" if t["state"] == "decide" else "进行中"
         todo.setdefault(bot_key, []).append(f"实时卡「{t['title']}」（--task {task}）：{word}")

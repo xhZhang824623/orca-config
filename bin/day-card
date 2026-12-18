@@ -110,8 +110,8 @@ def main():
     ap.add_argument("--again", action="store_true", help="send even if nothing changed")
     a = ap.parse_args()
     bot = fp.BOTS[a.bot]
-    if bot.get("private"):
-        sys.exit("day-card is Neal's card: not for a private bot")
+    if bot.get("other_tenant"):
+        sys.exit("day-card is Neal's card: not for a bot in another Feishu tenant")
     try:
         part = json.loads(Path(a.file).read_text())
     except (OSError, ValueError) as e:
