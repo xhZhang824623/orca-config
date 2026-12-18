@@ -1,0 +1,24 @@
+{
+ "bot": "assistant",
+ "data": {
+  "title": "制作签到表",
+  "state": "decide",
+  "did": "D15",
+  "asked_ts": 1797554700,
+  "about": "周末两场讲座共用签到处，上午场有同名的参会者。签到表只在入口核对时使用。",
+  "now": "报名已结束，两种排法都能打印。按姓名排可以用报名号区分同名的人。",
+  "text": "上午场和下午场各打印一份名单。\n临时增加的来宾在每张表的最后一页手写登记。\n同名的参会者会排在相邻两行，签到时核对报名号的后四位。",
+  "questions": [
+   {
+    "n": 1, "ask": "签到表怎么排？",
+    "options": [
+     {"letter": "A", "rec": true, "text": "按姓名", "chips": ["+查找快"]},
+     {"letter": "B", "rec": false, "text": "按报名时间", "chips": []}
+    ]
+   }
+  ],
+  "default_kind": "example-sort",
+  "default_letter": "A",
+  "default_ts": 1797555600
+ }
+}

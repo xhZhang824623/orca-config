@@ -2,16 +2,12 @@
  "body": {
   "elements": [
    {
-    "content": "<font color='grey'>这是什么</font>　Assistant 07:30 起停下来等你定\n<font color='grey'>现在</font>　示例页面已上测试环境，筛选和空状态都改好了，截图已发。",
-    "tag": "markdown"
-   },
-   {
     "columns": [
      {
       "background_style": "yellow-50",
       "elements": [
        {
-        "content": "**最快：回复「都按建议」**<font color='grey'>（= 1A 2A）</font>",
+        "content": "**长按这张卡回复，如「1A 2A」**\n**也可回「都按建议」**\n<font color='grey'>等你回复再继续</font>",
         "tag": "markdown"
        }
       ],
@@ -119,7 +115,7 @@
     "tag": "column_set"
    },
    {
-    "content": "<font color='grey'>↩ 逐条回复，如「1A 2A」，或回复「都按建议」 · 不回复就等着</font>",
+    "content": "<font color='grey'>这是什么</font>　Assistant 07:30 起停下来等你定\n<font color='grey'>现在</font>　示例页面已上测试环境，筛选和空状态都改好了，截图已发。",
     "tag": "markdown"
    },
    {
@@ -159,18 +155,18 @@
  },
  "config": {
   "summary": {
-   "content": "🔶 2 件事等你定：线上开关什么时候打开？；引导文案谁来写？"
+   "content": "🔶 2 题 · 线上开关什么时候打开？ 引导文案谁来写？"
   },
   "update_multi": true
  },
  "header": {
   "subtitle": {
-   "content": "Assistant",
+   "content": "Assistant · 2 题等你定",
    "tag": "plain_text"
   },
   "template": "yellow",
   "title": {
-   "content": "🔶 #12 示例页面上线：2 件事等你定",
+   "content": "🔶 #12 示例页面上线",
    "tag": "plain_text"
   }
  },

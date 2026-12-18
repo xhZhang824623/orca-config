@@ -2,8 +2,25 @@
  "body": {
   "elements": [
    {
-    "content": "<font color='grey'>这是什么</font>　Assistant 07:30 起停下来等你定\n<font color='grey'>现在</font>　草稿 v2 按模板逐栏填好了，有 3 处要你补充。",
-    "tag": "markdown"
+    "columns": [
+     {
+      "background_style": "yellow-50",
+      "elements": [
+       {
+        "content": "**长按这张卡，按题号逐条回复**\n<font color='grey'>等你回复再继续</font>",
+        "tag": "markdown"
+       }
+      ],
+      "padding": "6px 10px",
+      "tag": "column",
+      "vertical_spacing": "6px",
+      "weight": 1,
+      "width": "weighted"
+     }
+    ],
+    "flex_mode": "none",
+    "margin": "2px 0px",
+    "tag": "column_set"
    },
    {
     "content": "**1. 项目英文名用哪个？**",
@@ -18,7 +35,7 @@
     "tag": "markdown"
    },
    {
-    "content": "<font color='grey'>↩ 按题号逐条回复，如「1. … 2. …」 · 不回复就等着</font>",
+    "content": "<font color='grey'>这是什么</font>　Assistant 07:30 起停下来等你定\n<font color='grey'>现在</font>　草稿 v2 按模板逐栏填好了，有 3 处要你补充。",
     "tag": "markdown"
    },
    {
@@ -31,18 +48,18 @@
  },
  "config": {
   "summary": {
-   "content": "🔶 3 件事等你定：项目英文名用哪个？；有没有截止前要先给谁看？；附件要不要带上上次的评审记录？"
+   "content": "🔶 3 题 · 项目英文名用哪个？ 有没有截止前要先给谁看？ 附件要不要带上上次的评审记录？"
   },
   "update_multi": true
  },
  "header": {
   "subtitle": {
-   "content": "Assistant",
+   "content": "Assistant · 3 题等你定",
    "tag": "plain_text"
   },
   "template": "yellow",
   "title": {
-   "content": "🔶 #7 示例申请表定稿：3 件事等你定",
+   "content": "🔶 #7 示例申请表定稿",
    "tag": "plain_text"
   }
  },

@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""The same chat can have several yellow cards. Check the actual reply examples and the redraw path."""
+"""Check phone reply examples, default timing and the redraw when another decision opens."""
 import json
 import os
 from pathlib import Path
@@ -26,9 +26,9 @@ def check(name, condition):
         failures.append(name)
 
 
-def fixture(name):
+def fixture(name, named=True):
     data = json.loads((ROOT / f"tests/cards/decision/{name}.json").read_text())["data"]
-    assert data.pop("named")
+    assert data.pop("named", False) == named
     return data
 
 
@@ -98,6 +98,60 @@ check("notification stays short", len(summary) <= 60 and "D12" in summary)
 legacy = dict(single, did=None)
 check("no invented card number for old tasks", render(legacy) == parts(fp.render_decision(bot, legacy, now)))
 check("custom reply route retained", "请到原对话回答" in render(dict(multi, hint="请到原对话回答"))[2])
+
+
+def alone(t):
+    return parts(fp.render_decision(bot, t, now))
+
+
+due = fixture("single-due", named=False)
+last = fixture("single-partial", named=False)
+for t, replies in [(due, ["A", "B"]), (last, ["2A", "2B"]), (multi, ["1A 2B", "都按建议"])]:
+    title, summary, top, body = alone(t)
+    did = t["did"]
+    check(f"{did} long press this card", "长按这张卡" in top and "回复" in top and did not in top)
+    check(f"{did} one set of examples before the background",
+          re.findall("「(.*?)」", top) == replies and all(body.count(f"「{r}」") == 1 for r in replies))
+    remaining = fp.open_questions(t)
+    check(f"{did} every example answers only the remaining questions",
+          all([q for q, _ in fp.parse_picks(raw, remaining, did)] == remaining for raw in replies))
+    check(f"{did} choices above background", body.index("★ 建议") < body.index(t["about"]))
+
+for ts, pinged in ((now, None), (now - 1800, None), (now - 1800, now)):
+    t = dict(due, default_ts=ts, default_pinged=pinged)
+    _, _, top, body = alone(t)
+    check(f"due at {ts} pinged {pinged} keeps reply and original plan",
+          "「A」" in top and "原定选 A" in top and fp.hm(ts) in top and "已过" in top)
+    check(f"due at {ts} pinged {pinged} no unverified action on card or pending list",
+          fp.default_note(t, now) in top and not any(s in body for s in ("已通知", "已执行", "bot")))
+
+els = fp.render_decision(bot, due, now)["body"]["elements"]
+check("fold long notes without losing text", any(e["tag"] == "collapsible_panel" and not e["expanded"]
+      and e["elements"][0]["content"] == due["text"] for e in els))
+title, summary, top, body = alone(last)
+check("remaining question in header and notification", second["ask"] in title and second["ask"] in summary)
+check("notification uses the same reply numbers", "2A" in summary and "2B" in summary)
+check("many options fit in the notification", len(alone(dict(single, questions=[dict(first, options=many)]))[1]) <= 60)
+check("previous answer below current choices", "✓ A" in body and body.index("✓ A") > body.index("★ 建议"))
+check("authorized recommendation", "10:00" in top and "授权" in top and "采纳建议" in top)
+check("no stale progress text repeated", "过时" not in alone(dict(last, text="过时"))[3])
+check("future default across midnight", "12月19日" in alone(dict(due, default_ts=now + 86400))[2])
+for missing in ("default_kind", "default_ts", "default_letter"):
+    t = dict(due, **{missing: None})
+    check(f"wait without {missing}", "等你回复" in alone(t)[2] and fp.default_note(t, now) is None)
+title, summary, top, body = alone(dict(single, questions=[dict(first, ask=long_ask)]))
+check("full long question before example", len(title) <= 24 and long_ask in top and
+      top.index(long_ask) < top.index("长按"))
+top = alone(dict(single, questions=[dict(first, options=many)]))[2]
+check("many choices show one example", re.findall("「(.*?)」", top) == ["E"])
+check("verdict retains shortcut", "都按建议" in alone(dict(multi, verdict="建议留四个座位"))[2])
+check("missing recommendation removes shortcut", "都按建议" not in alone(dict(multi, questions=[unmarked, second]))[3])
+for qs in ([dict(first, options=[])], [first, dict(second, options=[])], [dict(first, options=[]), second]):
+    top = alone(dict(multi, questions=qs))[2]
+    check(f"free text with {len(qs)} questions and {len(qs[0]['options'])} choices on one card",
+          "长按" in top and "回复" in top and "都按建议" not in top and (len(qs) == 1 or "题号" in top))
+_, _, top, body = alone(dict(multi, hint="请到原对话回答"))
+check("no local shortcut for a custom route", "请到原对话回答" in top and "长按" not in body and "都按建议" not in body)
 
 # send_question must redraw the first card when the second appears, only in the same chat.
 fp.STATE_DIR.mkdir(parents=True)

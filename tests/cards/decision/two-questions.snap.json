@@ -2,12 +2,25 @@
  "body": {
   "elements": [
    {
-    "content": "<font color='grey'>这是什么</font>　示例重构第一期\n<font color='grey'>现在</font>　写完了，等你定两件事",
-    "tag": "markdown"
-   },
-   {
-    "content": "正在改示例页面的筛选和空状态。",
-    "tag": "markdown"
+    "columns": [
+     {
+      "background_style": "yellow-50",
+      "elements": [
+       {
+        "content": "**长按这张卡回复，如「1A 2A」**\n**也可回「都按建议」**\n<font color='grey'>等你回复再继续</font>",
+        "tag": "markdown"
+       }
+      ],
+      "padding": "6px 10px",
+      "tag": "column",
+      "vertical_spacing": "6px",
+      "weight": 1,
+      "width": "weighted"
+     }
+    ],
+    "flex_mode": "none",
+    "margin": "2px 0px",
+    "tag": "column_set"
    },
    {
     "columns": [
@@ -123,7 +136,11 @@
     "tag": "column_set"
    },
    {
-    "content": "<font color='grey'>↩ 逐条回复，如「1A 2A」，或回复「都按建议」 · 不回复就等着</font>",
+    "content": "<font color='grey'>这是什么</font>　示例重构第一期\n<font color='grey'>现在</font>　写完了，等你定两件事",
+    "tag": "markdown"
+   },
+   {
+    "content": "正在改示例页面的筛选和空状态。",
     "tag": "markdown"
    },
    {
@@ -136,18 +153,18 @@
  },
  "config": {
   "summary": {
-   "content": "🔶 2 件事等你定：旧页面怎么处理；什么时候验证"
+   "content": "🔶 2 题 · 旧页面怎么处理 什么时候验证"
   },
   "update_multi": true
  },
  "header": {
   "subtitle": {
-   "content": "DigitalSurgery · 决策 D3",
+   "content": "DigitalSurgery · 决策 D3 · 2 题等你定",
    "tag": "plain_text"
   },
   "template": "yellow",
   "title": {
-   "content": "🔶 示例页面修复：2 件事等你定",
+   "content": "🔶 示例页面修复",
    "tag": "plain_text"
   }
  },

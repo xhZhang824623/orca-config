@@ -1,0 +1,31 @@
+{
+ "bot": "assistant",
+ "data": {
+  "title": "会场座位安排",
+  "state": "decide",
+  "did": "D13",
+  "asked_ts": 1797557100,
+  "message_id": "om_example",
+  "about": "前排方便讲者上台，后排靠近出口，适合晚到的听众。",
+  "now": "座位图只差最后一项，确认后就可以打印。",
+  "questions": [
+   {
+    "n": 1, "ask": "讲者坐在哪一排？", "picked": "A",
+    "options": [
+     {"letter": "A", "rec": true, "text": "第一排", "chips": []},
+     {"letter": "B", "rec": false, "text": "最后一排", "chips": []}
+    ]
+   },
+   {
+    "n": 2, "ask": "要留几个机动座位？",
+    "options": [
+     {"letter": "A", "rec": false, "text": "两个", "chips": []},
+     {"letter": "B", "rec": true, "text": "四个", "chips": []}
+    ]
+   }
+  ],
+  "default_kind": "example-seating",
+  "default_letter": "*",
+  "default_ts": 1797559200
+ }
+}

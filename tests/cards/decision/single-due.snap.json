@@ -1,0 +1,124 @@
+{
+ "body": {
+  "elements": [
+   {
+    "columns": [
+     {
+      "background_style": "yellow-50",
+      "elements": [
+       {
+        "content": "**长按这张卡，回复「A」或「B」**\n<font color='grey'>已过 09:00，原定选 A，仍可回复更改</font>",
+        "tag": "markdown"
+       }
+      ],
+      "padding": "6px 10px",
+      "tag": "column",
+      "vertical_spacing": "6px",
+      "weight": 1,
+      "width": "weighted"
+     }
+    ],
+    "flex_mode": "none",
+    "margin": "2px 0px",
+    "tag": "column_set"
+   },
+   {
+    "columns": [
+     {
+      "background_style": "blue-50",
+      "elements": [
+       {
+        "content": "**A ★ 建议** · 按姓名\n<text_tag color='green'>查找快</text_tag>",
+        "tag": "markdown"
+       }
+      ],
+      "padding": "6px 10px",
+      "tag": "column",
+      "vertical_spacing": "6px",
+      "weight": 1,
+      "width": "weighted"
+     }
+    ],
+    "flex_mode": "none",
+    "margin": "2px 0px",
+    "tag": "column_set"
+   },
+   {
+    "columns": [
+     {
+      "background_style": "bg-white",
+      "elements": [
+       {
+        "content": "**B** · 按报名时间",
+        "tag": "markdown"
+       }
+      ],
+      "padding": "6px 10px",
+      "tag": "column",
+      "vertical_spacing": "6px",
+      "weight": 1,
+      "width": "weighted"
+     }
+    ],
+    "flex_mode": "none",
+    "margin": "2px 0px",
+    "tag": "column_set"
+   },
+   {
+    "content": "<font color='grey'>这是什么</font>　周末两场讲座共用签到处，上午场有同名的参会者。签到表只在入口核对时使用。\n<font color='grey'>现在</font>　报名已结束，两种排法都能打印。按姓名排可以用报名号区分同名的人。",
+    "tag": "markdown"
+   },
+   {
+    "elements": [
+     {
+      "content": "上午场和下午场各打印一份名单。\n临时增加的来宾在每张表的最后一页手写登记。\n同名的参会者会排在相邻两行，签到时核对报名号的后四位。",
+      "tag": "markdown"
+     }
+    ],
+    "expanded": false,
+    "header": {
+     "icon": {
+      "color": "blue",
+      "size": "16px 16px",
+      "tag": "standard_icon",
+      "token": "right-small-ccm_outlined"
+     },
+     "icon_expanded_angle": 90,
+     "icon_position": "left",
+     "title": {
+      "content": "<font color='blue'>补充说明</font>",
+      "tag": "markdown"
+     },
+     "vertical_align": "center"
+    },
+    "padding": "2px 0px 2px 0px",
+    "tag": "collapsible_panel",
+    "vertical_spacing": "6px"
+   },
+   {
+    "content": "<font color='grey'>Assistant · 08:45</font>",
+    "tag": "markdown",
+    "text_size": "notation"
+   }
+  ],
+  "vertical_spacing": "6px"
+ },
+ "config": {
+  "summary": {
+   "content": "🔶 签到表怎么排？ A★按姓名／B按报名时间"
+  },
+  "update_multi": true
+ },
+ "header": {
+  "subtitle": {
+   "content": "Assistant · 决策 D15",
+   "tag": "plain_text"
+  },
+  "template": "yellow",
+  "title": {
+   "content": "🔶 签到表怎么排？",
+   "tag": "plain_text"
+  }
+ },
+ "schema": "2.0"
+}

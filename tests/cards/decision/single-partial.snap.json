@@ -1,0 +1,101 @@
+{
+ "body": {
+  "elements": [
+   {
+    "columns": [
+     {
+      "background_style": "yellow-50",
+      "elements": [
+       {
+        "content": "**长按这张卡，回复「2A」或「2B」**\n<font color='grey'>10:00 前未回复，按授权采纳建议</font>",
+        "tag": "markdown"
+       }
+      ],
+      "padding": "6px 10px",
+      "tag": "column",
+      "vertical_spacing": "6px",
+      "weight": 1,
+      "width": "weighted"
+     }
+    ],
+    "flex_mode": "none",
+    "margin": "2px 0px",
+    "tag": "column_set"
+   },
+   {
+    "columns": [
+     {
+      "background_style": "bg-white",
+      "elements": [
+       {
+        "content": "**A** · 两个",
+        "tag": "markdown"
+       }
+      ],
+      "padding": "6px 10px",
+      "tag": "column",
+      "vertical_spacing": "6px",
+      "weight": 1,
+      "width": "weighted"
+     }
+    ],
+    "flex_mode": "none",
+    "margin": "2px 0px",
+    "tag": "column_set"
+   },
+   {
+    "columns": [
+     {
+      "background_style": "blue-50",
+      "elements": [
+       {
+        "content": "**B ★ 建议** · 四个",
+        "tag": "markdown"
+       }
+      ],
+      "padding": "6px 10px",
+      "tag": "column",
+      "vertical_spacing": "6px",
+      "weight": 1,
+      "width": "weighted"
+     }
+    ],
+    "flex_mode": "none",
+    "margin": "2px 0px",
+    "tag": "column_set"
+   },
+   {
+    "content": "<font color='grey'>1. 讲者坐在哪一排？</font>\n<font color='green'>**✓ A**</font> · 第一排",
+    "tag": "markdown"
+   },
+   {
+    "content": "<font color='grey'>这是什么</font>　前排方便讲者上台，后排靠近出口，适合晚到的听众。\n<font color='grey'>现在</font>　座位图只差最后一项，确认后就可以打印。",
+    "tag": "markdown"
+   },
+   {
+    "content": "<font color='grey'>Assistant · 09:25 · 进度在上方「会场座位安排」卡</font>",
+    "tag": "markdown",
+    "text_size": "notation"
+   }
+  ],
+  "vertical_spacing": "6px"
+ },
+ "config": {
+  "summary": {
+   "content": "🔶 要留几个机动座位？ 2A两个／2B★四个"
+  },
+  "update_multi": true
+ },
+ "header": {
+  "subtitle": {
+   "content": "Assistant · 决策 D13 · 还剩第 2 题",
+   "tag": "plain_text"
+  },
+  "template": "yellow",
+  "title": {
+   "content": "🔶 要留几个机动座位？",
+   "tag": "plain_text"
+  }
+ },
+ "schema": "2.0"
+}
