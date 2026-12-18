@@ -621,7 +621,7 @@ def render_decision(bot, t, now, named=False):
             els.append(md(f"<font color='grey'>{q['detail']}</font>"))
         els += [option_panel(o) for o in q["options"]]
     note = default_note(t, now)
-    how = f"<font color='grey'>↩ {answer_hint(still, t.get('did') if named else None)}"
+    how = f"<font color='grey'>↩ {t.get('hint') or answer_hint(still, t.get('did') if named else None)}"
     if note and now >= t["default_ts"]:
         how = f"<font color='orange'>**{note}**</font>"
     else:

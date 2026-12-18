@@ -24,7 +24,12 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 DB = Path.home() / ".config/orca/agent-session-domain.db"
-RECOMMENDED = re.compile(r"推荐|recommended", re.I)
+# only a positive marker: 「(推荐)」「（建议）」「(Recommended)」 or a star; 「不推荐」「not recommended」 never count
+RECOMMENDED = re.compile(r"[（(]\s*(?:推荐|建议|recommended)\s*[)）]|★", re.I)
+
+
+class Changed(SystemExit):
+    """The question in Orca is no longer the one on the card (new revision): the card's letters mean nothing now."""
 
 
 def db():
@@ -69,7 +74,7 @@ def parse(text, questions):
     """'1A 2B' / 'A' (one question) / 都按推荐 -> [{questionId, optionIds}] for every question; SystemExit if unclear."""
     text = text.strip()
     picks = {}
-    if re.fullmatch(r"(都|全部)?按(推荐|建议)|都行|ok|好", text, re.I):
+    if re.fullmatch(r"(都|全部)?按(推荐|建议)(来|走|办)?[。.!！]?", text):
         for i, q in enumerate(questions, 1):
             rec = [o for o in q.get("options") or [] if RECOMMENDED.search(o.get("label", ""))]
             if len(rec) != 1:
@@ -93,11 +98,14 @@ def parse(text, questions):
     return [{"questionId": questions[i - 1]["id"], "optionIds": [picks[i]]} for i in sorted(picks)]
 
 
-def answer(session, item, text, dry=False):
+def answer(session, item, text, dry=False, revision=None):
+    """revision: the one the answer was given against (the card's); a newer question in Orca is refused (Changed)."""
     found = [p for p in pending(session) if p["item"] == item]
     if not found:
         raise SystemExit("orca-answer: 这个问题已经答过或不在等待了")
     p = found[0]
+    if revision is not None and p["revision"] != revision:
+        raise Changed("问题在 Orca 里改过了")
     picks = parse(text, p["questions"])
     fields = {"itemId": item, "expectedRevision": p["revision"]}
     if p["single"]:

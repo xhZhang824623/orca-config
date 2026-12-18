@@ -18,6 +18,8 @@ answers the question in Orca through bin/orca-answer and turns the card green. Q
 Juan-Assistant's questions are Juan's, never relayed.
 Usage: needs-you-relay [--dry-run]
 """
+import contextlib
+import fcntl
 import importlib.machinery
 import importlib.util
 import json
@@ -71,8 +73,26 @@ def bot_of_session(session):
     m = re.search(r'"launchDirectory":"[^"]*/\.orca/bots/([^"/]+)"', row[0]) if row else None
     if not m:
         return None
-    keys = [k for k, folder in fp.LOG_DIRS.items() if folder == m.group(1) and k in set(BOT_KEYS.values())]
+    keys = [k for k, folder in fp.LOG_DIRS.items() if folder == m.group(1) and k in fp.BOTS
+            and not fp.BOTS[k].get("other_tenant")]
+    if len(keys) > 1:  # one bot in two tenants (CUHK-Assistant): answer where Neal talked to it last
+        keys.sort(key=last_from_neal, reverse=True)
     return keys[0] if keys else None
+
+
+def last_from_neal(key):
+    msgs = fp.dm_messages(key, time.time() - 3 * 86400) or []
+    return max((int(m.get("create_time") or 0) for m in msgs
+                if (m.get("sender") or {}).get("sender_type") == "user"), default=0)
+
+
+@contextlib.contextmanager
+def qstate_lock():
+    """The 10-minute relay and the 2-minute answer pass both rewrite orca-questions.json: one at a time."""
+    QSTATE.parent.mkdir(parents=True, exist_ok=True)
+    with open(QSTATE.with_suffix(".lock"), "w") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield
 
 
 def asked_at(item):
@@ -169,6 +189,11 @@ def card_task(bot, questions, ts):
 
 def relay_questions(done, now, dry):
     """Orca questions a bot is stopped on: one yellow card each; Neal answers by replying 「1A 2B」 (see answers())."""
+    with qstate_lock():
+        return _relay_questions(done, now, dry)
+
+
+def _relay_questions(done, now, dry):
     rc = 0
     try:
         state = json.loads(QSTATE.read_text())
@@ -187,6 +212,8 @@ def relay_questions(done, now, dry):
             continue
         bot = fp.BOTS[key]
         t = card_task(bot, p["questions"], ts)
+        if not bot["chats"]["dm"].startswith("oc_"):  # replies there cannot be read back (no user token)
+            t["hint"] = "在 Orca 里点选回答（这个对话里的回复还转不过去）"
         card = fp.render_decision(bot, t, now)
         if dry:
             print(f"[dry-run] {key} question card for {item[-12:]}:\n{json.dumps(card, ensure_ascii=False)[:600]}\n")
@@ -196,7 +223,9 @@ def relay_questions(done, now, dry):
             print(f"{key}: question card failed: {err[:200]}", file=sys.stderr)
             rc = 1
             continue
-        state[item] = {"bot": key, "session": p["session"], "msg": data.get("message_id"), "sent": now, "t": t}
+        state[item] = {"bot": key, "session": p["session"], "msg": data.get("message_id"), "sent": now, "t": t,
+                       "rev": p["revision"]}
+        save_qstate(state, now)  # at once: a crash later must not lose the card
         print(f"{key}: question card sent ({len(p['questions'])} questions)")
     if not dry:
         save_qstate(state, now)
@@ -257,14 +286,42 @@ def tell_bot(key, text):
 def answers(dry=False):
     """Run by status-truth every 2 minutes: Neal's reply under a relayed Orca question answers it in Orca.
     A question answered in Orca itself just turns its card green. Replies that are not answers are left alone."""
+    with qstate_lock():
+        return _answers(dry)
+
+
+def open_cards_in_dm(key, state):
+    """How many question cards wait in this bot's DM: relayed Orca questions, feishu-push decision cards
+    and relayed Needs-you items. With more than one, a bare 「1A」 could mean any of them."""
+    n = sum(1 for e in state.values() if e.get("bot") == key and not e.get("closed"))
+    chat = fp.BOTS[key]["chats"]["dm"]
+    for path in fp.STATE_DIR.glob(f"{key}__*.json"):
+        try:
+            o = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        n += o.get("state") == "decide" and bool(o.get("ask_msg")) and o.get("chat") == chat
+    try:
+        done = json.loads(STATE.read_text())
+        with sqlite3.connect(f"file:{ITEMS_DB}?mode=ro", uri=True, timeout=10) as db:
+            rows = db.execute("select uid, owner_bot_id from items where status = 'needs_you'").fetchall()
+        n += sum(1 for uid, bot_id in rows if BOT_KEYS.get((bot_id or "")[:8]) == key
+                 and any(k.startswith(f"{uid}:") for k in done))
+    except (OSError, ValueError, sqlite3.Error):
+        pass
+    return n
+
+
+def _answers(dry):
     now = time.time()
     try:
         state = json.loads(QSTATE.read_text())
     except (OSError, ValueError):
         return 0
     waiting = {p["item"]: p for p in oa.pending()}
+    used = {mid for e in state.values() for mid in e.get("used", [])}  # a message answers one card, once
     rc = 0
-    for item, e in state.items():
+    for item, e in list(state.items()):
         if e.get("closed"):
             continue
         if item not in waiting:
@@ -272,38 +329,68 @@ def answers(dry=False):
                 close_card(e, {}, "", now)
                 e["closed"] = now
             continue
+        crowded = None
         for m in fp.dm_messages(e["bot"], e["sent"] - 60) or []:
-            if (m.get("sender") or {}).get("sender_type") != "user" or m.get("deleted"):
+            mid = m.get("message_id")
+            if (m.get("sender") or {}).get("sender_type") != "user" or m.get("deleted") or mid in used:
                 continue
+            if m.get("reply_to") and m["reply_to"] != e.get("msg"):
+                continue  # a reply to some other card or message
             text = re.sub(r"<[^>]+>", "", m.get("content") or "").strip()
+            attempt = bool(re.fullmatch(r"(\d\s*[A-Za-z][\s,，、;；]*)+|[A-Za-z]|(都|全部)?按(推荐|建议).{0,2}", text))
+            if not attempt:
+                continue  # an ordinary message, not an answer
+            if not m.get("reply_to"):
+                crowded = open_cards_in_dm(e["bot"], state) if crowded is None else crowded
+                if crowded > 1:  # 「1A」 with several cards open: only a reply to this card counts
+                    if not dry:
+                        fp.ping(fp.BOTS[e["bot"]], mid, f"这里有 {crowded} 张问题卡在等你，长按要答的那张卡点「回复」再写")
+                    used.add(mid)
+                    e.setdefault("used", []).append(mid)
+                    continue
             try:
                 picks = oa.parse(text, waiting[item]["questions"])
             except SystemExit as err:
-                # an answer attempt with a gap ("1A 2B" for 4 questions): say what is missing, once per message
-                if re.search(r"\d\s*[A-Za-z]", text) and m.get("message_id") not in e.setdefault("told", []):
-                    if not dry:
-                        fp.ping(fp.BOTS[e["bot"]], m.get("message_id"), f"{err}，补全后再回一次（如「1A 2A 3A 4A」）")
-                        e["told"].append(m.get("message_id"))
-                continue  # an ordinary message, not an answer
+                if not dry:  # say what is missing, once per message
+                    fp.ping(fp.BOTS[e["bot"]], mid, f"{err}，补全后再回一次（如「1A 2A 3A 4A」）")
+                used.add(mid)
+                e.setdefault("used", []).append(mid)
+                continue
             letters = {i + 1: chr(ord("A") + [o["id"] for o in waiting[item]["questions"][i]["options"]].index(
                 pk["optionIds"][0])) for i, pk in enumerate(picks)}
             if dry:
                 print(f"[dry-run] would answer {item[-12:]} with {letters}")
                 break
+            used.add(mid)
+            e.setdefault("used", []).append(mid)
             try:
-                oa.answer(e["session"], item, text)
+                oa.answer(e["session"], item, text, revision=e.get("rev"))
+            except oa.Changed:
+                fp.patch(fp.BOTS[e["bot"]], e["msg"], changed_card(e, now))
+                fp.ping(fp.BOTS[e["bot"]], mid, "这个问题在 Orca 里改过了，没按旧卡回答；新卡马上发到下面")
+                del state[item]  # the next relay run sends the new version
+                break
             except SystemExit as err:
-                fp.ping(fp.BOTS[e["bot"]], m.get("message_id"), f"没能替你在 Orca 里回答：{str(err)[:60]}，请在 Orca 里点选")
+                fp.ping(fp.BOTS[e["bot"]], mid, f"没能替你在 Orca 里回答：{str(err)[:60]}，请在 Orca 里点选")
                 rc = 1
                 break
             close_card(e, letters, "你在飞书回复", now)
             tell_bot(e["bot"], text)
-            fp.ping(fp.BOTS[e["bot"]], m.get("message_id"), "✅ 已替你在 Orca 里回答，bot 接着做了")
+            fp.ping(fp.BOTS[e["bot"]], mid, "✅ 已替你在 Orca 里回答，bot 接着做了")
             e["closed"] = now
             break
     if not dry:
         save_qstate(state, now)
     return rc
+
+
+def changed_card(e, now):
+    bot = fp.BOTS[e["bot"]]
+    title = "问题改过了，看下面的新卡"
+    return {"schema": "2.0", "config": {"update_multi": True, "summary": {"content": title}},
+            "header": {"title": {"tag": "plain_text", "content": title}, "template": "grey",
+                       "subtitle": {"tag": "plain_text", "content": bot["name"]}},
+            "body": {"elements": [fp.footer(f"{bot['name']} · {time.strftime('%H:%M', time.localtime(now))}")]}}
 
 
 def main():
