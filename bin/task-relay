@@ -118,7 +118,14 @@ def check(dry):
         except OSError:
             print(f"{name}: a relay round is still running")
             continue
-        now = time.time()                      # recheck under the lock: the agent may have just come back
+        now = time.time()                      # recheck under the lock: the agent may have just come back,
+        try:                                   # or the task was marked done / removed while an earlier round ran
+            t = json.loads(f.read_text())
+        except (OSError, ValueError):
+            print(f"{name}: no longer registered, no round")
+            continue
+        if now >= t["until"]:
+            continue
         age = quiet_for(t, now)
         if age is None or age < t["stale"] or finished(t):
             print(f"{name}: came back to life, no round")

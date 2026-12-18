@@ -68,6 +68,8 @@ USER_RE = re.compile(r'"type":\s*"user"')
 FEISHU_RE = re.compile(r"\[Orca: Feishu / Lark · ([^·\]]+?) · from ([^\]]*)\][\s\S]*?<<<\n([\s\S]*?)\n>>>")
 LIMIT_RE = re.compile(r"(?:You've|You have) hit your (?:(\w+) )?limit(?: · resets ([^.\n\"]+?))?(?:\.|\"|\\n| ·|$)")
 DRY_RUN = False
+# never a bare "orca": outside Orca's terminals that is the GNOME screen reader (/usr/bin/orca)
+ORCA_CLI = str(Path.home() / ".config/orca/linux-orca-cli-shim/orca")
 
 
 def fp():
@@ -303,7 +305,7 @@ def wake(name, subject, body):
         print(f"[dry-run] {subject} -> {name}: {body}")
         return True
     try:
-        r = subprocess.run(["orca", "orchestration", "send", "--to", f"bot:{name}", "--type", "status",
+        r = subprocess.run([ORCA_CLI, "orchestration", "send", "--to", f"bot:{name}", "--type", "status",
                             "--subject", subject, "--body", body], capture_output=True, text=True, timeout=60)
     except (OSError, subprocess.SubprocessError) as e:
         print(f"{name}: wake failed: {e}", file=sys.stderr)
@@ -466,32 +468,46 @@ def main():
                   "--title", "额度切换：已切回 Fable" if want == "fable" else f"额度切换：bot 改用 {SHORT[want]}",
                   "--text", text])
 
-    # every refused turn is continued on the new model: one wake per bot session, remembered so a crash or a
-    # failed wake neither repeats nor loses it (retried up to 3 runs; a bot whose model change failed waits too)
+    # every refused turn is continued on the new model: one wake per bot session. The whole outstanding queue is
+    # saved before the first wake (a crash loses nothing), each wake is marked pending first, and a pending wake
+    # found after a crash counts as delivered when the bot's Orca journal moved after it (no second wake)
     new_tier = tier if failed and want != tier else want
     st = {"tier": new_tier, "why": why, "until": until, "scanned": now, "at": now,
           "model": OPUS if new_tier != "fable" else FABLE,
-          "resumed": {k: v for k, v in (state.get("resumed") or {}).items() if now - v < 7 * 86400},
-          "retry": []}
-    todo = (state.get("retry") or []) + hits
-    names = {b["folder"]: b["name"] for b in bots()} if (todo or handed) else {}
-    seen = set()
-    for h in sorted(todo, key=lambda x: x["at"], reverse=True):  # a session's latest refusal says what it was doing
+          "resumed": {k: v for k, v in (state.get("resumed") or {}).items() if now - v < 7 * 86400}}
+    names = {b["folder"]: b["name"] for b in bots()} if ((state.get("retry") or hits) or handed) else {}
+    queue, seen = [], set()
+    for h in sorted((state.get("retry") or []) + hits, key=lambda x: x["at"], reverse=True):
         rid = f"{h['session']}:{h['at']}"
-        name = names.get(h["folder"])
-        if h["session"] in seen or rid in st["resumed"] or not name:
-            continue
+        if h["session"] in seen or rid in st["resumed"] or not names.get(h["folder"]):
+            continue  # a session's latest refusal says what it was doing
         seen.add(h["session"])
+        queue.append(h)
+    st["retry"] = queue
+    save_state(st)
+    for h in list(queue):
+        rid, name = f"{h['session']}:{h['at']}", names[h["folder"]]
+        if h.get("pending"):
+            act = fp_mod().orca_activity(push_key(name) or "", now) if push_key(name) else None
+            if act and act["ts"] > h["pending"]:
+                st["resumed"][rid] = h["pending"]
+                queue.remove(h)
+                save_state(st)
+                continue
+            h.pop("pending")
         if name in failed:
-            st["retry"].append(h)
-            continue
+            continue  # its model change failed: resumed on a later run, after the change worked
+        h["pending"] = now
+        save_state(st)
         note = handover_text(*handed.pop(name)) if name in handed else ""
         if resume_after_refusal(h, name, new_tier, note):
             st["resumed"][rid] = now
+            queue.remove(h)
         else:
+            h.pop("pending", None)
             h["tries"] = h.get("tries", 0) + 1
-            if h["tries"] < 3:
-                st["retry"].append(h)
+            if h["tries"] >= 3:
+                queue.remove(h)
         save_state(st)
     for name, (old, new, why_) in handed.items():  # moved bots with no refused turn: the hand-over alone
         wake(name, "模型切换交接", handover_text(old, new, why_) + "不用回复这条。")

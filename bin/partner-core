@@ -337,6 +337,7 @@ def apply_changes(ref, devices=False):
         seen = {}
     if seen.get("sha") != sha:
         raise SystemExit("GitHub 上的版本和你上次看的不一样（或还没看过），未合并。请先运行 partner-core review 再决定。")
+    ref = sha  # from here on the exact reviewed commit, never the branch name (a fetch could move it)
     links = incoming_links(CORE, ref)
     if links:
         raise SystemExit("未合并：这些文件是符号链接，核心仓库只收普通文件：" + "、".join(links))
@@ -430,16 +431,22 @@ def deploy(dry, deleted=(), only=None, base=None):
             if f.is_file():
                 plan.append((f, BOTS / a.name / "skills" / f.relative_to(a / "skills")))
         links = (a / "skills.txt").read_text().splitlines() if (a / "skills.txt").exists() else []
+        if only is not None and f"assistants/{a.name}/skills.txt" not in only:
+            links = []  # after a merge: shared-skill links only when the merge changed this list
         for ln in links:
             if ln.startswith("#") or "\t" not in ln:
                 continue
             name, target = ln.split("\t", 1)
+            dest = Path(target.replace("~", str(HOME), 1))
+            if not re.fullmatch(r"[\w][\w.-]*", name) or ".." in Path(target).parts or HOME not in dest.parents:
+                print(f"skip  link {name!r} -> {target}: not a plain skill name, or points outside the home folder")
+                continue
             link = BOTS / a.name / "skills" / name
             if not link.is_symlink() and not link.exists():
                 print(f"link  {link} -> {target}")
                 if not dry:
                     link.parent.mkdir(parents=True, exist_ok=True)
-                    link.symlink_to(Path(target.replace("~", str(HOME), 1)))
+                    link.symlink_to(dest)
     rel_of = {v: k for k, v in FILES.items()}
     for src, live in plan:
         if only is not None:

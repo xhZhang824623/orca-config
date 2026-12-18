@@ -336,8 +336,9 @@ def working(t, now):
     return bool(t.get("alive_ts") and now - t["alive_ts"] < ALIVE_FRESH)
 
 
-def dm_messages(bot_key, since, until=None):
-    """Messages in the bot's DM with Neal since `since` (epoch), oldest first, read as Neal.
+def dm_messages(bot_key, since, until=None, newest_first=False):
+    """Messages in the bot's DM with Neal since `since` (epoch), oldest first (newest_first: the latest 50), read
+    as Neal. create_time is minute text ("2026-12-18 21:16"); message_position orders a chat exactly.
     None when the DM cannot be listed (a user-id DM, or lark-cli failed): callers then act as if nothing was seen."""
     bot = BOTS[bot_key]
     chat = bot["chats"]["dm"]
@@ -346,7 +347,7 @@ def dm_messages(bot_key, since, until=None):
     from datetime import datetime
     iso = lambda ts: datetime.fromtimestamp(ts).astimezone().isoformat(timespec="seconds")
     cmd = ["im", "+chat-messages-list", "--as", "user", "--chat-id", chat, "--start", iso(since),
-           "--order", "asc", "--page-size", "50"] + (["--end", iso(until)] if until else [])
+           "--order", "desc" if newest_first else "asc", "--page-size", "50"] + (["--end", iso(until)] if until else [])
     if bot.get("user_profile"):
         cmd = ["--profile", bot["user_profile"]] + cmd
     data, err = lark(cmd)
@@ -370,6 +371,17 @@ def note_event(kind, bot_key, text, now=None):
             f.write(line + "\n")
     except OSError:
         pass
+
+
+def msg_time(m):
+    """Epoch of a listed message (minute precision); 0 when unreadable."""
+    raw = str(m.get("create_time") or "")
+    if raw.isdigit():
+        return int(raw) / (1000 if len(raw) > 11 else 1)
+    try:
+        return time.mktime(time.strptime(raw, "%Y-%m-%d %H:%M"))
+    except ValueError:
+        return 0
 
 
 def quiet_now(now):
@@ -1442,9 +1454,13 @@ def reap():
             # the card is redrawn when its look changes (working → stuck, asking → working …); only "maybe stuck"
             # rings, once per lateness: a card that was silently orange still rings when the bot then stops
             look = late_look(t, now)
-            if t.get("overdue_pinged") and not t.get("overdue_look"):  # flagged before looks were recorded
-                t["overdue_look"], t["overdue_rang"] = look[3], t["overdue_pinged"]
+            if t.get("overdue_pinged") and not t.get("overdue_look"):
+                # flagged before looks were recorded: whether it rang is unknown, so it does not ring again, but
+                # the card is redrawn (silently) so it shows how it looks now
                 if not DRY_RUN:
+                    t["overdue_rang"] = t["overdue_pinged"]
+                    if publish(bot, t, now, path):
+                        t["overdue_look"] = look[3]
                     save(path, t)
                 continue
             if t.get("overdue_pinged") and look[3] == t.get("overdue_look"):
