@@ -1,0 +1,181 @@
+#!/usr/bin/python3
+"""Company-world memory of the partner: the Feishu Base 「伙伴记忆（公司）」 (wiki: 我的文档库 / AgentGenerated /
+Private / CSR). Company knowledge stays on company platforms; this is where DigitalSurgery, TeleSurgery and the
+Assistant (for CSR matters) keep what they learn, so a new task never needs Neal to re-explain the background.
+
+Two tables:
+  记忆  one fact per row: 事实, 种类 (关于你 / 关于事 / 教训 / 进行中), 项目, 来源, 记下的日期, 谁写的, 状态, 为什么过时
+  决定  one decision per row: 决定, 项目, 日期, 为什么, 谁定的, 来源, 谁记的, 状态
+Rows are never deleted: an outdated one is marked 已过时 / 已推翻 with the reason.
+
+  company-memory search <关键词>… [--project 数字外科|远程手术|CSR 通用] [--all]
+        before starting anything new: valid memories and decisions that mention any keyword
+  company-memory add --by ds|tele|assistant|neal --kind 关于你|关于事|教训|进行中 --project P --fact "…" [--source "…"]
+  company-memory decide --by … --project P --what "…" --why "…" [--who Neal] [--source "…"]
+  company-memory outdated <record_id> --why "…" [--table 记忆|决定]
+  company-memory recent [--days 1]      what was written lately (for the evening check and the brief)
+Restricted Feishu docs: put only the link in 来源, never their content.
+"""
+import argparse
+import json
+import os
+import subprocess
+import sys
+import time
+
+BASE = "Q7TlbPvEaa4O1SsKNFIclodsnVe"
+URL = "https://cornerstone.feishu.cn/wiki/DPnhw3iPSiuRbPkmvx7c9aFynbb"
+CLI = "/home/nealzhang/.nvm/versions/node/v20.20.1/bin/lark-cli"
+WHO = {"ds": "DigitalSurgery", "tele": "TeleSurgery", "assistant": "Assistant", "neal": "Neal"}
+PROJECTS = ("数字外科", "远程手术", "CSR 通用")
+KINDS = ("关于你", "关于事", "教训", "进行中")
+ENV = dict(os.environ, LARKSUITE_CLI_NO_UPDATE_NOTIFIER="1", LARKSUITE_CLI_NO_SKILLS_NOTIFIER="1")
+
+
+def cli(*args):
+    r = subprocess.run([CLI, "base", *args, "--base-token", BASE, "--as", "user"], env=ENV,
+                       capture_output=True, text=True, timeout=60)
+    try:
+        d = json.loads(r.stdout)
+    except ValueError:
+        sys.exit(f"company-memory: lark-cli failed: {(r.stderr or r.stdout).strip()[:400]}")
+    if not d.get("ok"):
+        sys.exit(f"company-memory: {json.dumps(d.get('error', d), ensure_ascii=False)[:400]}")
+    return d["data"]
+
+
+def rows(table, keyword, field):
+    d = cli("+record-search", "--table-id", table, "--keyword", keyword, "--search-field", field,
+            "--format", "json", "--limit", "50")
+    names = d.get("fields", [])
+    for rid, vals in zip(d.get("record_id_list", []), d.get("data", [])):
+        rec = {"id": rid}
+        for n, v in zip(names, vals):
+            rec[n] = v[0] if isinstance(v, list) and len(v) == 1 else v
+        yield rec
+
+
+def today():
+    return time.strftime("%Y-%m-%d 00:00:00")
+
+
+def day(v):
+    return (v or "")[:10]
+
+
+def cmd_search(a):
+    seen, out = set(), []
+    for kw in a.keywords:
+        for table, field, text in (("记忆", "事实", "事实"), ("决定", "决定", "决定")):
+            for r in rows(table, kw, field):
+                if r["id"] in seen:
+                    continue
+                seen.add(r["id"])
+                if a.project and r.get("项目") != a.project:
+                    continue
+                if not a.all and r.get("状态") not in (None, "有效"):
+                    continue
+                tag = r.get("种类") if table == "记忆" else "决定"
+                date = day(r.get("记下的日期") or r.get("日期"))
+                extra = f"；为什么：{r['为什么']}" if table == "决定" and r.get("为什么") else ""
+                src = f"（来源：{r['来源']}）" if r.get("来源") else ""
+                old = f"  [{r.get('状态')}：{r.get('为什么过时') or ''}]" if r.get("状态") not in (None, "有效") else ""
+                out.append((date, f"- {date} [{r.get('项目') or '?'}·{tag}] {r[text]}{extra}{src}{old}  ({r['id']})"))
+    if not out:
+        print(f"没有找到和「{'、'.join(a.keywords)}」有关的公司记忆。新背景要问 Neal 时，问完记得 add。")
+        return
+    for _, line in sorted(out, reverse=True):
+        print(line)
+
+
+def same_exists(table, field, text):
+    probe = text[:30]
+    return any((r.get(field) or "").strip() == text.strip() for r in rows(table, probe, field))
+
+
+def cmd_add(a):
+    if same_exists("记忆", "事实", a.fact):
+        print("已经有一模一样的一条，没再写。")
+        return
+    rec = {"事实": a.fact, "种类": a.kind, "项目": a.project, "来源": a.source or "", "记下的日期": today(),
+           "谁写的": WHO[a.by]}
+    d = cli("+record-upsert", "--table-id", "记忆", "--json", json.dumps(rec, ensure_ascii=False))
+    print("记下了", d["record"]["record_id_list"][0])
+
+
+def cmd_decide(a):
+    if same_exists("决定", "决定", a.what):
+        print("已经有一模一样的决定，没再写。")
+        return
+    rec = {"决定": a.what, "项目": a.project, "日期": today(), "为什么": a.why, "谁定的": a.who,
+           "来源": a.source or "", "谁记的": WHO[a.by]}
+    d = cli("+record-upsert", "--table-id", "决定", "--json", json.dumps(rec, ensure_ascii=False))
+    print("记下了", d["record"]["record_id_list"][0])
+
+
+def cmd_outdated(a):
+    if a.table == "记忆":
+        patch = {"状态": "已过时", "为什么过时": a.why}
+    else:
+        patch = {"状态": "已推翻", "为什么": a.why}
+    cli("+record-upsert", "--table-id", a.table, "--record-id", a.record_id,
+        "--json", json.dumps(patch, ensure_ascii=False))
+    print("已标记", a.record_id)
+
+
+def cmd_recent(a):
+    since = time.time() - a.days * 86400
+    n = 0
+    for table, text, date_f in (("记忆", "事实", "记下的日期"), ("决定", "决定", "日期")):
+        d = cli("+record-list", "--table-id", table, "--format", "json", "--limit", "200")
+        names = d.get("fields", [])
+        for vals in d.get("data", []):
+            r = {k: (v[0] if isinstance(v, list) and len(v) == 1 else v) for k, v in zip(names, vals)}
+            ts = r.get(date_f) or ""
+            try:
+                t = time.mktime(time.strptime(ts[:10], "%Y-%m-%d"))
+            except ValueError:
+                continue
+            if t >= since - 86400 + 1:
+                n += 1
+                print(f"- {ts[:10]} [{r.get('项目')}·{table}] {r.get(text)}")
+    print(f"共 {n} 条。表在：{URL}")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("search")
+    s.add_argument("keywords", nargs="+")
+    s.add_argument("--project", choices=PROJECTS)
+    s.add_argument("--all", action="store_true", help="include outdated rows")
+    s.set_defaults(fn=cmd_search)
+    s = sub.add_parser("add")
+    s.add_argument("--by", choices=WHO, required=True)
+    s.add_argument("--kind", choices=KINDS, required=True)
+    s.add_argument("--project", choices=PROJECTS, required=True)
+    s.add_argument("--fact", required=True)
+    s.add_argument("--source")
+    s.set_defaults(fn=cmd_add)
+    s = sub.add_parser("decide")
+    s.add_argument("--by", choices=WHO, required=True)
+    s.add_argument("--project", choices=PROJECTS, required=True)
+    s.add_argument("--what", required=True)
+    s.add_argument("--why", required=True)
+    s.add_argument("--who", default="Neal")
+    s.add_argument("--source")
+    s.set_defaults(fn=cmd_decide)
+    s = sub.add_parser("outdated")
+    s.add_argument("record_id")
+    s.add_argument("--why", required=True)
+    s.add_argument("--table", choices=("记忆", "决定"), default="记忆")
+    s.set_defaults(fn=cmd_outdated)
+    s = sub.add_parser("recent")
+    s.add_argument("--days", type=int, default=1)
+    s.set_defaults(fn=cmd_recent)
+    a = ap.parse_args()
+    a.fn(a)
+
+
+if __name__ == "__main__":
+    main()
