@@ -9,12 +9,15 @@ up again when it is back, because the journal is the state, not anyone's memory.
 
 Usage:
   task-relay add NAME --journal FILE --brief FILE --cwd DIR --until HH:MM|EPOCH [--stale 25m] [--add-dir DIR]…
+                 [--watch FILE]…    also count writes to these as "still working" (e.g. the agent's own transcript)
   task-relay list
+  task-relay done NAME             the task is finished: no more relay rounds (a journal line 'TASK COMPLETE' does the same)
   task-relay remove NAME
   task-relay check [--dry-run]     # task-relay.timer, every 10 minutes
 Rules for the agents: append to the journal at least every --stale minutes while working; the brief must say
 what may and may not be done (Codex runs with workspace-write in --cwd plus the --add-dir folders, no network
-sends unless the brief allows them). A relay round appends '### … (Codex, HH:MM)' to the journal.
+sends unless the brief allows them). A relay round appends '### … (Codex, HH:MM)' to the journal. While a round
+runs, STATE/NAME.relaying exists: an agent coming back checks it before touching the work.
 """
 import fcntl
 import json
@@ -28,6 +31,8 @@ from pathlib import Path
 STATE = Path.home() / ".local/state/task-relay"
 AGENT = os.environ.get("TASK_RELAY_AGENT", "/home/nealzhang/.nvm/versions/node/v20.20.1/bin/codex")
 ROUND_MAX = 50 * 60
+RUN_BUDGET = 52 * 60      # one `check` (all tasks together) stays inside the unit's 55-minute TimeoutStartSec
+DONE_MARK = "TASK COMPLETE"
 
 
 def parse_time(raw, now):
@@ -63,23 +68,49 @@ def tasks():
     return out
 
 
+def quiet_for(t, now):
+    """Seconds since the journal or any watched file was last written; None when the journal is missing."""
+    try:
+        last = Path(t["journal"]).stat().st_mtime
+    except OSError:
+        return None
+    for w in t.get("watch") or []:
+        try:
+            last = max(last, Path(w).stat().st_mtime)
+        except OSError:
+            pass
+    return now - last
+
+
+def finished(t):
+    try:
+        with open(t["journal"], "rb") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - 4096))
+            return DONE_MARK in f.read().decode(errors="ignore")
+    except OSError:
+        return False
+
+
 def check(dry):
-    now = time.time()
+    start = time.time()
     for f, t in tasks():
-        name = f.stem
-        if now >= t["until"]:
-            print(f"{name}: past its end time, removed")
+        name, now = f.stem, time.time()
+        if now >= t["until"] or finished(t):
+            print(f"{name}: {'finished' if now < t['until'] else 'past its end time'}, removed")
             if not dry:
                 f.unlink(missing_ok=True)
             continue
-        journal = Path(t["journal"])
-        try:
-            age = now - journal.stat().st_mtime
-        except OSError:
-            print(f"{name}: journal missing ({journal})", file=sys.stderr)
+        age = quiet_for(t, now)
+        if age is None:
+            print(f"{name}: journal missing ({t['journal']})", file=sys.stderr)
             continue
         if age < t["stale"]:
-            print(f"{name}: journal fresh ({int(age)}s), the agent is working")
+            print(f"{name}: fresh ({int(age)}s), the agent is working")
+            continue
+        left = RUN_BUDGET - (now - start)
+        if left < 5 * 60:
+            print(f"{name}: stale, but this run's time is used up; next run")
             continue
         lock = open(STATE / f"{name}.lock", "w")
         try:
@@ -87,27 +118,38 @@ def check(dry):
         except OSError:
             print(f"{name}: a relay round is still running")
             continue
+        now = time.time()                      # recheck under the lock: the agent may have just come back
+        age = quiet_for(t, now)
+        if age is None or age < t["stale"] or finished(t):
+            print(f"{name}: came back to life, no round")
+            continue
         stamp = time.strftime("%H:%M")
         prompt = (f"Read {t['brief']} and {t['journal']}. The agent that was doing this task has gone quiet "
                   f"({int(age // 60)} minutes without a journal entry). Do exactly ONE round of the task as the brief "
                   f"describes, following every rule in it, then append your entry to {t['journal']} starting with "
-                  f"'### Relay round (Codex, {stamp})'. If the task is complete, write that in the journal and stop.")
+                  f"'### Relay round (Codex, {stamp})'. If the whole task is complete, end your entry with a line "
+                  f"'{DONE_MARK}'. Never undo or redo work the journal records as done.")
         cmd = [AGENT, "exec", "-C", t["cwd"], "-s", "workspace-write"]
         for d in t.get("add_dirs") or []:
             cmd += ["--add-dir", d]
         cmd += ["-o", str(STATE / f"{name}-last.txt"), prompt]
         if dry:
-            print(f"[dry-run] {name}: journal stale ({int(age)}s): would run {' '.join(cmd[:4])} …")
+            print(f"[dry-run] {name}: quiet {int(age)}s: would run {' '.join(cmd[:4])} …")
             continue
-        with journal.open("a") as j:
-            j.write(f"\n{stamp} task-relay: journal quiet for {int(age // 60)} min, Codex takes one round\n")
-        timeout = max(60, min(ROUND_MAX, t["until"] - now))
+        timeout = max(60, min(ROUND_MAX, t["until"] - now, left - 60))
+        marker = STATE / f"{name}.relaying"
+        marker.write_text(json.dumps({"since": now, "pid": os.getpid(), "timeout": timeout}))
+        with open(t["journal"], "a") as j:
+            j.write(f"\n{stamp} task-relay: quiet for {int(age // 60)} min, Codex takes one round "
+                    f"(marker {marker}; at most {int(timeout // 60)} min)\n")
         try:
             r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
             result = f"exit {r.returncode}"
         except subprocess.TimeoutExpired:
             result = "timed out"
-        with journal.open("a") as j:
+        finally:
+            marker.unlink(missing_ok=True)
+        with open(t["journal"], "a") as j:
             j.write(f"{time.strftime('%H:%M')} task-relay: Codex round finished ({result})\n")
         print(f"{name}: relay round {result}")
     return 0
@@ -128,10 +170,15 @@ def main():
         t = {"journal": str(Path(need["--journal"]).resolve()), "brief": str(Path(need["--brief"]).resolve()),
              "cwd": str(Path(need["--cwd"]).resolve()), "until": parse_time(need["--until"], now),
              "stale": parse_span(opt(a, "--stale", "25m")), "add_dirs": opt(a, "--add-dir", many=True),
+             "watch": [str(Path(w).resolve()) for w in opt(a, "--watch", many=True)],
              "added": now}
         (STATE / f"{a[1]}.json").write_text(json.dumps(t, ensure_ascii=False, indent=1))
         print(f"{a[1]}: relayed until {time.strftime('%m-%d %H:%M', time.localtime(t['until']))}, "
               f"stale after {t['stale'] // 60} min")
+        return 0
+    if cmd == "done" and len(a) > 1:
+        (STATE / f"{a[1]}.json").unlink(missing_ok=True)
+        print(f"{a[1]}: finished, no more relay rounds")
         return 0
     if cmd == "remove" and len(a) > 1:
         (STATE / f"{a[1]}.json").unlink(missing_ok=True)
