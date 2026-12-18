@@ -120,3 +120,12 @@ crontab：目前只有一条一次性的飞书提醒脚本，与 Orca 无关。
 - [ ] `systemctl --user list-timers` 里上面 5 个 timer 都在
 - [ ] `bin/slot-lease status` 正常
 - [ ] 第二天早上收到早报
+
+## 机密（age 加密，跟着核心仓库走）
+
+所有 bot 的飞书 App Secret（含 Juan-Assistant）和 Mail-Assistant 的登录文件，加密存在私有仓库 `partner-core` 的 `secrets/secrets.json.age`，每晚 23:30 有变化就重新加密。新机器：
+
+1. 装 age（GitHub 发布页的静态程序放进 `~/.local/bin`，核对 sha256），`git clone git@github.com:xhZhang824623/partner-core.git ~/partner`。
+2. `bin/partner-secrets init`：生成这台机器的钥匙，打印一条 `add-device` 命令。
+3. 在一台已信任的机器上运行那条命令（批准），推送；或者没有旧机器时，用 Bitwarden 里的「伙伴机密恢复钥匙」：存成 `~/.config/partner/age/device.key`（600），解开后再 `add-device` 新机器的公钥、删掉恢复钥匙文件。
+4. `git pull` 后 `bin/partner-secrets restore`：写回 Mail-Assistant 的登录文件、补上缺的 lark-cli bot profile。Orca 里每个 bot 的飞书应用要在 Orca 设置里重新关联（appId 见 orca-backup 的 `orca/bots.json`）。

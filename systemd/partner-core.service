@@ -4,4 +4,5 @@ After=network-online.target
 
 [Service]
 Type=oneshot
+ExecStartPre=-/usr/bin/python3 /home/nealzhang/orca/projects/Orca环境搭建/bin/partner-secrets collect
 ExecStart=/usr/bin/python3 /home/nealzhang/orca/projects/Orca环境搭建/bin/partner-core sync

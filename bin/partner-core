@@ -6,6 +6,7 @@ The core repo holds what makes the partner *this* partner, independent of the to
   rules/         global rules for every agent (Claude Code, Codex, the Dropbox entry files)
   assistants/    one folder per Orca assistant, Juan-Assistant included like every other:
                    SOUL.md, its own skills (real folders), and skills.txt for shared skills it links to
+  secrets/       age-encrypted machine secrets + who may open them (owned by bin/partner-secrets)
   CHANGELOG.md   one line per sync that changed something
 
 Phase 1 (now): the live files are still where people and bots edit, so `sync` copies live -> repo and commits
@@ -13,7 +14,7 @@ every change, so nothing is lost and every change is versioned. Phase 2 flips th
 with approval); the MAP below is the single list both directions use.
 
 Memory is NOT here: it lives per world (Dropbox for personal/study/family, Feishu for company).
-Secrets are NOT here in plain text; the age-encrypted file comes in the next step.
+Secrets are NOT here in plain text: only the age-encrypted file in secrets/.
 
 Usage:
   partner-core sync [--no-push]   copy live -> repo, commit, push to GitHub, refresh the Dropbox read-only copy
@@ -85,7 +86,7 @@ def build(dst):
 
 def tracked_tree():
     """Paths sync owns: everything except CHANGELOG.md, README.md and .git."""
-    keep = {"CHANGELOG.md", "README.md", ".gitignore"}
+    keep = {"CHANGELOG.md", "README.md", ".gitignore", "secrets"}  # secrets/: partner-secrets owns it
     return [p for p in CORE.iterdir() if p.name not in keep and p.name != ".git"]
 
 
@@ -158,6 +159,9 @@ def sync(push=True):
             f.write(f"- {stamp} 在仓库外改动，已收进来：{shown}\n")
         git("add", "-A")
         git("commit", "-q", "-m", f"sync: live edits ({len(changed)})\n\n" + "\n".join(changed))
+    if git("status", "--porcelain", "secrets", check=False).strip():
+        git("add", "-A", "secrets")
+        git("commit", "-q", "-m", "secrets: re-encrypted (values never in plain text)")
     if push and git("remote", check=False).strip():
         git("push", "-q", "origin", "HEAD")
     export_dropbox()

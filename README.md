@@ -12,6 +12,7 @@
 | `bin/feishu-push` | bot 推送飞书卡片，只用中文、说人话（脚本拦英文、超长和只写编号的标题）。`--task` 开一张实时进度卡并原地更新（改卡不响铃）；需要拍板时 `--ask/--about/--now/--option` 单独发一张黄色决策卡到对话底部，卡头就是问题、每个 bot 固定编号 D12，锁屏预览带问题和选项；`--decided` 接受「A」「1A 2B」「D12 A」「都按建议」。完成默认静默，`--notify --headline --you` 发结果卡，失败自动发红色结果卡。`--pending` 给所有待定问题编号 #1 #2，`--answer '#1 A'` 在早报里代答并叫醒 bot；`--recent` 列 24 小时内的结果。免打扰 23:00–08:30 新卡压到 08:30 再发（`--urgent` 例外）。没回复默认等着，`--default` 只用于 `config/feishu-defaults.json` 里预先授权的动作，到点由定时任务叫醒 bot。`--demo` 用单独的状态目录发演示卡。systemd 定时任务 `feishu-push-reap` 每 10 分钟：发出压着的卡、叫醒到点的默认、把超时的卡标红 |
 | `config/feishu-defaults.json` | Neal 预先授权的「没回复就按默认做」的动作（只放可撤回的）；空表示 bot 一律等回复 |
 | `bin/partner-core` | 每晚 23:30（`partner-core.timer`）把各助手的 SOUL 和自带技能、Neal 的画像偏好、全局规则从原处收进私有仓库 `~/partner`（GitHub `partner-core`），每处改动都提交；推到 GitHub，刷新 Dropbox 里的只读副本。`drift` 只看不改；`status` 给早报一句话。Juan-Assistant 和其他助手一样收 |
+| `bin/partner-secrets` | 机器机密（所有 bot 的飞书 App Secret 含 Juan 的、Mail-Assistant 登录文件）用 age 加密进 `~/partner/secrets/`；每台设备一把钥匙，加设备要在已信任设备上批准，另有一把只在 Bitwarden 的恢复钥匙。每晚随 `partner-core.timer` 有变化就重新加密；`check` 只核对不显示值；`restore` 用于新机器 |
 | `bin/backup-orca` | 每晚（`orca-snapshot.timer`）把 bot 的说明/记忆/skill、Orca 的 bot 设置和定时任务、全部 systemd 用户单元、邮箱助手代码备份到私有仓库 `orca-backup` 并推送；Juan 的 bot 只备份 SOUL |
 | `bin/needs-you-relay` | 兜底：Orca 里「Needs you」的问题如果 3 分钟内没有对应的飞书决策卡，就用那个 bot 的飞书应用把问题发到 Neal 私聊（每个问题一次，免打扰时段等到 08:30；Juan-Assistant 不转）。由 `feishu-push-reap.service` 每 10 分钟跑 |
 | `bin/feishu-media` | Orca 的飞书入口只转文字：bot 用它取 Neal 最近发来的图片和文件（用 bot 自己的飞书应用下载到 `/tmp/feishu-media/<bot>/`，输出本地路径） |
