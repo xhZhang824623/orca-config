@@ -34,8 +34,14 @@ TRIGGER = 2          # outages in the window that make the industrial PC worth i
 SLOW_MIN = 10        # an outage counts only if it lasted longer than this
 
 
+class JournalError(Exception):
+    pass
+
+
 def j(args):
     r = subprocess.run(["journalctl", "--no-pager"] + args, capture_output=True, text=True)
+    if r.returncode not in (0, 1):        # 1 = no entries; anything else: the evidence is unavailable
+        raise JournalError(r.stderr.strip()[:200])
     return r.stdout
 
 
@@ -61,9 +67,15 @@ def scan(days):
         nxt = bl[i + 1] if i + 1 < len(bl) else None
         # boot end: only for finished boots
         if nxt:
-            tail = j(["-b", bid, "-n", "300", "-o", "cat"])
-            # logind records a requested reboot/power-off even when the final targets never reach the disk
-            logind = j(["-b", bid, "-u", "systemd-logind", "-n", "20", "-o", "json", "--output-fields=MESSAGE,__REALTIME_TIMESTAMP"])
+            try:
+                tail = j(["-b", bid, "-n", "300", "-o", "cat"])
+                # logind records a requested reboot/power-off even when the final targets never reach the disk
+                logind = j(["-b", bid, "-u", "systemd-logind", "-n", "20", "-o", "json",
+                            "--output-fields=MESSAGE,__REALTIME_TIMESTAMP"])
+            except JournalError as e:      # keep whatever was recorded before; never reclassify blind
+                print(f"outage-ledger: boot {bid[:8]}: journal unavailable ({e}); kept the earlier record")
+                tail = logind = None
+        if nxt and tail is not None:
             asked = any(re.search(r"System is (rebooting|powering down)|system will (reboot|power ?off) now", str(json.loads(l).get("MESSAGE", "")))
                         and last - int(json.loads(l)["__REALTIME_TIMESTAMP"]) < 15 * 60e6
                         for l in logind.splitlines() if l.strip().startswith("{"))
@@ -73,7 +85,12 @@ def scan(days):
                           "at": fmt(last), "ts": last / 1e6, "gap_min": round(gap, 1),
                           "next_boot": fmt(nxt["first_entry"])})
         # kernel OOM kills in this boot
-        for line in j(["-k", "-b", bid, "-o", "json", "--output-fields=MESSAGE,__REALTIME_TIMESTAMP"]).splitlines():
+        try:
+            klog = j(["-k", "-b", bid, "-o", "json", "--output-fields=MESSAGE,__REALTIME_TIMESTAMP"])
+        except JournalError as e:
+            print(f"outage-ledger: boot {bid[:8]}: kernel log unavailable ({e})")
+            klog = ""
+        for line in klog.splitlines():
             try:
                 e = json.loads(line)
             except json.JSONDecodeError:
@@ -87,7 +104,11 @@ def scan(days):
             found.append({"key": f"oom:{bid}:{m.group(1) if m else ts}", "kind": kind, "at": fmt(ts), "ts": ts / 1e6,
                           "process": m.group(2) if m else "?", "rss_mb": int(m.group(3)) >> 10 if m else None})
     # UPS (NUT upsmon logs "on battery")
-    for line in j(["--since", f"-{days}d", "-t", "upsmon", "-o", "json", "--output-fields=MESSAGE,__REALTIME_TIMESTAMP"]).splitlines():
+    try:
+        ups = j(["--since", f"-{days}d", "-t", "upsmon", "-o", "json", "--output-fields=MESSAGE,__REALTIME_TIMESTAMP"])
+    except JournalError:
+        ups = ""
+    for line in ups.splitlines():
         try:
             e = json.loads(line)
         except json.JSONDecodeError:
@@ -132,14 +153,17 @@ def summary(days):
         cut = time.mktime(time.strptime(start, "%Y-%m-%d"))
         ev = [e for e in ev if e["ts"] >= cut]
     abrupt = [e for e in ev if e["kind"] == "abrupt_end" and not power_cut(e, ev)]
+    slow_abrupt = [e for e in abrupt if e.get("gap_min", 0) > SLOW_MIN]
     power = [e for e in ev if e["kind"] == "abrupt_end" and power_cut(e, ev)]
     slow_reboots = [e for e in ev if e["kind"] == "reboot" and e.get("gap_min", 0) > SLOW_MIN]
     reboots = [e for e in ev if e["kind"] == "reboot"]
     goom = [e for e in ev if e["kind"] == "global_oom"]
     coom = [e for e in ev if e["kind"] == "contained_oom"]
-    count = len(abrupt) + len(slow_reboots) + len(goom)
-    parts = [f"没走关机流程就断 {len(abrupt)} 次", f"重启 {len(reboots)} 次（其中停超过 {SLOW_MIN} 分钟的 {len(slow_reboots)} 次）",
-             f"整机内存不足 {len(goom)} 次"]
+    # the trigger counts only outages that did not recover within SLOW_MIN; OOM kills are reported, not counted
+    count = len(slow_abrupt) + len(slow_reboots)
+    parts = [f"没走关机流程就断 {len(abrupt)} 次（其中停超过 {SLOW_MIN} 分钟的 {len(slow_abrupt)} 次）",
+             f"重启 {len(reboots)} 次（其中停超过 {SLOW_MIN} 分钟的 {len(slow_reboots)} 次）",
+             f"整机内存不足 {len(goom)} 次（不计入触发）"]
     if power:
         parts.append(f"停电 {len(power)} 次（不算）")
     if coom:

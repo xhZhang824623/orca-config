@@ -83,7 +83,10 @@ def targets():
 
 def plan(unit, path, want):
     """Return the props that differ from what the cgroup has now, minus unsafe ones."""
-    cur = int(read(path, "memory.current") or 0)
+    raw = read(path, "memory.current")
+    if raw is None:                       # cannot see usage: never lower a ceiling blind
+        return {}, {"all": "memory.current unreadable"}, 0
+    cur = int(raw)
     todo, skipped = {}, {}
     for k, v in want.items():
         have = read(path, FILES[k])
@@ -133,22 +136,35 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--status", action="store_true")
-    ap.add_argument("--revert", action="store_true", help="drop every runtime limit this tool set")
+    ap.add_argument("--revert", action="store_true",
+                    help="drop the runtime limits (stop mem-guard.timer first, or it puts them back within 30 s)")
     a = ap.parse_args()
     if a.status:
         return status()
+    if a.revert and subprocess.run(["systemctl", "--user", "is-active", "-q", "mem-guard.timer"]).returncode == 0:
+        print("mem-guard: mem-guard.timer is running and would re-apply the limits; "
+              "run `systemctl --user stop mem-guard.timer` first", file=sys.stderr)
+        return 1
+    failed = 0
     for unit, path, want in targets():
         if a.revert:
             props = {k: ("0" if k == "MemoryLow" else "infinity") for k in want}
-            if apply(unit, props, a.dry_run) and not a.dry_run:
-                log({"at": time.time(), "unit": unit, "revert": props})
+            if apply(unit, props, a.dry_run):
+                a.dry_run or log({"at": time.time(), "unit": unit, "revert": props})
+            else:
+                failed += 1
             continue
         todo, skipped, cur = plan(unit, path, want)
         if skipped:
             print(f"mem-guard: {unit}: left alone {skipped}", file=sys.stderr)
-        if todo and apply(unit, todo, a.dry_run) and not a.dry_run:
+        if not todo:
+            continue
+        if not apply(unit, todo, a.dry_run):
+            failed += 1
+        elif not a.dry_run:
             log({"at": time.time(), "unit": unit, "set": todo, "current_mb": cur >> 20, "skipped": skipped})
             print(f"mem-guard: {unit}: {todo}")
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":
