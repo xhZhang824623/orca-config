@@ -17,8 +17,10 @@ Company-world memory (Assistant, DigitalSurgery, TeleSurgery) does not go to Dro
 
 Usage: partner-memory [sync] [--dry-run] | status
 """
-import hashlib
+import fcntl
 import json
+import os
+import re
 import shutil
 import subprocess
 import sys
@@ -37,6 +39,8 @@ WORLDS = {
 }
 COMPANY = ["assistant", "digitalsurgery", "telesurgery"]  # -> Feishu, not Dropbox
 CONFLICT_MARKS = ("conflicted copy", "冲突副本", "的冲突副本")
+SECRET = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----|AGE-SECRET-KEY-|\bghp_[A-Za-z0-9]{30,}|\bsk-[A-Za-z0-9_-]{30,}"
+                    r"|\bxox[bp]-[A-Za-z0-9-]{20,}|[\"']?app_?secret[\"']?\s*[:=]\s*[\"']?[A-Za-z0-9]{20,}", re.I)
 
 
 def git(world, *args, data=None, check=True):
@@ -44,38 +48,63 @@ def git(world, *args, data=None, check=True):
     r = subprocess.run(["git", f"--git-dir={gd}", f"--work-tree={DROPBOX / world}", *args],
                        input=data, capture_output=True, timeout=60)
     if check and r.returncode:
-        raise SystemExit(f"partner-memory: git {' '.join(args)} ({world}) failed: {r.stderr.decode(errors='ignore')}")
+        raise SystemExit(f"partner-memory: git {' '.join(args[:2])} ({world}) failed: {r.stderr.decode(errors='ignore')[:300]}")
     return r
 
 
-def ensure_repo(world):
+def ensure_repo(world, dry):
     gd = HISTORY / f"{world}.git"
+    if dry:
+        return gd.exists()
     (DROPBOX / world).mkdir(parents=True, exist_ok=True)
     if not gd.exists():
         gd.parent.mkdir(parents=True, exist_ok=True)
         subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(gd)], check=True)
         subprocess.run(["git", f"--git-dir={gd}", "config", "core.bare", "false"], check=True)
+    return True
 
 
-def base(world, rel):
-    r = git(world, "show", f"HEAD:{rel}", check=False)
-    return r.stdout if r.returncode == 0 else None
+def has_head(world):
+    return git(world, "rev-parse", "--verify", "-q", "HEAD", check=False).returncode == 0
+
+
+def base(world, rel, head):
+    """Last synced bytes of rel; None if it was never synced. A damaged history aborts instead of guessing."""
+    if not head:
+        return None
+    if not git(world, "ls-tree", "--name-only", "HEAD", "--", rel).stdout.strip():
+        return None
+    return git(world, "show", f"HEAD:{rel}").stdout
+
+
+def sidecar(name):
+    return ".你改的-" in name or any(m in name for m in CONFLICT_MARKS)
+
+
+def allowed(rel, bots):
+    """Only MEMORY.md and memory/** of the world's bots ever move, in either direction."""
+    parts = rel.split("/")
+    return parts[0] in bots and (parts[1:] == ["MEMORY.md"] or (len(parts) > 2 and parts[1] == "memory"))
 
 
 def files_under(root, prefix=""):
+    """Regular files under root; symlinks (and anything under a symlinked folder) are never read."""
     out = {}
-    if not root.exists():
+    if not root.exists() or root.is_symlink():
         return out
     for p in sorted(root.rglob("*")):
+        rel = p.relative_to(root)
+        if any((root / Path(*rel.parts[:i + 1])).is_symlink() for i in range(len(rel.parts))):
+            continue
         if p.is_file() and "__pycache__" not in p.parts and not p.name.startswith("."):
-            out[prefix + str(p.relative_to(root))] = p
+            out[prefix + str(rel)] = p
     return out
 
 
 def live_files(bot):
     b = BOTS / bot
     out = {}
-    if (b / "MEMORY.md").exists():
+    if (b / "MEMORY.md").is_file() and not (b / "MEMORY.md").is_symlink():
         out[f"{bot}/MEMORY.md"] = b / "MEMORY.md"
     out.update(files_under(b / "memory", f"{bot}/memory/"))
     return out
@@ -86,62 +115,101 @@ def live_path(rel):
     return BOTS / bot / rest
 
 
-def write(path, data):
+def write_if(path, data, expect):
+    """Atomically write data, but only if path still holds `expect` (None = must not exist). False if it moved."""
+    cur = path.read_bytes() if path.exists() else None
+    if cur != expect or path.is_symlink():
+        return False
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.partner-tmp")
     tmp.write_bytes(data)
     tmp.replace(path)
+    return True
+
+
+def new_sidecar(p, data):
+    """Neal's version beside the file, under a name that is never reused."""
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    for i in range(100):
+        side = p.with_name(f"{p.stem}.你改的-{stamp}{f'-{i}' if i else ''}{p.suffix}")
+        try:
+            fd = os.open(side, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+        except FileExistsError:
+            continue
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        return side
+    raise SystemExit(f"partner-memory: cannot name a conflict copy for {p}")
+
+
+def stage(world, rel, data):
+    """Record exactly these bytes as the synced version (not whatever the file holds a moment later)."""
+    sha = git(world, "hash-object", "-w", "--stdin", data=data).stdout.decode().strip()
+    git(world, "update-index", "--add", "--cacheinfo", f"100644,{sha},{rel}")
 
 
 def sync_world(world, bots, dry):
-    ensure_repo(world)
+    have_repo = ensure_repo(world, dry)
+    head = have_repo and has_head(world)
+    if head and not dry:
+        git(world, "read-tree", "HEAD")          # index = last synced state; only what we reconcile is staged
     droot = DROPBOX / world
-    report = {"bot": [], "neal": [], "conflict": [], "restored": [], "dropbox_conflicts": []}
+    report = {k: [] for k in ("bot", "neal", "conflict", "restored", "dropbox_conflicts", "moved", "held_secret")}
     live = {}
     for bot in bots:
-        live.update(live_files(bot))
-    drop = {rel: p for rel, p in files_under(droot).items()
-            if rel.split("/", 1)[0] in bots}
-    for rel, p in drop.items():
+        live.update({r: p for r, p in live_files(bot).items() if not sidecar(Path(r).name)})
+    drop = {}
+    for rel, p in files_under(droot).items():
+        if rel.split("/", 1)[0] not in bots:
+            continue
         if any(m in p.name for m in CONFLICT_MARKS):
             report["dropbox_conflicts"].append(rel)
-    drop = {rel: p for rel, p in drop.items() if rel not in report["dropbox_conflicts"]
-            and ".你改的-" not in p.name}
-    stamp = time.strftime("%Y%m%d-%H%M")
+        elif allowed(rel, bots) and not sidecar(p.name):
+            drop[rel] = p
+    staged = 0
     for rel in sorted(set(live) | set(drop)):
         L = live[rel].read_bytes() if rel in live else None
         D = drop[rel].read_bytes() if rel in drop else None
-        B = base(world, rel)
+        B = base(world, rel, head)
         if L == D:
+            if not dry and L != B:
+                stage(world, rel, L)
+                staged += 1
             continue
-        if D is None:                       # new from the bot, or Neal removed it in Dropbox: never delete
-            (report["bot"] if B is None or B != L else report["restored"]).append(rel)
-            dry or write(droot / rel, L)
-        elif L is None:                     # new from Neal, or the bot lost it: copy back
-            (report["neal"] if B is None or B != D else report["restored"]).append(rel)
-            dry or write(live_path(rel), D)
-        elif D == B:                        # only the bot changed it
-            report["bot"].append(rel)
-            dry or write(droot / rel, L)
-        elif L == B:                        # only Neal changed it
-            report["neal"].append(rel)
-            dry or write(live_path(rel), D)
-        else:                               # both changed: bot's stays, Neal's kept beside it
-            report["conflict"].append(rel)
-            if not dry:
-                p = droot / rel
-                write(p.with_name(f"{p.stem}.你改的-{stamp}{p.suffix}"), D)
-                write(p, L)
-    if not dry:
-        git(world, "add", "-A")
-        if git(world, "diff", "--cached", "--quiet", check=False).returncode:
-            msg = []
-            for key, word in (("bot", "助手写的"), ("neal", "你改的"), ("conflict", "两边都改了，保留两份"),
-                              ("restored", "一边丢了，已补回")):
-                if report[key]:
-                    msg.append(f"{word}：" + "、".join(report[key]))
-            git(world, "-c", "user.name=partner-memory", "-c", "user.email=partner-memory@localhost",
-                "commit", "-q", "-m", ("\n".join(msg) or "同步"))
+        if D is None:            # new from the bot, or Neal removed it in Dropbox: never delete
+            kind, final, writes = ("bot" if B is None or B != L else "restored"), L, [(droot / rel, L, None)]
+        elif L is None:          # new from Neal, or the bot lost it: copy back
+            kind, final, writes = ("neal" if B is None or B != D else "restored"), D, [(live_path(rel), D, None)]
+        elif D == B:             # only the bot changed it
+            kind, final, writes = "bot", L, [(droot / rel, L, D)]
+        elif L == B:             # only Neal changed it
+            kind, final, writes = "neal", D, [(live_path(rel), D, L)]
+        else:                    # both changed: bot's stays, Neal's kept beside it
+            kind, final, writes = "conflict", L, [(droot / rel, L, D)]
+        if SECRET.search(final.decode(errors="ignore")):
+            report["held_secret"].append(rel)
+            continue
+        report[kind].append(rel)
+        if dry:
+            continue
+        if kind == "conflict":
+            side = new_sidecar(droot / rel, D)
+            stage(world, str(side.relative_to(droot)), D)
+        ok = all(write_if(path, data, expect) for path, data, expect in writes)
+        if not ok:               # someone wrote it while we looked: leave it, the next run sees the new state
+            report[kind].remove(rel)
+            report["moved"].append(rel)
+            continue
+        stage(world, rel, final)
+        staged += 1
+    if not dry and git(world, "diff", "--cached", "--quiet", *(["HEAD"] if head else []), check=False).returncode:
+        msg = []
+        for key, word in (("bot", "助手写的"), ("neal", "你改的"), ("conflict", "两边都改了，保留两份"),
+                          ("restored", "一边丢了，已补回")):
+            if report[key]:
+                msg.append(f"{word}：" + "、".join(report[key]))
+        git(world, "-c", "user.name=partner-memory", "-c", "user.email=partner-memory@localhost",
+            "commit", "-q", "-m", ("\n".join(msg) or "同步"))
     return report
 
 
@@ -164,14 +232,23 @@ def main():
             if e["day"] == today:
                 neal += sum(len(r.get("neal", [])) for r in e["worlds"].values())
         age_h = (time.time() - last["at"]) / 3600
+        held = [r for w in last["worlds"].values() for r in w.get("held_secret", [])]
         print(f"伙伴记忆（Dropbox）：{age_h:.0f} 小时前同步过；今天你在 Dropbox 改了 {neal} 处，已交给助手。"
-              + (f"有 {len(conf)} 处两边都改过，两份都留着，要你合并后删掉多的那份：{'、'.join(conf)}" if conf else ""))
+              + ("同步已经停了 3 小时以上，要查。" if age_h > 3 else "")
+              + (f"有 {len(conf)} 处两边都改过，两份都留着，要你合并后删掉多的那份：{'、'.join(conf)}" if conf else "")
+              + (f"这些记忆里有像密钥的内容，没同步，要查：{'、'.join(held)}" if held else ""))
         return 0
     if cmd != "sync":
         print(__doc__)
         return 2
     if not DROPBOX.parent.exists():
         raise SystemExit("partner-memory: Dropbox/Xianghui is not here")
+    lock = open(STATE / "lock", "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        print("partner-memory: another sync is running")
+        return 0
     out = {w: sync_world(w, bots, dry) for w, bots in WORLDS.items()}
     changed = {w: {k: v for k, v in r.items() if v} for w, r in out.items()}
     changed = {w: r for w, r in changed.items() if r}
