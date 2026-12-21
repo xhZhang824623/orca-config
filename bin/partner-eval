@@ -384,7 +384,7 @@ def grade_trace(case, trace):
     return failures
 
 
-def run_single(case, rules_text, cli_info, model):
+def run_single(case, rules_text, cli_info, model, guard=None):
     history = []
     all_calls = []
     call_counts = {}
@@ -395,6 +395,8 @@ def run_single(case, rules_text, cli_info, model):
     tools_spec = case.get("tools") or {}
 
     for turn in range(1, MAX_TURNS + 1):
+        if guard:
+            guard()
         turns_used = turn
         prompt = build_prompt(case, rules_text, history)
         try:
@@ -432,9 +434,9 @@ def run_single(case, rules_text, cli_info, model):
     return {**trace, "passed": not failures, "failures": failures}
 
 
-def run_case(case, rules_dir, cli_info, model, repeat):
+def run_case(case, rules_dir, cli_info, model, repeat, guard=None):
     rules_text = load_rule_text(case.get("rules") or [], rules_dir)
-    runs = [run_single(case, rules_text, cli_info, model) for _ in range(repeat)]
+    runs = [run_single(case, rules_text, cli_info, model, guard) for _ in range(repeat)]
     pass_count = sum(1 for r in runs if r["passed"])
     return {
         "id": case["id"],
@@ -462,17 +464,41 @@ def summarize(case_results):
     }
 
 
+FLOOR = 50      # % of a shared quota that must be left before a test run may use it
+
+
+def quota_left(agent):
+    """Unknown is never a full quota. Do not rely on a cached five-minute reading."""
+    try:
+        value = subprocess.check_output([str(ROOT / "bin/model-policy"), "eval-quota", agent],
+                                        text=True, timeout=70)
+        return json.loads(value)
+    except (ValueError, OSError, subprocess.SubprocessError):
+        return None
+
+
+def guard_quota(a):
+    if os.environ.get("PARTNER_EVAL_FAKE") or a.anyway:
+        return
+    left = quota_left(a.agent)
+    if left is None or left < FLOOR:
+        raise state.Refused(f"{a.agent} 剩余额度{'未知' if left is None else str(left) + '%'}，"
+                            f"无法确认至少还剩 {FLOOR}%，停止评测，优先保障正在执行的任务。")
+
+
 def cmd_run(a):
     if a.repeat < 1:
         raise state.Refused("--repeat 至少是 1")
+    guard_quota(a)
     cli_info = resolve_cli(a.agent)
     cases = load_cases(a.cases, a.only)
     for c in cases:
         load_rule_text(c.get("rules") or [], a.rules)  # validate rules upfront
     ts = state.now()
     workers = max(1, min(a.jobs, len(cases)))
-    if workers == 1:
-        results = [run_case(c, a.rules, cli_info, a.model, a.repeat) for c in cases]
+    guarded = not os.environ.get("PARTNER_EVAL_FAKE") and not a.anyway
+    if guarded or workers == 1:
+        results = [run_case(c, a.rules, cli_info, a.model, a.repeat, lambda: guard_quota(a)) for c in cases]
     else:
         with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
             futs = [ex.submit(run_case, c, a.rules, cli_info, a.model, a.repeat) for c in cases]
@@ -691,6 +717,7 @@ def build_parser():
     p_run.add_argument("--rules", default=str(DEFAULT_RULES))
     p_run.add_argument("--cases", default=str(DEFAULT_CASES))
     p_run.add_argument("--jobs", type=int, default=4)
+    p_run.add_argument("--anyway", action="store_true", help="run even when the quota is low (only when asked to)")
     p_run.add_argument("--json", action="store_true")
     p_run.set_defaults(func=cmd_run)
 

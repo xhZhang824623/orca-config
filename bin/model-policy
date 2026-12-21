@@ -19,7 +19,7 @@ Each run (model-policy.timer, every 2 minutes):
   2. scans the bots' Claude chat logs for the refusal "You've hit your … limit" written since the last run:
      the backstop when the readings were too late. Each refused turn is continued automatically on the new
      model: the bot is woken with what it was doing and told to check what is already done first (Neal
-     2026-12-18: being stopped by quota is a design failure). Neal gets a quiet note 「已自动续上，不用重发」;
+     2026-12-18: being stopped by quota is a design failure). Neal gets a quiet note 「正在接手，不用重发」;
   3. moves the bots when the tier changes (bots.update via bin/orca-rpc; a new agent takes over the Home Chat
      on its next turn, and gets a handover note because it cannot see the old conversation),
      and tells Neal on Feishu.
@@ -124,11 +124,11 @@ def low(q):
     return q is not None and (q["pct"] >= SWITCH_AT or q["projected"] >= 100)
 
 
-def agy_usage():
+def agy_usage(fresh=False):
     """{"5h": (remaining %, reset epoch), "week": (...)} for Antigravity's Gemini pool; cached for 5 minutes."""
     try:
         c = json.loads(AGY_CACHE.read_text())
-        if time.time() - c["at"] < 300:
+        if not fresh and time.time() - c["at"] < 300:
             return c["usage"]
     except (OSError, ValueError, KeyError):
         pass
@@ -140,7 +140,7 @@ def agy_usage():
         # no fresh reading (the CLI failed): an older one still beats assuming quota is plentiful
         try:
             c = json.loads(AGY_CACHE.read_text())
-            if time.time() - c["at"] < 6 * 3600:
+            if not fresh and time.time() - c["at"] < 6 * 3600:
                 return c["usage"]
         except (OSError, ValueError, KeyError):
             pass
@@ -172,7 +172,7 @@ def agy_usage():
 def pick_agy():
     u = agy_usage()
     if not u:
-        return AGY_BEST, "no Antigravity quota reading, using the default"
+        return "codex", "no Antigravity quota reading, using Codex"
     now = time.time()
     left = [(100.0 if reset and now >= reset else pct, key, reset) for key, (pct, reset) in u.items()]
     pct, key, reset = min(left)
@@ -319,7 +319,9 @@ def push(args):
 def handover_text(old, new, why):
     return (f"【模型切换】{why}，你从 {NAMES.get(old, old)} 换到了 {NAMES[new]}。新的 Agent 看不到之前的对话：\n"
             "先读你文件夹里的 SOUL.md、NOW.md 和 memory，再用 feishu-push --as <你的 key> --list-tasks 看自己进行中的实时卡片，"
-            "接着把没做完的活做完。")
+            "接着把没做完的活做完。\n"
+            "额度中断从报错起最多 10 分钟恢复。立即核对原话题和每一路 worker 的真实进度。由原派工对话统一接手，"
+            "没有派工权限不要另起任务。确认旧执行已停再接手，核对新进展后才报恢复。")
 
 
 AUTO = "【伙伴服务】"
@@ -407,15 +409,15 @@ def resume_after_refusal(r, name, now_tier, handover=""):
 def report_resume(r, name, now_tier):
     key = push_key(name)
     if not DRY_RUN:
-        fp_mod().note_event("resume", key or name, f"{hm(r['at'])} 被额度打断，已换到 {SHORT.get(now_tier, now_tier)} 自动续上")
+        fp_mod().note_event("resume", key or name, f"{hm(r['at'])} 被额度打断，已换到 {SHORT.get(now_tier, now_tier)} 请求接手")
     if not key or fp_mod().BOTS[key].get("other_tenant") or not r["asked"] or fp_mod().quiet_now(time.time()):
         return
     where = "" if r["asked"][0].strip() == "direct message" else "（原消息在群里）"
     full = " ".join(r["asked"][1].split())
     short = full if len(full) <= 60 else full[:59] + "…"
-    push(["--as", key, "--to", "dm", "--title", "额度打断，已自动续上",
+    push(["--as", key, "--to", "dm", "--title", "额度打断，正在接手",
           "--text", f"{hm(r['at'])} 你发的这条消息处理到一半时额度用完了{where}。\n> {short}\n\n"
-                    "已换好模型接着做，**不用重发**。"])
+                    "已请求接手，正在核对进展，**不用重发**。"])
 
 
 def report_move(moved, failed, target, until):
@@ -423,7 +425,7 @@ def report_move(moved, failed, target, until):
         return
     parts = []
     if moved:
-        parts.append(f"{len(moved)} 个助手已换好模型。")
+        parts.append(f"{len(moved)} 个助手已更换默认模型。")
         if not DRY_RUN:
             fp_mod().note_event("switch", "assistant", f"{parts[-1]} {SHORT[target]}")
     if failed:
@@ -433,9 +435,9 @@ def report_move(moved, failed, target, until):
     if moved and target != "fable" and until:
         parts.append(f"预计 {hm(until)} 额度重置后自动切回。")
     if moved and target in ("agy", "codex"):
-        parts.append("群里已有的话题仍用原来的模型，新问题请另开话题。")
+        parts.append("旧话题和后台任务会逐项核对。中断后目标 10 分钟内恢复，不用重发。")
     if not fp_mod().quiet_now(time.time()):
-        push(["--as", "assistant", "--to", "dm", "--title", "模型切换还没完成" if failed else "已换好模型",
+        push(["--as", "assistant", "--to", "dm", "--title", "模型切换还没完成" if failed else "助手默认模型已切换",
               "--text", "".join(parts)])
 
 
@@ -460,6 +462,22 @@ def main():
     tier = state.get("tier") or ("opus" if state.get("model") == OPUS else "fable")
     fable, week = quota("fableWeekly", now), quota("weekly", now)
 
+    if cmd == "eval-quota":
+        agent = sys.argv[2]
+        if agent == "agy":
+            usage = agy_usage(fresh=True) or {}
+            left = min((pct for pct, reset in usage.values() if not reset or now < reset), default=None)
+            if not {"week", "5h"}.issubset(usage):
+                left = None
+        elif agent == "claude" and week and fable:
+            left = 100 - max(week["pct"], fable["pct"])
+        else:
+            left = None
+        print(json.dumps(left))
+        return 0
+    if cmd == "tier":
+        print(tier)
+        return 0
     if cmd == "pick" and len(sys.argv) > 2 and sys.argv[2] in ("antigravity", "agy"):
         print(pick_agy()[0])
         return 0
@@ -562,7 +580,7 @@ def main():
                 queue.remove(h)
                 save_state(st)
                 if not DRY_RUN:
-                    fp_mod().note_event("resume", push_key(name) or name, "已核对接力消息，任务已续上")
+                    fp_mod().note_event("resume", push_key(name) or name, "接手请求已送达，待核对进展")
                 continue
             h.pop("pending")
             h["target"] = want
@@ -582,8 +600,8 @@ def main():
         else:
             h.pop("pending", None)
             h["tries"] = h.get("tries", 0) + 1
-            if h["tries"] >= 3:
-                queue.remove(h)
+            if h["tries"] == 3 and not DRY_RUN:
+                fp_mod().note_event("resume-failed", push_key(name) or name, "接手请求连续三次失败，继续重试")
             save_state(st)
     for name, (old, new, why_) in handed.items():  # moved bots with no refused turn: the hand-over alone
         wake(name, handover_text(old, new, why_) + "不用回复这条。")

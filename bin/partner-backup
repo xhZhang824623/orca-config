@@ -18,6 +18,7 @@ included the same way, Juan-Assistant too. Dropbox is sync, not backup, so the D
         back up to its own restic repo on that disk (same password). --if-due: only if the last offline copy is
         older than 25 days (a 15-minute timer calls this, so plugging the disk in is all Neal does)
 """
+from contextlib import closing
 import fcntl
 import json
 import os
@@ -120,7 +121,7 @@ def locked():
 def stage_dbs():
     """Consistent copies of Orca's SQLite records. The core ones must be there, or the backup is not a success."""
     shutil.rmtree(STAGE, ignore_errors=True)
-    STAGE.mkdir(parents=True)
+    STAGE.mkdir(parents=True, mode=0o700)
     missing = [n for src, n in DBS.items() if n in REQUIRED_DBS and not src.exists()]
     if missing:
         raise SystemExit(f"partner-backup: required records missing: {', '.join(missing)}; no backup recorded")
@@ -132,6 +133,29 @@ def stage_dbs():
                 s.backup(d)
             s.close()
             d.close()
+    stage_partner()
+
+
+def stage_partner():
+    """Count objects in the snapshot, never in a live WAL while restic is reading it."""
+    tools = Path(__file__).resolve().parents[1]
+    spec = dict(bots=sorted(p.name for p in (HOME / ".orca/bots").iterdir() if p.is_dir()),
+                tools=".cache/partner-backup/db/tools", items={})
+    for name in ("bin", "lib", "config", "systemd", "templates", "tests", "automations"):
+        shutil.copytree(tools / name, STAGE / "tools" / name, symlinks=True,
+                        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    worlds = STAGE / "worlds"
+    worlds.mkdir()
+    for world in ("company", "study", "life"):
+        src = HOME / ".local/state/partner" / (world + ".db")
+        if not src.is_file():
+            spec["items"][world] = None  # record the gap so the drill fails visibly, still back up everything else
+            continue
+        with closing(sqlite3.connect(src.as_uri() + "?mode=ro", uri=True)) as live, \
+                closing(sqlite3.connect(worlds / src.name)) as copy:
+            live.backup(copy)
+            spec["items"][world] = copy.execute("SELECT count(*) FROM objects").fetchone()[0]
+    (STAGE / "rebuild.json").write_text(json.dumps(spec))
 
 
 def sources():

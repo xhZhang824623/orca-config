@@ -13,6 +13,7 @@
   job check                        timer: wakes the assistant for jobs that went quiet or came back unread
 REF is the job's name or id. Names of open jobs differ, so a name always means one job.
 """
+import fcntl
 import json
 import os
 import re
@@ -237,20 +238,25 @@ def launch(j):
                     f"--setenv=PATH={os.environ['PATH']}", str(ROOT / "bin/partner"), "job", "work", j["id"]], check=True)
 
 
-def agent(out, prompt):
+def agent(out, prompt, excluded=()):
     """The model that has quota now, as decided by model-policy. Files in its folder only: anything that leaves this
     machine (sending, deleting, publishing) stays with the Assistant, after checking."""
     if os.environ.get("PARTNER_JOB_AGENT"):
         return [os.environ["PARTNER_JOB_AGENT"], str(out), prompt]
     policy = str(ROOT / "bin/model-policy")
-    tier = subprocess.run([policy, "status"], capture_output=True, text=True, timeout=120).stdout.split("\n")[0]
-    if tier.startswith(("tier: fable", "tier: opus")):
+    tier = subprocess.check_output([policy, "tier"], text=True, timeout=10).strip()
+    if tier in ("fable", "opus") and "claude" not in excluded:
         model, effort = subprocess.run([policy, "pick"], capture_output=True, text=True, timeout=120).stdout.split()
         return ["claude", "-p", prompt, "--model", model, "--effort", effort, "--permission-mode", "acceptEdits",
                 "--allowedTools", "WebSearch,WebFetch,Bash(python3:*),Bash(ls:*),Bash(rg:*)"]
-    model = subprocess.run([policy, "pick", "antigravity"], capture_output=True, text=True, timeout=120).stdout.strip()
+    if "agy" not in excluded and (tier != "codex" or "codex" in excluded):
+        model = subprocess.check_output([policy, "pick", "antigravity"], text=True, timeout=75).strip()
+    else:
+        model = "codex"
     if model and model != "codex":
         return ["agy", "-p", prompt, "--model", model, "--mode", "accept-edits", "--sandbox", "--print-timeout", "0s"]
+    if "codex" in excluded:
+        return None
     return ["codex", "exec", "--skip-git-repo-check", "-s", "workspace-write", "-c", "sandbox_workspace_write.network_access=true", prompt]
 
 
@@ -275,7 +281,21 @@ def kill(p):
             return
 
 
+LIMIT = re.compile(r"^(?:error: )?(?:you(?:'ve| have) hit your (?:\w+ )?(?:usage )?limit|"
+                   r"individual quota reached|antigravity hit its usage limit|usage limit reached)\b", re.I | re.M)
+
+
 def work(oid, poll=2.0):
+    d = Path(get(oid)["dir"])
+    with (d / ".worker.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
+        return _work(oid, poll)
+
+
+def _work(oid, poll):
     """Run the worker until its result covers everything Neal said. An addition is worked in after the current pass; a
     change of mind or a stop ends the pass at once."""
     j = get(oid)
@@ -293,29 +313,64 @@ def work(oid, poll=2.0):
         said = "\n".join(f"- {'改主意' if c['change'] else '补充'}：{c['quote']}" for c in j.get("changes", []))
         (d / "CHANGES.md").write_text(said or "（没有）")
         result = d / "RESULT.md"
-        result.unlink(missing_ok=True)
+        if result.exists():
+            result.replace(d / "PREVIOUS.md")
         prompt = (f"你是 Neal 的总管派的后台执行者。读 {d}/BRIEF.md 和 {d}/CHANGES.md（后说的优先），在 {d} 里把事做完。"
+                  "先核对目录里已有的进度及 PREVIOUS.md（若有），保留有用产出，不重复执行已完成的操作。"
                   "只在这个文件夹里写文件；不发消息、不删别处的东西、不提交、不付款，需要这些就写在结果里由总管做。"
                   "不要提问：拿不准就选最稳妥的做法并写明。"
                   f"最后把结果写进 {result}：先一句结论，再列产出文件的完整路径、你怎么核对的、没做成的和原因。用中文。")
-        j = write(j, "pass", untold=[], pid=os.getpid(), moved=state.now())
-        with (d / "worker.log").open("a") as log:
-            p = subprocess.Popen(agent(result, prompt), cwd=d, stdout=log, stderr=log, stdin=subprocess.DEVNULL, start_new_session=True)
+        excluded = j.get("excluded", [])
+        cmd = agent(result, prompt, excluded)
+        if not cmd:
+            with state.Store(j["world"], "job") as store:
+                cur = store.get(oid)
+                if cur["status"] != "doing":
+                    continue
+                store.update(cur, "blocked", status="checking", back="", moved=state.now())
+            wake(f"「{j['title']}」可用模型均已耗尽，未恢复。立即说明阻塞并检查替补，保留原任务和目录。")
+            return
+        with state.Store(j["world"], "job") as store:
+            cur = store.get(oid)
+            if cur["status"] != "doing" or len(cur.get("changes", [])) != seen:
+                continue
+            j = store.update(cur, "pass", untold=[], pid=os.getpid(), moved=state.now())
+        limited = False
+        with (d / "worker.log").open("a+b") as log:
+            start = log.tell()
+            p = subprocess.Popen(cmd, cwd=d, stdout=log, stderr=log, stdin=subprocess.DEVNULL, start_new_session=True)
             again = False
-            while p.poll() is None:
-                time.sleep(poll)
+            while True:
+                running = p.poll() is None
+                if running:
+                    time.sleep(poll)
                 j = get(oid)
                 fresh = j.get("changes", [])[seen:]
                 if j["status"] != "doing" or any(c["change"] for c in fresh):
                     kill(p)
                     again = j["status"] == "doing"
                     break
+                # Only this pass's output. A historical limit must never cancel a later pass.
+                end = os.fstat(log.fileno()).st_size
+                tail = os.pread(log.fileno(), min(end - start, 4096), max(start, end - 4096))
+                if LIMIT.search(tail.decode(errors="replace")) and (p.poll() != 0):
+                    limited = True
+                    if p.poll() is None:
+                        kill(p)
+                    break
+                if not running:
+                    break
         j = get(oid)
         if j["status"] != "doing":
             continue                 # settled at the top of the loop
+        if limited:
+            provider = Path(cmd[0]).name
+            write(j, "quota", excluded=[*excluded, provider], interrupted=j.get("interrupted") or state.now())
+            if provider not in excluded:
+                continue
         if again or len(j.get("changes", [])) > seen:
             continue
-        good = result.is_file() and result.read_text().strip()
+        good = p.returncode == 0 and result.is_file() and result.read_text().strip()
         if not good and fails < 1:
             fails += 1
             continue
@@ -323,7 +378,7 @@ def work(oid, poll=2.0):
             cur = s.get(oid)
             if len(cur.get("changes", [])) > seen or cur["status"] != "doing":
                 continue
-            s.update(cur, "back", status="checking", back=str(result) if good else "", moved=state.now())
+            s.update(cur, "back", status="checking", back=str(result) if good else "", moved=state.now(), excluded=[], interrupted=None)
         wake(f"「{j['title']}」后台" + (f"做完了，结果在 {result}。先自己核对，再用 job end 报给 Neal，只报一次。" if good else
              f"没做成，日志在 {d}/worker.log。查清原因，换办法，或用 job end --as notdone 告诉 Neal。"))
         if get(oid)["status"] != "doing":
@@ -435,7 +490,8 @@ def register(sub):
 
     def ended(x):
         j = end(x.ref, x.how, x.checked, x.text)
-        print(f"可以告诉 Neal 了，只说这一次，开头写「**{j['title']}**：{WORD[j['status']]}」")
+        print(f"可以告诉 Neal 了，只说这一次，开头写「**{j['title']}**：{WORD[j['status']]}」。他刚发了飞书消息：直接回复；否则："
+              f"feishu-push --as assistant --title '{j['title']}：{WORD[j['status']]}' --text '…'")
     f.set_defaults(run=ended)
     li = p.add_parser("list")
     li.add_argument("--json", action="store_true")

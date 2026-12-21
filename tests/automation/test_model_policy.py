@@ -76,14 +76,14 @@ def events():
 setup(); rc,c=go()
 sends=[x for x in c if x[0]=="send"]
 check("claude refusal → move to agy, ONE wake with handover+resume", len(sends)==1 and "【模型切换】" in sends[0][2] and "额度打断后自动接着做" in sends[0][2], c)
-check("Neal gets 不用重发 card", ("push","额度打断，已自动续上") in c, c)
+check("Neal gets 不用重发 card", ("push","额度打断，正在接手") in c, c)
 rc,c=go(); check("second run: nothing repeated", not [x for x in c if x[0]=="send"], c)
 
 setup(); SEND_OK[0]=False; rc,c=go()
-check("wake fails → no 已续上 card", ("push","额度打断，已自动续上") not in c, c)
+check("wake fails → no 已续上 card", ("push","额度打断，正在接手") not in c, c)
 st=json.loads(mp.STATE.read_text()); check("failed resume kept for retry", len(st["retry"])==1, st)
 SEND_OK[0]=True; rc,c=go()
-check("retry next run succeeds and tells Neal", ("push","额度打断，已自动续上") in c, c)
+check("retry next run succeeds and tells Neal", ("push","额度打断，正在接手") in c, c)
 rc,c=go(); check("then done", not [x for x in c if x[0]=="send"], c)
 
 setup(); MOVE_FAIL[0]=True; rc,c=go()
@@ -112,11 +112,11 @@ setup(); fleet[0]["name"]="Juan-Assistant"
 rc,c=go()
 check("other tenant: switch and internal resume only, no quoted DM",
       mp.tier_of(fleet[0])=="agy" and any(x[0]=="send" for x in c)
-      and any(e["kind"]=="resume" for e in events()) and ("push","额度打断，已自动续上") not in c)
+      and any(e["kind"]=="resume" for e in events()) and ("push","额度打断，正在接手") not in c)
 
 setup(sender="someone else"); rc,c=go()
 s=[x for x in c if x[0]=="send"]
-check("non-owner message not presented as Neal's", s and "Neal 的这条消息" not in s[0][2] and ("push","额度打断，已自动续上") not in c, c)
+check("non-owner message not presented as Neal's", s and "Neal 的这条消息" not in s[0][2] and ("push","额度打断，正在接手") not in c, c)
 
 long="开头"+"啊"*400+"，但是不要发给任何人"
 setup(msg=long); rc,c=go()
@@ -172,7 +172,7 @@ for accepted in (True,False):
 setup()
 real_push=mp.push
 def crash_push(args):
-    if "额度打断，已自动续上" in args:
+    if "额度打断，正在接手" in args:
         raise RuntimeError("crash in notice")
     return True
 mp.push=crash_push
@@ -190,7 +190,7 @@ rc,c=go()
 mp.subprocess.run=run
 st=json.loads(mp.STATE.read_text())
 check("timeout keeps wake pending without a success card", st["retry"][0].get("pending")
-      and ("push","额度打断，已自动续上") not in c)
+      and ("push","额度打断，正在接手") not in c)
 rc,c=go()
 check("recent pending wake gets a grace period", not any(x[0]=="send" for x in c))
 

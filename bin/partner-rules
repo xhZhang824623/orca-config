@@ -65,10 +65,11 @@ def place(name, text):
 
 def main():
     args = sys.argv[1:]
-    if not args or args[0] not in ("apply", "check"):
-        print(__doc__)
+    only = args[args.index("--bot") + 1] if "--bot" in args[:-1] else None
+    known = {"--dry-run", "--force", "--bot", only}
+    if not args or args[0] not in ("apply", "check") or set(args[1:]) - known or ("--bot" in args and not only):
+        print(__doc__)               # also for --help and typos: this command writes to every assistant
         return 2
-    only = args[args.index("--bot") + 1] if "--bot" in args else None
     if only and only not in WHO:
         sys.exit(f"no such bot folder: {only}")
     words, bad = {"missing": "没有共用规则", "old": "共用规则不是最新", "edited": "共用规则被手改过，先把改动收进模板"}, 0

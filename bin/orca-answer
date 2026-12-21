@@ -153,16 +153,20 @@ def new_op():
     return f"{int(time.time() * 1000)}-{uuid.uuid4().hex}"
 
 
-def send_params(session, text, op):
+def send_params(session, text, op, target=None, expected=None):
     body = {"kind": "message", "role": "user", "blocks": [{"type": "text", "text": text}]}
-    return {"envelope": {"sessionId": session, "clientOperationId": op, "expectedRuntimeFence": fence(session),
+    fields = {"body": body}
+    if target:
+        fields["targetSelection"] = target
+    return {"envelope": {"sessionId": session, "clientOperationId": op,
+                         "expectedRuntimeFence": fence(session) if expected is None else expected,
                          "payloadFingerprint": hashlib.sha256(canonical(
-                             {"method": "agentSession.send", "sessionId": session, "fields": {"body": body}}
+                             {"method": "agentSession.send", "sessionId": session, "fields": fields}
                          ).encode()).hexdigest()},
-            "body": body}
+            **fields}
 
 
-def say(session, text, op=None):
+def say(session, text, op=None, *, target=None, expected=None):
     """Put one message in an Orca chat; it wakes the chat. True = Orca took it, False = refused, None = unknown.
     Works from a systemd service: `orca orchestration send` does not (it needs a calling terminal, and its status
     messages never wake a bot; found 2026-12-21 after every hand-over since 12-18 had been refused).
@@ -171,7 +175,7 @@ def say(session, text, op=None):
     for attempt in (1, 2):
         try:
             r = subprocess.run([str(HERE / "orca-rpc"), "agentSession.send",
-                                json.dumps(send_params(session, text, op), ensure_ascii=False)],
+                                json.dumps(send_params(session, text, op, target, expected), ensure_ascii=False)],
                                capture_output=True, text=True, timeout=60)
         except subprocess.TimeoutExpired:
             print(f"send to {session}: timed out, delivery unknown", file=sys.stderr)
@@ -187,7 +191,7 @@ def say(session, text, op=None):
         if res.get("ok") and inner.get("ok"):
             return True
         why = json.dumps(inner.get("refusal") or res, ensure_ascii=False) if res else (r.stderr or r.stdout).strip()
-        if attempt == 1 and "fence" in why.lower():
+        if expected is None and attempt == 1 and "fence" in why.lower():
             continue  # the chat was (re)started between reading the fence and sending
         print(f"send to {session} refused: {why[:300]}", file=sys.stderr)
         return False

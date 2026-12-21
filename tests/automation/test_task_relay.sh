@@ -16,6 +16,16 @@ echo "brief" > $S/brief.md; echo "j" > $S/journal.md; echo "t" > $S/transcript.j
 pass() { if eval "$2"; then echo "PASS $1"; else echo "FAIL $1"; fi; }
 old() { touch -d "-$1 minutes" "$2"; }
 python3 $TR add night --journal $S/journal.md --brief $S/brief.md --cwd $S/work --until $(( $(date +%s) + 7200 )) --watch $S/transcript.jsonl >/dev/null
+echo '{"type":"user","message":{"content":"You have hit your limit"}}' > "$S/transcript.jsonl"
+python3 "$TR" check >/dev/null
+pass "quoted limit in user message ignored" '[ ! -s "$S/agent.log" ]'
+sleep 0.05
+echo '{"type":"assistant","message":{"model":"<synthetic>","content":[{"text":"You have hit your limit"}]}}' >> "$S/transcript.jsonl"
+python3 "$TR" check >/dev/null
+python3 "$TR" check >/dev/null
+pass "explicit final quota error takes one round without the quiet wait" '[ "$(grep -c ran "$S/agent.log")" = 1 ]'
+: > "$S/agent.log"
+echo 'next' >> "$S/transcript.jsonl"
 old 40 $S/journal.md; old 1 $S/transcript.jsonl
 python3 $TR check >/dev/null; pass "quiet journal but transcript busy → no round" '[ ! -s $S/agent.log ]'
 old 40 $S/transcript.jsonl; old 40 $S/journal.md

@@ -25,7 +25,8 @@ NAMES = {"assistant": "Assistant", "ds": "DigitalSurgery", "tele": "TeleSurgery"
 WORDS = {
     "relay-round-failed": lambda n, who: f"接力失败 {n} 次",
     "switch-failed": lambda n, who: f"切换失败 {n} 次",
-    "resume": lambda n, who: f"额度打断 {n} 次，{'都' if n > 1 else ''}已自动续上（{who}）",
+    "resume": lambda n, who: f"接手请求已送达 {n} 次（{who}）",
+    "resume-failed": lambda n, who: f"有 {n} 次接手待核实（{who}）",
     "switch": lambda n, who: f"模型切换 {n} 次",
     "relay": lambda n, who: f"{n} 个卡在 Orca 的问题转到了飞书（{who}）",
     "answered": lambda n, who: f"{n} 个问题按你在飞书的回复答掉了",
@@ -33,7 +34,7 @@ WORDS = {
     "false-alarm": lambda n, who: f"Orca {n} 次说额度用完，其实没有，不用管（{who}）",
     "relay-round": lambda n, who: f"长任务停下 {n} 次，Codex 接着做了",
 }
-ORDER = ("relay-round-failed", "switch-failed", "resume", "switch", "relay-round", "relay", "answered",
+ORDER = ("resume-failed", "relay-round-failed", "switch-failed", "resume", "switch", "relay-round", "relay", "answered",
          "corrected", "false-alarm")
 
 

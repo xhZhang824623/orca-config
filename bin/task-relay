@@ -13,7 +13,7 @@ Usage:
   task-relay list
   task-relay done NAME             the task is finished: no more relay rounds (a journal line 'TASK COMPLETE' does the same)
   task-relay remove NAME
-  task-relay check [--dry-run]     # task-relay.timer, every 10 minutes
+  task-relay check [--dry-run]     # task-relay.timer, every 2 minutes
 Rules for the agents: append to the journal at least every --stale minutes while working; the brief must say
 what may and may not be done (Codex runs with workspace-write in --cwd plus the --add-dir folders, no network
 sends unless the brief allows them). A relay round appends '### … (Codex, HH:MM)' to the journal. While a round
@@ -83,6 +83,27 @@ def quiet_for(t, now):
     return now - last
 
 
+def quota_stopped(t):
+    """A watched Claude conversation ended in a synthetic limit, newer than every progress record."""
+    try:
+        journal = Path(t["journal"]).stat().st_mtime
+        watched = [Path(w) for w in t.get("watch", []) if Path(w).is_file()]
+        if not watched:
+            return False
+        path = max(watched, key=lambda p: p.stat().st_mtime)
+        if path.suffix != ".jsonl" or path.stat().st_mtime <= max(journal, t.get("added", 0)):
+            return False
+        with path.open("rb") as f:
+            f.seek(max(0, path.stat().st_size - 32768))
+            last = json.loads(f.read().rstrip().splitlines()[-1])
+        message = last.get("message", {})
+        return (last.get("type") == "assistant" and message.get("model") == "<synthetic>"
+                and any(isinstance(b, dict) and re.match(r"^You(?:'ve| have) hit your (?:\w+ )?limit\b",
+                                                        b.get("text", "")) for b in message.get("content", [])))
+    except (OSError, ValueError, IndexError, AttributeError, TypeError):
+        return False
+
+
 def finished(t):
     try:
         with open(t["journal"], "rb") as f:
@@ -121,7 +142,7 @@ def check(dry):
         if age is None:
             print(f"{name}: journal missing ({t['journal']})", file=sys.stderr)
             continue
-        if age < t["stale"]:
+        if age < t["stale"] and not quota_stopped(t):
             print(f"{name}: fresh ({int(age)}s), the agent is working")
             continue
         left = RUN_BUDGET - (now - start)
@@ -146,7 +167,7 @@ def check(dry):
         if now >= t["until"]:
             continue
         age = quiet_for(t, now)
-        if age is None or age < t["stale"] or finished(t):
+        if age is None or (age < t["stale"] and not quota_stopped(t)) or finished(t):
             print(f"{name}: came back to life, no round")
             continue
         stamp = time.strftime("%H:%M")

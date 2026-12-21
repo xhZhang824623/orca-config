@@ -1,9 +1,9 @@
 [Unit]
-Description=Check registered long tasks every 10 minutes (task-relay)
+Description=Check registered long tasks every 2 minutes (task-relay)
 
 [Timer]
 OnBootSec=5min
-OnUnitActiveSec=10min
+OnUnitActiveSec=2min
 AccuracySec=30s
 
 [Install]

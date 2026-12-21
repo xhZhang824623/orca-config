@@ -1,0 +1,8 @@
+[Unit]
+Description=Verify recovery of quota-interrupted bot topics and worker tasks
+
+[Service]
+Type=oneshot
+Environment=PATH=/home/nealzhang/.config/orca/linux-orca-cli-shim:/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/python3 %h/orca/projects/Orca环境搭建/bin/quota-recovery apply
+TimeoutStartSec=110

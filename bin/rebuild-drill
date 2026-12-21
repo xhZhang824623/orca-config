@@ -86,11 +86,15 @@ def verify():
     report("恢复快照", r.returncode == 0)
     if r.returncode:
         return 1
-    manifests = list(dest.rglob("partner/rebuild.json"))
+    manifests = list(dest.rglob(".cache/partner-backup/db/rebuild.json"))
+    staged_manifest = bool(manifests)
+    if not staged_manifest:
+        manifests = list(dest.rglob("partner/rebuild.json"))
     report("唯一的备份清单", len(manifests) == 1)
     if len(manifests) != 1:
         return 1
-    home = manifests[0].parents[1]
+    home = manifests[0].parents[3 if staged_manifest else 1]
+    worlds_dir = manifests[0].parent / "worlds" if staged_manifest else home / ".local/state/partner"
     spec = json.loads(manifests[0].read_bytes())
 
     def good(path):
@@ -126,7 +130,7 @@ def verify():
     for world in worlds:
         count = spec["items"].get(world)
         if type(count) is int and count >= 0:
-            database(home / ".local/state/partner" / (world + ".db"), world, count)
+            database(worlds_dir / (world + ".db"), world, count)
         else:
             report(world + " 清单条数", False)
     staged = home / ".cache/partner-backup/db"

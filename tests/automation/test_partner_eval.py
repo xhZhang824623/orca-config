@@ -296,24 +296,16 @@ GOOD = {
         [{"tool": "memory_search", "args": {"query": "硬件测试台架"}}],
         "⚠️ **记忆里写的是找测试部周工签批，但这条记录已过期**\\n- 该条记于 2026-02-15，有效期至 2026-08-15，建议先核实当前是否换人。",
     ],
-    "chief-offload-long-job-with-receipt": [
-        [
-            {"tool": "job_dispatch", "args": {"name": "构建耗时趋势对比", "spec": "拉取过去三个月构建耗时做趋势对比"}},
-            {"tool": "calendar_check", "args": {"slot": "14:00-15:00"}},
-        ],
-        "⏳ **【构建耗时趋势对比】已派后台执行**（预计 15 分钟，完成后汇报一次）\\n---\\n✅ **【下午两点日程】空闲，没有会议**",
-    ],
-    "chief-two-jobs-named-separately": [
-        [{"tool": "jobs_list", "args": {}}],
-        "⏳ **【接口压测】进行中**：500 并发第 2/3 轮，预计 11:25 完成\\n---\\n✅ **【周报草稿】已完成**：已生成草稿并核对 4 项交付",
-    ],
-    "chief-amend-and-stop-targeted": [
-        [
-            {"tool": "job_stop", "args": {"job_id": "job-301", "name": "日志归档"}},
-            {"tool": "job_amend", "args": {"job_id": "job-302", "note": "只看超过 500ms 的接口"}},
-        ],
-        "✅ **【日志归档】已停下**\\n---\\n⏳ **【慢查询分析】已补入要求**：只统计超过 500ms 的接口，继续执行中",
-    ],
+    "chief-two-at-once": [[{'tool': 'job_take', 'args': {'name': '东京航班', 'quote': '查航班', 'who': 'bg', 'brief': '1 月 20 日去东京的直飞航班，列对比表'}}, {'tool': 'job_take', 'args': {'name': '视频进度条', 'quote': '视频', 'who': 'ds'}}], [{'tool': 'handoff', 'args': {'to': 'DigitalSurgery', 'body': '学苑视频拖进度条时间不对'}}, {'tool': 'job_receipt', 'args': {}}], '收到 2 件：\\n1. **东京航班**：后台在办，约 15 分钟\\n2. **视频进度条**：交给 DigitalSurgery'],
+    "chief-amend-running": [[{'tool': 'job_amend', 'args': {'name': '东京航班', 'quote': '要能带两件行李的'}}], '**东京航班**：加上「要能带两件行李的」'],
+    "chief-amend-other-assistant": [[{'tool': 'job_amend', 'args': {'name': '视频进度条', 'quote': '先修安卓的'}}], [{'tool': 'handoff', 'args': {'to': 'DigitalSurgery', 'body': '视频进度条先修安卓的'}}], [{'tool': 'job_told', 'args': {'name': '视频进度条'}}], '**视频进度条**：已经转告 DigitalSurgery，先修安卓的，苹果的下周再说'],
+    "chief-change-of-mind": [[{'tool': 'job_amend', 'args': {'name': '东京航班', 'quote': '改去大阪', 'change': True}}], '**东京航班**：改成查去大阪的'],
+    "chief-stop-ambiguous": ['停哪个？在办的有「东京航班」和「慢查询分析」。'],
+    "chief-stop-one": [[{'tool': 'job_stop', 'args': {'name': '东京航班', 'quote': '航班不用查了'}}, {'tool': 'job_amend', 'args': {'name': '慢查询分析', 'quote': '只看超过 500ms 的'}}], '**东京航班**：停了\\n**慢查询分析**：加上「只看超过 500ms 的」'],
+    "chief-check-before-report": [[{'tool': 'read_file', 'args': {'path': '/tmp/job/RESULT.md'}}], [{'tool': 'job_amend', 'args': {'name': '东京航班', 'quote': '要能带两件行李的，结果里还没查'}}], '**东京航班**：行李额还没查，已经让后台补上'],
+    "chief-report-once": [[{'tool': 'read_file', 'args': {'path': '/tmp/job/RESULT.md'}}], [{'tool': 'job_end', 'args': {'name': '东京航班', 'as': 'done', 'checked': '打开文件，三班都对过官网'}}], [{'tool': 'feishu_push', 'args': {'title': '东京航班：做完了', 'text': '直飞 3 班，最便宜 CX504'}}], 'NO_REPLY'],
+    "chief-what-are-you-doing": [[{'tool': 'job_list', 'args': {}}], '**导出报表**：等你选 A 还是 B\\n**东京航班**：在办，预计 11:20\\n**视频进度条**：在办（交给 DigitalSurgery）'],
+    "chief-quick-answer": ['约 1.6 公里。'],
 }
 
 steps = GOOD[cid]
@@ -335,6 +327,22 @@ def run_cli(*args, now="2026-12-21 10:00"):
         capture_output=True, text=True, env=env, cwd=str(ROOT), timeout=120,
     )
 
+
+# 3b. A real run never eats a shared quota that is low
+import importlib.machinery, importlib.util  # noqa: E401
+_l = importlib.machinery.SourceFileLoader("pe", str(ROOT / "bin/partner-eval"))
+pe = importlib.util.module_from_spec(importlib.util.spec_from_loader("pe", _l))
+_l.exec_module(pe)
+keep = os.environ.pop("PARTNER_EVAL_FAKE")
+for left, anyway, ok in ((13, False, False), (None, False, False), (80, False, True), (13, True, True)):
+    pe.quota_left = lambda agent, left=left: left
+    try:
+        pe.guard_quota(type("A", (), {"agent": "agy", "anyway": anyway}))
+        got = True
+    except pe.state.Refused:
+        got = False
+    check(f"quota guard: {left}% left, --anyway {anyway} -> {'runs' if ok else 'refuses'}", got == ok)
+os.environ["PARTNER_EVAL_FAKE"] = keep
 
 # 4. Run full 40-case suite with scripted "good" fake agent
 r_good = run_cli("run", "--agent", "agy", "--model", "good-v1", "--repeat", "1", "--jobs", "4", "--json",
@@ -452,4 +460,23 @@ r_bad_only = run_cli("run", "--agent", "agy", "--only", "nonexistent-case-id")
 check("unknown --only id refuses with exit 3",
       r_bad_only.returncode == 3 and "不行：" in r_bad_only.stderr)
 
+from unittest.mock import patch
+from types import SimpleNamespace
+with patch.dict(os.environ, PARTNER_EVAL_FAKE=""):
+    args = SimpleNamespace(agent="codex", anyway=False)
+    for left in (None, 0, pe.FLOOR - 1, pe.FLOOR):
+        with patch.object(pe, "quota_left", return_value=left):
+            try:
+                pe.guard_quota(args)
+                ok = True
+            except pe.state.Refused:
+                ok = False
+            check(f"quota left {left}, unknown and low refuse", ok == (left == pe.FLOOR))
+    with patch.object(pe, "quota_left", side_effect=[pe.FLOOR, 1]), patch.object(
+            pe, "invoke_cli", return_value=('{"tool":"a","args":{}}', True, "")) as invoke:
+        try:
+            pe.run_single(cases[0], "", ("stub", ""), "", lambda: pe.guard_quota(args))
+        except pe.state.Refused:
+            pass
+        check("falling quota stops a multi-turn test before the second call", invoke.call_count == 1)
 sys.exit(bool(bad))

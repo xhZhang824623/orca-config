@@ -159,5 +159,11 @@ check("the report line starts with the job's name", code == 0 and "开头写「*
 code, out = cli("end", "慢接口", "--as", "done", "--checked", "x")
 check("a refusal exits 3 with a plain reason", code == 3 and out.startswith("不行："), out)
 
+# --- the behaviour cases are run with the rules the assistant really gets
+shown = (ROOT / "tests/behaviour/rules/chief.md").read_text().split("\n\n", 1)[1].strip()
+rules = (ROOT / "templates/partner-rules.md").read_text() + json.loads((ROOT / "templates/partner-rules-extra.json").read_text())["assistant"]
+gone = [ln for ln in shown.splitlines() if ln and ln not in rules]
+check("the test's rule text is the real rule text", not gone, gone)
+
 print("all good" if not bad else f"{bad} FAILED")
 sys.exit(bool(bad))

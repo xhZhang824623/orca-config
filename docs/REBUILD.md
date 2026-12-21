@@ -236,14 +236,12 @@ EOF
 Docker 或镜像不可用时使用 bubblewrap，临时家目录，网络隔离。
 两种隔离方式都不可用则退出 1。
 
-备份时在家目录下准备 `partner/rebuild.json`。按实际助手目录名、工具仓库相对路径、
-各世界 SQLite 的 objects 条数填写，和相应数据一起备份。示例清单如下。
+每日备份和离线备份都使用 `partner-backup`。它在 `~/.cache/partner-backup/db/` 下生成 `rebuild.json`、`tools/` 和 `worlds/`。各世界的记录数来自 SQLite 在线备份。换机请优先还原 `worlds/` 下的三份一致副本到 `~/.local/state/partner/`，不要带上旧库的 WAL 和 SHM 文件。
 
-```json
-{"bots":["one","two"],"tools":"partner/tools","items":{"company":1,"study":1,"life":1}}
-```
+演练核对助手目录、身份、规则、世界记录条数和工作记录库，运行快照中的 `bin/card-render --check` 和 `bin/selfcheck`。缺失、损坏或条数不符都会报错。保留对含 `partner/rebuild.json` 的旧样本的兼容。
 
-恢复后逐项核对 `.orca/bots`、`partner/identity`、`partner/rules`、
-`.local/state/partner` 和快照中暂存的工作记录库。
-仅运行恢复出的 `bin/card-render --check` 和 `bin/selfcheck`，任何缺失、损坏或条数不符都退出 1。
-缺少清单的旧快照也会报错。
+## 中断接手和七个助手的共同规则
+
+在新环境用 `bin/quota-recovery scan` 只读核对原话题、工作区和派工关系。先确认原助手的运行时支持带目标模型的消息，备份 SOUL，执行 `bin/partner-rules apply --dry-run` 核对差异。按批准的版本发布共同规则并检查 `bin/partner-rules check`。
+
+定时服务包括 `model-policy.timer`、`quota-recovery.timer`、`partner-tick.timer` 和 `task-relay.timer`，同时安装各自对应的 service。新环境保持只读，直到确认旧协调端停止并核对未决回执。恢复时一并带回 `~/.local/state/quota-recovery/state.json`。用 `bin/quota-recovery brief` 查看巡检是否按时运行。
