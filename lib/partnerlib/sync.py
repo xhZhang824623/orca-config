@@ -71,6 +71,19 @@ def classes(text, start, end):
     return out
 
 
+def places(start, end, hours=((0, 1, 2, 3, 4), 9, 21)):
+    """When Neal is normally at the office: the workstation and the stable international line are there. Free rows, so
+    they never count as busy; the latest-start rule reads place and network from them."""
+    out, day = [], dt.datetime.fromtimestamp(start, TZ).date()
+    while day <= dt.datetime.fromtimestamp(end, TZ).date():
+        if day.weekday() in hours[0]:
+            a, b = (dt.datetime.combine(day, dt.time(h), TZ).timestamp() for h in hours[1:])
+            out.append({"start": int(a), "end": int(b), "title": "在公司", "world": "company", "kind": "place", "all_day": False,
+                        "free": True, "place": "office", "network": True})
+        day += dt.timedelta(days=1)
+    return out
+
+
 def tasks(raw, ours):
     """Open Feishu tasks with a due date; the ones NOW.md created are skipped (NOW.md is read directly)."""
     out = []
@@ -113,6 +126,7 @@ def run(_a=None):
     try:
         rows = events(lark("calendar", "+agenda", "--start", iso(start), "--end", iso(end)))
         rows += classes(PROGRAMME.read_text(), start, end) if PROGRAMME.exists() else []
+        rows += places(start, end)
         seen, keep = set(), []
         for e in sorted(rows, key=lambda e: (e["start"], e["title"])):
             if (e["start"], e["end"], e["title"]) not in seen:

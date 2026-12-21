@@ -61,6 +61,8 @@ never read).
 import argparse
 import contextlib
 import fcntl
+import hashlib
+import io
 import json
 import os
 import re
@@ -97,6 +99,7 @@ BOTS = {
 }
 STATE_DIR = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "feishu-push" / "tasks"
 DEMO_STATE_DIR = Path.home() / ".local/state/feishu-push-demo/feishu-push/tasks"  # --demo: bots never look here
+LARK_STATE = Path.home() / ".config/orca/lark-state.json"
 CONFIG = Path(__file__).resolve().parent.parent / "config"
 DEFAULTS_FILE = CONFIG / "feishu-defaults.json"  # which bots may act on a default, for which kinds of action
 QUIET = ((23, 0), (8, 30))     # no new messages from 23:00 to 08:30, unless --urgent
@@ -456,10 +459,76 @@ def msg_time(m):
         return 0
 
 
-def quiet_now(now):
+def night(now):
     lt = time.localtime(now)
     hm_ = (lt.tm_hour, lt.tm_min)
     return hm_ >= QUIET[0] or hm_ < QUIET[1]
+
+
+def partner_mod(name):
+    """A partner module (time windows, modes), or None: then only the night is quiet, as before."""
+    try:
+        if not json.loads((CONFIG / "partner.json").read_text()).get("away"):
+            return None
+        root = str(Path(__file__).resolve().parent.parent / "lib")
+        if root not in sys.path:
+            sys.path.insert(0, root)
+        return __import__(f"partnerlib.{name}", fromlist=[name])
+    except Exception:  # noqa: BLE001 - a broken calendar must never stop a card
+        return None
+
+
+def neal_here(now):
+    """Neal wrote to an assistant in the last 10 minutes: he is on his phone, whatever the calendar says."""
+    try:
+        seen = json.loads(LARK_STATE.read_text())["seenMessages"]
+        return any(0 <= now - m["seenAt"] / 1000 < 600 for m in seen[-50:])
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+_away = {}
+
+
+def away_until(now):
+    """In a class, a meeting, a flight …: when Neal can next be reached; None when he can be now."""
+    slot = int(now // 60)
+    if slot not in _away:
+        _away.clear()
+        _away[slot] = None
+        windows = partner_mod("windows")
+        if windows and not night(now) and not neal_here(now):
+            try:
+                if not windows.reachable(now):
+                    _away[slot] = windows.next_gap(now)[0]
+            except Exception:  # noqa: BLE001
+                pass
+    return _away[slot]
+
+
+def mode_defers(bot_key, now):
+    """The mode Neal switched on (sprint, deadline …) says this assistant's cards wait; until 20:00, or its end."""
+    modes, state = partner_mod("modes"), partner_mod("state")
+    if not modes or not state:
+        return False
+    try:
+        mode, world = modes.current(), state.BOT_WORLD.get(bot_key)
+        rule = mode["defer"].get(world) if world else None
+        return bool(rule) and bot_key not in mode["now"] and not (rule == "20:00" and time.localtime(now).tm_hour >= 20)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def quiet_now(now, bot_key=None):
+    """Nothing may ring now: at night, while Neal is in class / a meeting, or (with bot_key) while a mode defers it."""
+    if bot_key and BOTS[bot_key].get("other_tenant"):
+        return night(now)           # Juan's chat: Neal's classes and modes say nothing about when Juan can be reached
+    return night(now) or away_until(now) is not None or bool(bot_key and mode_defers(bot_key, now))
+
+
+def release_text(now):
+    until = away_until(now)
+    return f"{hm(until)} 你有空档时发" if until and not night(now) else "08:30 后发" if night(now) else "这个模式的空档里发"
 
 
 def next_did(bot_key):
@@ -720,7 +789,12 @@ def default_note(t, now, *, compact=False):
 
 def decision_timing(t, now, *, compact=False):
     wait = "等你回答再继续" if compact and t.get("hint") else "等你回复再继续"
-    return default_note(t, now, compact=compact) or wait
+    note, c = default_note(t, now, compact=compact), t.get("closes_ts")
+    if note or not c:
+        return note or wait
+    if c <= now:
+        return f"已过 {progress_time(c, now)} 的时限，仍可补定"
+    return f"{progress_time(c, now)} 前要定" + (f"，准备要 {t['prep_min']} 分钟" if t.get("prep_min") else "")
 
 
 def decision_overview(t, what, still, multi, now, did):
@@ -1147,7 +1221,7 @@ def paused_overview(t, now, steps, cur, still, hold):
         else:
             lines.append(f"收到决策卡{did} 后按提示回复" if did else "收到决策卡后按提示回复")
             if (hold or t.get("ask_held")) and quiet_now(now):
-                earliest = parse_eta("%02d:%02d" % QUIET[1], now)
+                earliest = away_until(now) or parse_eta("%02d:%02d" % QUIET[1], now)
                 lines.append(f"最早 {progress_time(earliest, now)} 发卡")
         lines.append(decision_timing(t, now))
     return header, summary, boxed([md("\n".join(lines))], "yellow-50", "6px 10px")
@@ -1228,7 +1302,7 @@ def ping(bot, message_id, text):
 
 # everything that belongs to one question card; dropped when it closes or a new question replaces it
 DECISION_KEYS = ("ask", "options", "questions", "verdict", "facts", "default_letter", "default_ts", "default_pinged",
-                 "default_kind", "about", "now", "q_details", "did", "asked_ts", "ask_held")
+                 "default_kind", "about", "now", "q_details", "did", "asked_ts", "ask_held", "handed", "closes_ts", "prep_min")
 
 
 def parse_default(raw, qs, now):
@@ -1244,7 +1318,7 @@ def parse_default(raw, qs, now):
         sys.exit(f"--default {letter}: use 建议@TIME with several questions, or a letter of the one question")
     ts = parse_eta(m.group(2), now)
     ts = ts + 86400 if ts <= now else ts  # a deadline already passed today means tomorrow
-    if quiet_now(ts):
+    if night(ts):
         sys.exit(f"--default {hm(ts)} 落在免打扰时段（23:00–08:30）里；改到 08:30 之后")
     return letter, ts
 
@@ -1311,7 +1385,7 @@ def publish(bot, t, now, path, hold=False):
     if hold or (not quiet_now(now) and quiet_now(time.time())):
         t["held"] = True
         save(path, t)
-        print(f"quiet hours: card held, goes out after 08:30 ({t['state']})")
+        print(f"quiet: card held, {release_text(now)} ({t['state']})")
         return True
     data, err = send(bot, t["chat"], card)
     if data is None:
@@ -1416,7 +1490,7 @@ def send_result(bot, t, now, path, hold=False):
     if hold:
         t["result_held"] = True
         save(path, t)
-        print("quiet hours: result card held, goes out after 08:30")
+        print(f"quiet: result card held, {release_text(now)}")
         return True
     key = t.setdefault("result_key", f"fp-r-{uuid.uuid4().hex}")
     data, err = send(bot, t["chat"], result_card(bot, t, now), key)
@@ -1527,6 +1601,14 @@ def run_task(a, bot_key, bot, body):
             t["default_letter"], t["default_ts"] = parse_default(a.default, open_questions(t), now)
             t["default_kind"] = a.default_kind
             t.pop("default_pinged", None)
+        if a.closes is not None:
+            if not open_questions(t):
+                sys.exit("--closes needs an open question")
+            t["closes_ts"], t["prep_min"] = parse_eta(a.closes, now), a.prep
+            back = away_until(now)
+            if back and t["closes_ts"] - (a.prep or 0) * 60 < back and not a.urgent:
+                print(f"Neal can't be reached before {hm(back)}, and this choice closes first: treat it as unanswered (wait or take the "
+                      "pre-authorised default) and log it: partner gate missed --why '…'")
         if a.headline is not None:
             t["headline"] = plain("headline", a.headline)
         if a.you is not None:
@@ -1545,7 +1627,7 @@ def run_task(a, bot_key, bot, body):
 
         ends = t["state"] in ("done", "failed") and t["state"] != before
         wants_result = ends and not a.no_ping and (t["state"] == "failed" or a.notify)
-        hold = quiet_now(now) and not a.urgent
+        hold = quiet_now(now, bot_key) and not a.urgent
         if a.dry_run:
             if has_live_card(t):
                 print(json.dumps(render_task(bot, t, now, hold=hold), ensure_ascii=False, indent=1))
@@ -1571,12 +1653,12 @@ def run_task(a, bot_key, bot, body):
             print(f"{'pushed' if fresh else 'updated'} live card {t['message_id']} ({t['state']})")
 
         if t["state"] == "decide" and questions(t):
-            if new_qs or a.repost or not (t.get("ask_msg") or t.get("ask_held")):
+            if new_qs or a.repost or not (t.get("ask_msg") or t.get("ask_held") or t.get("handed") == t.get("did")):
                 old_q = t.get("ask_msg") if a.repost else None
                 if hold:
                     t["ask_held"] = True
                     save(path, t)
-                    print(f"quiet hours: question card {t.get('did')} held, goes out after 08:30")
+                    print(f"quiet: question card {t.get('did')} held, {release_text(now)}")
                 elif not send_question(bot_key, bot, t, now, path, replace=old_q):
                     if closing:
                         patch_or_queue(bot, path, t, closing, moved_stub(t, now))
@@ -1601,10 +1683,12 @@ def reap():
     and flag overdue progress cards (once each). Nothing rings in quiet hours. --dry-run only reports."""
     now = time.time()
     if not quiet_now(now):
-        flush_held(now)
+        release_partner(now)
+        hand_over(now)
+    flush_held(now)
     for path in sorted(STATE_DIR.glob("*__*.json")):
         bot_key, task = path.stem.split("__", 1)
-        if bot_key not in BOTS or BOTS[bot_key].get("other_tenant"):
+        if bot_key not in BOTS:
             continue
         with contextlib.nullcontext() if DRY_RUN else locked(path):
             t = json.loads(path.read_text())
@@ -1613,8 +1697,8 @@ def reap():
                 left = [r for r in t["retry_patches"] if not patch(bot, r["id"], r["card"])[0]]
                 t["retry_patches"] = left or None
                 save(path, t)
-            held = [k for k in ("held", "ask_held", "result_held") if t.get(k)]
-            if held and not quiet_now(time.time()):
+            held = [k for k in ("held", "ask_held", "result_held") if t.get(k) and not (k == "held" and t.get("listed"))]
+            if held and not quiet_now(time.time(), bot_key):
                 if DRY_RUN:
                     print(f"[dry-run] would send held {held}: {path.stem}")
                 else:
@@ -1624,11 +1708,13 @@ def reap():
                         else:
                             t.pop("held")  # finished overnight: routine, the brief lists it
                             save(path, t)
-                    if t.get("ask_held") and t.get("state") == "decide" and not quiet_now(time.time()):
+                    if t.get("ask_held") and t.get("state") == "decide" and not quiet_now(time.time(), bot_key):
                         send_question(bot_key, bot, t, now, path)
-                    if t.get("result_held") and not quiet_now(time.time()):
+                    if t.get("result_held") and not quiet_now(time.time(), bot_key):
                         send_result(bot, t, now, path)
                     print(f"sent held {held}: {path.stem}")
+            if bot.get("other_tenant"):
+                continue                   # only what was held; the rest needs a chat this service can read
             if (t.get("state") == "decide" and t.get("default_ts") and now >= t["default_ts"]
                     and not t.get("default_pinged") and default_allowed(bot_key, t.get("default_kind"))):
                 if quiet_now(time.time()):
@@ -1701,6 +1787,122 @@ def reap():
     return 0
 
 
+def release_partner(now):
+    """The partner's own held messages (deadlines, latest starts …) first: its card then takes the held cards along."""
+    if partner_mod("gate") and not DRY_RUN:
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            subprocess.run([str(Path(__file__).resolve().parent / "partner"), "gate", "release"],
+                           capture_output=True, text=True, timeout=120)
+
+
+def hand_over(now, extra=None):
+    """Neal can be reached again: everything held for him in ONE card in the Assistant's chat, questions first, the one
+    that expires first on top; he answers 「#1 A #2 B」 there. extra: lines the partner's gate adds. With fewer than two
+    things to say (and no extra) nothing happens here: --reap sends the one card as it is. Returns True when sent."""
+    with contextlib.nullcontext() if DRY_RUN else locked(STATE_DIR.parent / "hand-over"):
+        found = []
+        for bot_key, task, t in all_tasks():
+            if BOTS[bot_key].get("other_tenant") or quiet_now(now, bot_key):
+                continue
+            if t.get("ask_held") and t.get("state") == "decide" and open_questions(t):
+                found.append(("ask", bot_key, task, t))
+            elif t.get("result_held"):
+                found.append(("result", bot_key, task, t))
+            elif t.get("held") and t.get("state") == "running" and not t.get("listed"):
+                found.append(("started", bot_key, task, t))
+        rings = [f for f in found if f[0] != "started"]
+        if not extra and len(rings) < 2:
+            return False
+        numbers = {}
+        if any(f[0] == "ask" for f in found):
+            with contextlib.redirect_stdout(io.StringIO()):
+                list_pending()
+            with contextlib.suppress(OSError, ValueError, KeyError):
+                numbers = {(i["bot"], i["task"], i["did"]): i["k"] for i in json.loads(snapshot_file().read_text())["items"]}
+        card = render_hand_over(found, numbers, extra, now)
+        if DRY_RUN:
+            print(json.dumps(card, ensure_ascii=False, indent=1))
+            return True
+        key = "fp-o-" + hashlib.sha256(json.dumps([[f[0], f[1], f[2], f[3].get("did")] for f in found] + [extra]).encode()).hexdigest()[:32]
+        a = BOTS["assistant"]
+        data, err = send(a, a["chats"]["dm"], card, key)
+        if data is None:
+            print(f"hand-over card failed, the cards go out one by one:\n{err}", file=sys.stderr)
+            return False
+        for kind, bot_key, task, _ in found:
+            path = task_file(bot_key, task)
+            with locked(path):
+                t = json.loads(path.read_text())
+                if kind == "ask" and t.pop("ask_held", None):
+                    t["handed"] = t.get("did")
+                    t.pop("ask_key", None)
+                    if t.get("held"):
+                        t["listed"] = now
+                elif kind == "result":
+                    t.pop("result_held", None)
+                    t.pop("result_key", None)
+                elif kind == "started":
+                    t["listed"] = now
+                save(path, t)
+        print(f"hand-over card {data.get('message_id')}: {len(found)} cards in one")
+        return True
+
+
+def render_hand_over(found, numbers, extra, now):
+    order = {"ask": 0, "result": 1, "started": 2}
+    found = sorted(found, key=lambda f: (order[f[0]], f[3].get("closes_ts") or 9e12, f[3].get("asked_ts") or 0))
+    asks, done, other, hint = [], [], [], []
+    for kind, bot_key, task, t in found:
+        name = BOTS[bot_key]["name"]
+        if kind == "ask":
+            k = numbers.get((bot_key, task, t.get("did", "")), "?")
+            qs, multi, picks = open_questions(t), len(open_questions(t)) > 1, []
+            lines = [f"**#{k} {t['title']}** · {name}" + closes_note(t, now)]
+            if t.get("about"):
+                lines.append(f"<font color='grey'>{t['about']}</font>")
+            for q in qs:
+                lines.append((f"{q['n']}. " if multi else "") + q["ask"])
+                lines += [f"　{q['n'] if multi else ''}{o['letter']}　{o['text']}{'　（推荐）' if o['rec'] else ''}" for o in q["options"]]
+                if rec_of(q):
+                    picks.append((str(q["n"]) if multi else "") + rec_of(q))
+            asks.append("\n".join(lines))
+            if len(picks) == len(qs) and (t.get("closes_ts") or now + 1) > now:
+                hint.append(f"#{k} " + " ".join(picks))
+        elif kind == "result":
+            you = f"\n　待你：{t['you']}" if t.get("you") else ""
+            done.append(f"{'✅' if t['state'] == 'done' else '❌'} {t.get('headline') or t['title']} · {name}{you}")
+        else:
+            other.append(f"⏳ {t['title']} · {name}" + (f"，预计 {hm(t['eta_ts'])}" if t.get("eta_ts") else ""))
+    elements = [boxed([md(x)], "yellow-50") for x in asks]
+    if extra:
+        elements.append(md(extra))
+    if hint:
+        elements.append(md(f"都按推荐就回：**{' '.join(hint)}**"))
+    if done:
+        elements.append(md("\n".join(done)))
+    if other:
+        elements.append(md("\n".join(other)))
+    count = " · ".join(x for x in (f"{len(asks)} 件等你定" if asks else "", f"{len(done)} 件有结果" if done else "",
+                                   f"{len(other)} 件在做" if other else "") if x) or "有事要告诉你"
+    mins = max(1, len(asks) + (1 if extra or done else 0))
+    elements.append(footer(f"看完约 {mins} 分钟 · 其余没意见不用回 · {hm(now)}"))
+    return {"schema": "2.0", "config": {"update_multi": True, "summary": {"content": f"📦 {count}"}},
+            "header": {"template": "yellow" if asks else "blue", "title": {"tag": "plain_text", "content": "📦 空档交接"},
+                       "subtitle": {"tag": "plain_text", "content": count}},
+            "body": {"elements": elements, "vertical_spacing": "8px"}}
+
+
+def closes_note(t, now):
+    """When a question stops being answerable, and what then."""
+    c = t.get("closes_ts")
+    if not c:
+        return ""
+    if c <= now:
+        return " · <font color='red'>已过时限，等你补定</font>"
+    prep = f"，准备要 {t['prep_min']} 分钟" if t.get("prep_min") else ""
+    return f" · <font color='orange'>{progress_time(c, now)} 前要定{prep}</font>"
+
+
 def heartbeat():
     """Run by status-truth every 2 minutes: an open progress card whose bot is still working (its Claude log, or a
     background helper's, was written after the card's last update) gets a silent edit saying so, at most every
@@ -1771,7 +1973,7 @@ def hold_plain(bot_key, chat, card):
     tmp.write_text(json.dumps({"bot": bot_key, "chat": chat, "card": card, "key": f"fp-h-{uuid.uuid4().hex}"},
                               ensure_ascii=False))
     tmp.replace(f)
-    print(f"quiet hours: message held, goes out after 08:30 ({f.name})")
+    print(f"quiet: message held, {release_text(time.time())} ({f.name})")
 
 
 def flush_held(now):
@@ -1784,7 +1986,7 @@ def flush_held(now):
 
 def flush_one(f):
     m = json.loads(f.read_text())
-    if BOTS[m["bot"]].get("other_tenant") or quiet_now(time.time()):
+    if quiet_now(time.time(), m["bot"]):
         return
     if DRY_RUN:
         print(f"[dry-run] would send held message {f.name}")
@@ -1886,7 +2088,7 @@ def _list_pending():
         if note:
             extra.append(note)
         if t.get("ask_held"):
-            extra.append("卡片 08:30 后才发")
+            extra.append(f"卡片{release_text(now)}")
         rows.append((k, f"#{k}\t{BOTS[bot_key]['name']}\t{t.get('did', '')}\t{t['title']}\t{asks}"
                         f"\t等了 {span(now - asked)}" + "".join(f"\t{x}" for x in extra)))
     if not DRY_RUN:
@@ -1902,7 +2104,7 @@ def answer_from_brief(raw, demo):
         snap = json.loads(snapshot_file().read_text())
     except (OSError, ValueError):
         sys.exit("no --pending list yet; run feishu-push --pending first")
-    if snap.get("day") != time.strftime("%Y-%m-%d"):
+    if snap.get("day") != time.strftime("%Y-%m-%d", time.localtime(time.time())):
         sys.exit("the numbered list is from another day; run feishu-push --pending again and answer by the new numbers")
     by_k = {i["k"]: i for i in snap["items"]}
     parts = re.findall(r"#\s*(\d+)\s*([^#]+)", raw)
@@ -2011,6 +2213,10 @@ def main():
     ap.add_argument("--answer", metavar="'#1 A #2 1B'", help="answer numbered questions from the brief")
     ap.add_argument("--recent", action="store_true", help="tasks ended in the last 24 h and still running, all bots")
     ap.add_argument("--reap", action="store_true", help="timer: held cards, due defaults, overdue cards")
+    ap.add_argument("--hand-over", metavar="LINES", nargs="?", const="",
+                    help="one card with everything held for Neal (the partner's gate calls this with its own lines)")
+    ap.add_argument("--closes", help="decision: the choice disappears at this time, e.g. 17:00 or 2h")
+    ap.add_argument("--prep", type=int, metavar="MIN", help="decision: minutes needed after the answer, before --closes")
     ap.add_argument("--heartbeat", action="store_true", help="timer: say on open cards that the bot still works")
     ap.add_argument("--demo", action="store_true", help="use the demo state dir, which bots never read")
     ap.add_argument("--dry-run", action="store_true")
@@ -2026,6 +2232,8 @@ def main():
         return reap()
     if a.heartbeat:
         return heartbeat()
+    if a.hand_over is not None:
+        return 0 if hand_over(time.time(), a.hand_over) else 1
     if a.pending:
         return list_pending()
     if a.recent:
@@ -2085,7 +2293,7 @@ def main():
     if a.dry_run:
         print(json.dumps(card, ensure_ascii=False, indent=1))
         return 0
-    if quiet_now(now) and not a.urgent:
+    if quiet_now(now, a.bot) and not a.urgent:
         hold_plain(a.bot, chat, card)
         return 0
     data, err = send(bot, chat, card)

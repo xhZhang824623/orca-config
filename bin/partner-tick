@@ -1,0 +1,101 @@
+#!/usr/bin/python3
+"""The partner's one clock: every 5 minutes run each job that is due, each on its own, so one failure stops only itself.
+
+  partner-tick run       what the timer calls
+  partner-tick status    one Chinese line for the morning brief (which jobs have been failing, or all well)
+  partner-tick list      every job with its interval and last good run
+State: <partner state>/tick.json. No job uses a model; the outside heartbeat runs last so it reports this run's health.
+"""
+import fcntl
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+BIN = Path(__file__).resolve().parent
+sys.path.insert(0, str(BIN.parent / "lib"))
+from partnerlib import state  # noqa: E402
+
+JOBS = [        # name, minutes between good runs, Chinese name, command
+    ("sync", 30, "日历和任务同步", ["sync", "run"]),
+    ("deadlines", 15, "截止提醒", ["deadlines", "check"]),
+    ("deadline-calendar", 360, "截止进日历", ["deadlines", "calendar"]),
+    ("reconcile", 1440, "提醒对账", ["deadlines", "reconcile"]),
+    ("gate", 5, "空档交接", ["gate", "release"]),
+    ("start", 30, "最晚开工提醒", ["start", "check"]),
+    ("cards", 5, "固定卡片", ["day", "cards"]),
+    ("beat", 5, "外部心跳", ["beat", "ping"]),
+]
+LATE = 3
+
+
+def path():
+    return state.root() / "tick.json"
+
+
+def load():
+    try:
+        return json.loads(path().read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def run():
+    state.root().mkdir(parents=True, exist_ok=True, mode=0o700)
+    with (state.root() / "tick.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return 0                       # the last run is still going
+        seen, now = load(), state.now()
+        for name, every, _, cmd in JOBS:
+            r = seen.setdefault(name, {})
+            if now - r.get("ok", 0) < every * 60 - 60:
+                continue
+            try:
+                p = subprocess.run([str(BIN / "partner"), *cmd], capture_output=True, text=True, timeout=240)
+                bad = "" if p.returncode == 0 else (p.stderr.strip() or p.stdout.strip() or f"exit {p.returncode}")
+            except (OSError, subprocess.SubprocessError) as e:
+                bad = type(e).__name__
+            if bad:
+                r["fails"], r["why"] = r.get("fails", 0) + 1, bad.splitlines()[-1][:160]
+                print(f"{name}: {r['why']}", file=sys.stderr)
+            else:
+                r.clear()
+                r["ok"] = now
+            part = path().with_suffix(".part")
+            part.write_text(json.dumps(seen, ensure_ascii=False))
+            os.replace(part, path())
+    return 0
+
+
+def status():
+    seen = load()
+    last = max((r.get("ok", 0) for r in seen.values()), default=0)
+    if not last:
+        print("伙伴定时服务：还没跑过，要查。")
+    elif state.now() - last > 1800:
+        print(f"伙伴定时服务：{int((state.now() - last) / 60)} 分钟没跑成了，要查。")
+    else:
+        bad = [f"{label}（{seen[n].get('why', '')[:40]}）" for n, _, label, _ in JOBS if seen.get(n, {}).get("fails", 0) >= LATE]
+        print("伙伴定时服务：" + ("这些没跑成，要查：" + "、".join(bad) if bad else "都正常。"))
+    return 0
+
+
+def listing():
+    seen = load()
+    for name, every, label, _ in JOBS:
+        r = seen.get(name, {})
+        ok = time.strftime("%m-%d %H:%M", time.localtime(r["ok"])) if r.get("ok") else "-"
+        print(f"{label}\t每 {every} 分钟\t上次成功 {ok}" + (f"\t失败 {r['fails']} 次：{r['why']}" if r.get("fails") else ""))
+    return 0
+
+
+if __name__ == "__main__":
+    cmd = sys.argv[1] if len(sys.argv) > 1 else ""
+    if cmd not in ("run", "status", "list"):
+        print(__doc__)
+        sys.exit(2)
+    sys.exit({"run": run, "status": status, "list": listing}[cmd]())

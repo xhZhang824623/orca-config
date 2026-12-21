@@ -1,0 +1,9 @@
+[Unit]
+Description=Partner clock: sync, deadlines, held messages, fixed cards, outside heartbeat (no model)
+
+[Service]
+Type=oneshot
+Environment=PATH=/home/nealzhang/.nvm/versions/node/v20.20.1/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/python3 /home/nealzhang/orca/projects/Orca环境搭建/bin/partner-tick run
+TimeoutStartSec=900
+Nice=5

@@ -1,0 +1,104 @@
+#!/usr/bin/python3
+"""One source for the rules every assistant shares, copied into each bot's SOUL.md between two marks.
+
+  templates/partner-rules.md + partner-rules-extra.json   the source (edit here, then apply)
+  templates/partner-rules-own.md                          the same for an assistant whose owner is not Neal
+  ~/.orca/bots/<bot>/SOUL.md                              generated part between the marks; the rest is the bot's own
+
+  partner-rules apply [--bot NAME] [--dry-run]   write the generated part; a copy edited by hand is NOT overwritten
+                                                 (exit 1, says which) unless --force
+  partner-rules check                            one line per problem: missing, out of date, edited by hand
+"""
+import hashlib
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+BOTS = Path(os.environ.get("PARTNER_BOTS", Path.home() / ".orca/bots"))
+P = "/home/nealzhang/orca/projects/Orca环境搭建/bin/partner"
+# folder: (push key, world shown in the rules, which extra parts)
+WHO = {"assistant": ("assistant", "<这件事所属的世界：company / study / life>", ["assistant"]),
+       "digitalsurgery": ("ds", "company", []), "telesurgery": ("tele", "company", []),
+       "cuhk-assistant": ("cuhk", "study", ["study"]), "medair-assistant": ("medair", "study", ["study"]),
+       "mail-assistant": ("mail", "life", []), "juan-assistant": ("juan", "life", [])}
+OWN = {"juan-assistant"}      # its owner is not Neal: same foundation, but nothing of theirs goes into Neal's orders and overview
+MARK = re.compile(r"<!-- 伙伴核心：由 templates/partner-rules\.md 生成，勿手改 · (\w{12}) -->\n(.*?)<!-- 伙伴核心结束 -->\n", re.S)
+
+
+def body(name):
+    key, world, extra = WHO[name]
+    text = (ROOT / f"templates/partner-rules{'-own' if name in OWN else ''}.md").read_text()
+    parts = json.loads((ROOT / "templates/partner-rules-extra.json").read_text())
+    return (text.replace("{{EXTRA}}", "".join(parts[e] + "\n" for e in extra)).replace("{{P}}", P)
+            .replace("{{WORLD}}", world).replace("{{AS}}", key).rstrip() + "\n")
+
+
+def digest(text):
+    return hashlib.sha256(text.encode()).hexdigest()[:12]
+
+
+def block(name):
+    b = body(name)
+    return f"<!-- 伙伴核心：由 templates/partner-rules.md 生成，勿手改 · {digest(b)} -->\n{b}<!-- 伙伴核心结束 -->\n"
+
+
+def state_of(name, text):
+    m = MARK.search(text)
+    if not m:
+        return "missing"
+    if digest(m[2]) != m[1]:
+        return "edited"
+    return "ok" if m[0] == block(name) else "old"
+
+
+def place(name, text):
+    """In front of the 「Never」 section when there is one, so the hard limits stay last; else at the end."""
+    m = MARK.search(text)
+    if m:
+        return text[:m.start()] + block(name) + text[m.end():]
+    at = re.search(r"^## Never", text, re.M)
+    return (text[:at.start()] + block(name) + "\n" + text[at.start():]) if at else text.rstrip() + "\n\n" + block(name)
+
+
+def main():
+    args = sys.argv[1:]
+    if not args or args[0] not in ("apply", "check"):
+        print(__doc__)
+        return 2
+    only = args[args.index("--bot") + 1] if "--bot" in args else None
+    if only and only not in WHO:
+        sys.exit(f"no such bot folder: {only}")
+    words, bad = {"missing": "没有共用规则", "old": "共用规则不是最新", "edited": "共用规则被手改过，先把改动收进模板"}, 0
+    for name in [only] if only else WHO:
+        path = BOTS / name / "SOUL.md"
+        if not path.exists():
+            continue
+        text = path.read_text()
+        st = state_of(name, text)
+        if args[0] == "check":
+            if st != "ok":
+                bad = 1
+                print(f"{name}：{words[st]}")
+            continue
+        if st == "edited" and "--force" not in args:
+            bad = 1
+            print(f"{name}：{words[st]}（没覆盖）")
+            continue
+        new = place(name, text)
+        if new != text:
+            print(f"{'would write' if '--dry-run' in args else 'wrote'} {path}")
+            if "--dry-run" not in args:
+                part = path.with_name(".SOUL.partner-tmp")
+                part.write_text(new)
+                part.chmod(path.stat().st_mode & 0o777)
+                os.replace(part, path)
+    if args[0] == "check" and not bad:
+        print("共用规则：每个助手都是最新的")
+    return bad
+
+
+if __name__ == "__main__":
+    sys.exit(main())
