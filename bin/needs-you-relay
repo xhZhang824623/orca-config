@@ -56,7 +56,7 @@ def tell(key, text):
         print(f"{key}: bot not told, Orca did not list its bots: {e}", file=sys.stderr)
         return False
     session = next((b.get("chatSessionId") for b in fleet if b["name"] == fp.BOTS[key]["name"]), None)
-    return bool(session and oa.say(session, "【系统自动消息，不是 Neal 本人写的】" + text))
+    return bool(session and oa.say(session, "【伙伴服务】" + text))
 
 
 QSTATE = fp.STATE_DIR.parent / "orca-questions.json"   # relayed Orca questions: card, answer status

@@ -322,7 +322,7 @@ def handover_text(old, new, why):
             "接着把没做完的活做完。")
 
 
-AUTO = "【系统自动消息，不是 Neal 本人写的】"
+AUTO = "【伙伴服务】"
 
 
 def wake(name, body, op=None):

@@ -53,7 +53,7 @@ def sent(cmd):
     assert set(env)=={"sessionId","clientOperationId","expectedRuntimeFence","payloadFingerprint"} and env["expectedRuntimeFence"]==7
     assert __import__("re").fullmatch(r"\d{13}-[0-9a-f]{32}", env["clientOperationId"]) and len(env["payloadFingerprint"])==64
     text=p["body"]["blocks"][0]["text"]
-    assert p["body"]["role"]=="user" and text.startswith("【系统自动消息，不是 Neal 本人写的】")
+    assert p["body"]["role"]=="user" and text.startswith("【伙伴服务】")
     return env["clientOperationId"], text, env["sessionId"]
 def run(cmd,**k):
     calls.append(("send",*sent(cmd)))
@@ -230,7 +230,7 @@ def stale(cmd,**k):
     ops.append(sent(cmd)[0]); r=R(); r.returncode=0; r.stderr=""
     r.stdout=json.dumps({"ok":True,"result":{"ok":len(ops)>1,"refusal":{"code":"stale-fence"}}}); return r
 mp.subprocess.run=stale
-check("stale fence: one retry, same id", oa.say("home-telesurgery","【系统自动消息，不是 Neal 本人写的】x") is True and len(ops)==2 and ops[0]==ops[1])
+check("stale fence: one retry, same id", oa.say("home-telesurgery","【伙伴服务】x") is True and len(ops)==2 and ops[0]==ops[1])
 def down(cmd,**k):
     r=R(); r.returncode=1; r.stderr="orca-rpc: Orca is not running"; r.stdout=""; return r
 mp.subprocess.run=down
