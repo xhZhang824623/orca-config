@@ -40,8 +40,16 @@ with sqlite3.connect(q.oa.DB) as db:
     db.execute("INSERT INTO journal_items VALUES ('topic',1,'turn',NULL,'request','turn',0,1000000,2,'{}',NULL,'completed')")
     db.execute("INSERT INTO journal_items VALUES ('topic',1,'limit','turn',NULL,'status',0,NULL,3,?,NULL,NULL)",
                (json.dumps({"body": {"failure": limit}}),))
+    db.execute("INSERT INTO agent_session_records VALUES ('executor',?)", (json.dumps(rec),))
+    db.execute("""INSERT INTO journal_items SELECT 'executor',epoch,item_id,turn_item_id,opener_item_id,
+        kind,hidden,turn_completed_at,ordinal,payload_json,message_role,lifecycle_state FROM journal_items
+        WHERE session_id='topic'""")
 with sqlite3.connect(q.RUNS) as db:
     db.executescript("""CREATE TABLE runs(id, coordinator_orca_session_id);
+    CREATE TABLE dispatch_contexts(id, assignee_orca_session_id);
+    CREATE TABLE worker_dispatches(dispatch_id);
+    INSERT INTO dispatch_contexts VALUES ('old0','executor');
+    INSERT INTO worker_dispatches VALUES ('old0');
     INSERT INTO runs VALUES ('r','topic');
     CREATE TABLE tasks(id, run_id, status);""")
     db.executemany("INSERT INTO tasks VALUES (?,'r','dispatched')", [(str(i),) for i in range(4)])
@@ -61,7 +69,7 @@ logs["old3"][-1]["role"] = "user"
 
 def cli(*args):
     if args[:2] == ("bot", "chats"):
-        return dict(chats=[dict(id="topic")])
+        return dict(chats=[dict(id="topic"), dict(id="executor")])
     if args[1] == "worker-list":
         more = "--cursor" not in args
         return dict(workers=rows[:2] if more else rows[2:], page=dict(hasMore=more, nextCursor="next"))
@@ -76,6 +84,8 @@ q.mp.fp_mod().quiet_now = lambda t: False
 q.mp.fp_mod().note_event = Mock()
 snapshot = q.collect(1060)
 chats, hits, active = snapshot
+check("an executor in bot chats is handled only via its coordinator",
+      "executor" not in chats and all(x["sid"] == "topic" for x in hits.values()) and "old0" in hits)
 check("S10 three stalled workers and one original topic, across pages, no foreign task or quoted refusal",
       len(hits) == 4 and "old3" not in hits and "old9" not in hits)
 unknown = worker(2)
@@ -115,6 +125,12 @@ rows[2]["projection"]["workspace"]["id"] = "ws2"
 q.reconcile(1240, s, chats, {}, active)
 check("all branches verified before ten minutes", all(x["closed"] <= x["at"] + q.WINDOW for x in s.values()))
 check("no false warnings", not q.mp.push.called)
+stale = {"chat:executor:request": dict(sid="executor", opener="request", phase="accepted", at=1000)}
+q.reconcile(1720, stale, chats, {}, {})
+retired = stale["chat:executor:request"]
+check("an exited executor's duplicate chat is retired without a false alarm or retry",
+      retired["phase"] == "duplicate_worker" and retired["closed"] == 1720 and not retired["late"]
+      and not q.mp.push.called and q.oa.say.call_count == 1)
 
 q.oa.say.reset_mock()
 q.oa.say.return_value = None

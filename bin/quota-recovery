@@ -77,6 +77,13 @@ def chat_limit(db, sid, rec):
         return turn["at"] / 1000, row[1]
 
 
+def worker_sessions(runs):
+    """Orca lists some supervised executors as bot chats until their terminal exits."""
+    return {row[0] for row in runs.execute("""SELECT d.assignee_orca_session_id
+        FROM dispatch_contexts d JOIN worker_dispatches w ON w.dispatch_id=d.id
+        WHERE d.assignee_orca_session_id IS NOT NULL""")}
+
+
 def collect(now, only=None):
     chats, incidents, active = {}, {}, {}
     with oa.db() as db, sqlite3.connect(RUNS.as_uri() + "?mode=ro", uri=True) as runs:
@@ -88,8 +95,11 @@ def collect(now, only=None):
             except (OSError, ValueError, subprocess.SubprocessError) as exc:
                 print(f"{bot['folder']}: chat list unavailable ({type(exc).__name__})", file=sys.stderr)
                 continue
+            supervised = worker_sessions(runs)
             for chat in listed:
                 sid = chat["id"]
+                if sid in supervised:
+                    continue  # Only the coordinator may retry this Task.
                 rec = session(db, sid)
                 if chat.get("closed") or rec.get("location", {}).get("executionHostId") != "local":
                     continue
@@ -191,6 +201,13 @@ def proof(x, active, db):
 def reconcile(now, state, chats, incidents, active, dry=False):
     todo = collections.defaultdict(list)
     warnings = collections.defaultdict(list)
+    # Retire duplicate chat incidents left by older versions, including exited workers.
+    if not dry and any("opener" in x and not x.get("closed") for x in state.values()):
+        with sqlite3.connect(RUNS.as_uri() + "?mode=ro", uri=True) as runs:
+            supervised = worker_sessions(runs)
+        for x in state.values():
+            if "opener" in x and not x.get("closed") and x["sid"] in supervised:
+                x.update(phase="duplicate_worker", closed=now, late=False)
     for key, x in incidents.items():
         # The replacement may itself hit a limit. The original clock still applies.
         if "task" in x and key not in state:
