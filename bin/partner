@@ -1,0 +1,38 @@
+#!/usr/bin/python3
+"""The partner's one command. Bots and timers use it; every rule behind it is fixed code, not a model.
+
+  partner <area> <command> [options]        areas come from lib/partnerlib/*.py that define register(sub)
+  partner areas                             list them
+Exit codes: 0 done · 2 wrong usage · 3 a rule refused (the reason, in Chinese, is on stderr)
+"""
+import argparse
+import importlib
+import pkgutil
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+import partnerlib  # noqa: E402
+from partnerlib import state  # noqa: E402
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="area", required=True)
+    names = []
+    for m in pkgutil.iter_modules(partnerlib.__path__):
+        mod = importlib.import_module(f"partnerlib.{m.name}")
+        if hasattr(mod, "register"):
+            mod.register(sub)
+            names.append((m.name, (mod.__doc__ or "").strip().splitlines()[0]))
+    sub.add_parser("areas").set_defaults(run=lambda a: print("\n".join(f"{n}: {d}" for n, d in names)))
+    a = ap.parse_args()
+    try:
+        return a.run(a) or 0
+    except state.Refused as e:
+        print(f"不行：{e}", file=sys.stderr)
+        return 3
+
+
+if __name__ == "__main__":
+    sys.exit(main())
