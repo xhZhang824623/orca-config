@@ -1,7 +1,9 @@
 """截止提醒、私人日历和次日对账。
 
-Run check every 15 minutes. Local dates end at 18:00. NOW.md defaults to study,
+Run check every 15 minutes. Local dates end at 18:00. A NOW.md line belongs to the world of its section (学习 / 工作 / 生活),
 tasks.json to company (sync's {key,title,at,world}, also accepts Feishu items).
+Feishu already reminds of its own tasks, and now_sync.py turns NOW.md dates into such tasks with a daily digest; so this
+module adds only what is missing there (NODES), and does everything for orders and commitments.
 A late poll sends only the latest applicable reminder. Reconcile audits yesterday
 even for deadlines that have already passed.
 """
@@ -21,6 +23,8 @@ DAY = 86400
 ALARM = "截止日期来源读不到"
 NOW_LINE = re.compile(r"^\s*-\s*\[[^]]+·\s*([^]]+)]\s*(.+?)截止[：:]\s*"
                       r"(\d{4}-\d\d-\d\d(?: \d\d:\d\d)?)(?=[。\s]|〔).*?〔#([^〕]+)〕")
+SECTION = {"学习": "study", "工作": "company", "生活": "life"}
+NODES = {"NOW.md": ("7d", "4h"), "tasks.json": ("1d",)}      # any other source: all three
 CLOSED = {"done", "closed", "cancelled", "canceled", "completed"}
 PUSH = Path(__file__).resolve().parents[2] / "bin/feishu-push"
 BAD_INPUT = (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError)
@@ -49,11 +53,14 @@ def _item(source, world, key, title, due):
 def _nowmd(broken):
     path = Path(os.environ.get("PARTNER_NOWMD", Path.home() / "Dropbox/Xianghui/AI-Config/NOW.md"))
     worlds = {**state.BOT_WORLD, **{w: w for w in state.WORLDS}, **{v: k for k, v in state.WORLDS.items()}}
+    section = "study"
     for line in path.read_text().splitlines():
+        if line.startswith("## "):
+            section = next((w for k, w in SECTION.items() if k in line), "study")
         if m := NOW_LINE.match(line):
             who, title, due, key = m.groups()
             try:
-                yield _item("NOW.md", worlds.get(who.strip().lower()) or "study", key,
+                yield _item("NOW.md", worlds.get(who.strip().lower()) or section, key,
                             re.split("[：:]", title)[0].strip(), due)
             except BAD_INPUT:
                 broken.add("NOW.md")
@@ -174,11 +181,20 @@ def _scan():
     return [d for d in rows if d["world"] not in broken], broken
 
 
+def _awake(t):
+    """A reminder that would fall in the night comes the evening before instead."""
+    x = datetime.fromtimestamp(t)
+    if x.hour < 8 or (x.hour == 8 and x.minute < 30):
+        return (x.replace(hour=22, minute=0, second=0) - timedelta(days=1)).timestamp()
+    return x.replace(hour=22, minute=0, second=0).timestamp() if x.hour >= 23 else t
+
+
 def _nodes(d):
     at = d["at"]
     morning = datetime.fromtimestamp(at).replace(hour=9, minute=0, second=0) - timedelta(days=1)
     for name, start in (("7d", at - 7 * DAY), ("1d", morning.timestamp()), ("4h", at - 4 * 3600)):
-        yield start, f"deadline:{d['key']}:{at}:{name}"
+        if name in NODES.get(d["key"].partition(":")[0], ("7d", "1d", "4h")):
+            yield _awake(start), f"deadline:{d['key']}:{at}:{name}"
 
 
 def check(verify=None):
@@ -190,7 +206,7 @@ def check(verify=None):
         if not active:
             continue
         text = f"{datetime.fromtimestamp(d['at']):%m月%d日 %H:%M} 截止，{d['title'][:38]}"
-        result = _send(d["world"], active[-1], "截止日期提醒", text, verify, urgent=d["at"] - now <= DAY)
+        result = _send(d["world"], active[-1], "截止日期提醒", text, verify, urgent=active[-1].endswith(":4h"))
         if result != "already":
             messages.append({"done": "", "unknown": "待核实，", "failed": "发送失败，"}[result] + text)
     return messages
@@ -252,7 +268,8 @@ def _calendar_call(world, key, args, run):
             return False, "日历调用失败"
 
     try:
-        status, result = state.once(world, key, "calendar", do, actor="deadlines")
+        # every call is safe to repeat (idempotency key, or the same edit again), so an unfinished one is simply redone
+        status, result = state.once(world, key, "calendar", do, lambda _: False, actor="deadlines")
     except (KeyError, IndexError, TypeError, ValueError, subprocess.TimeoutExpired):
         return None  # uncertain outcome: leave the intent for verification
     if status in ("done", "already"):
@@ -267,7 +284,7 @@ def calendar(run=_lark):
     for world in state.WORLDS:
         if world in broken:
             continue
-        wanted = {d["key"]: d for d in rows if d["world"] == world and now <= d["at"] <= now + 60 * DAY}
+        wanted = {d["key"]: d for d in rows if d["world"] == world and d["source"] != "tasks.json" and now <= d["at"] <= now + 60 * DAY}
         with state.Store(world, "deadlines") as s:
             saved = {o["key"]: o for o in s.find("deadline_event")}
         for key in sorted(wanted.keys() | saved.keys()):
@@ -291,7 +308,9 @@ def calendar(run=_lark):
                 args += ["--data", json.dumps(dict(summary="截止提醒 · " + d["title"][:17], visibility="private",
                                                   start_time={"timestamp": str(d["at"])},
                                                   end_time={"timestamp": str(d["at"] + 900)},
-                                                  reminders=[{"minutes": 1440}, {"minutes": 120}]), ensure_ascii=False)]
+                                                  reminders=[{"minutes": m} for m in
+                                                             ([120] if d["source"] == "NOW.md" else [1440, 120])]),
+                                             ensure_ascii=False)]
             result = _calendar_call(world, token, args, run)
             if not result:
                 messages.append("日历同步待核实，" + target["title"][:24])

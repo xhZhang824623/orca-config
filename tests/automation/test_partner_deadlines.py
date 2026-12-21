@@ -6,6 +6,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from unittest.mock import patch
 
@@ -49,6 +50,7 @@ def cli(cmd):
     return json.loads(out)
 
 
+REAL_NODES, dl.NODES = dl.NODES, {}       # the engine with all three nodes; which source gets which is tested at the end
 reset()
 nowmd.write_text(line("2027-01-08"))
 with state.Store("life") as s:
@@ -142,9 +144,9 @@ nowmd.write_text(line("2027-01-15") + line("2027-04-01", key="far"))
 test("private calendar through CLI, within 60 days, second run quiet", len(cli("calendar")) == 1 and not dl.calendar())
 args = sent("calendar")[-1]["argv"]
 body = json.loads(args[args.index("--data") + 1])
-test("private, two reminders, no guests, idempotency key", args[:4] == ["lark-cli", "calendar", "events", "create"]
+test("private, one last reminder, no guests, idempotency key", args[:4] == ["lark-cli", "calendar", "events", "create"]
      and "--idempotency-key" in args and body["visibility"] == "private" and "attendees" not in body
-     and body["reminders"] == [{"minutes": 1440}, {"minutes": 120}])
+     and body["reminders"] == [{"minutes": 120}])
 nowmd.unlink()
 test("unreadable source cannot erase calendar", dl.ALARM in dl.calendar() and len(sent("calendar")) == 2)
 nowmd.write_text(line("2027-01-19"))
@@ -176,4 +178,23 @@ with patch.object(state, "fake", return_value=False):
 test("injected CLI carries server calendar and event ids through update and removal",
      [c[3] for c in calls] == ["primary", "create", "patch", "delete"]
      and all("primary-one" in c for c in calls[1:]) and all("event-one" in c for c in calls[2:]))
+dl.NODES = REAL_NODES
+reset()
+nowmd.write_text("## 学习\n" + line("2027-01-08 09:00") + "## 生活与工具\n" + line("2027-01-08", "续签证件", "b").replace("study", "小助手"))
+test("a NOW.md line belongs to its section's world", [d["world"] for d in dl.upcoming(state.now() + 9 * dl.DAY)] == ["study", "life"])
+with state.Store("company") as s:
+    s.add("order", "发布", "running", due="2027-01-08 09:00")
+seen = set()
+for when in ("01 18:00", "07 09:00", "07 21:59", "07 22:00", "08 05:00", "08 14:00"):
+    today(when)
+    dl.check()
+    for x in sent():
+        if x["key"] not in seen:
+            seen.add(x["key"])
+            print("    ", when, x["key"].split(":", 1)[1])
+got = sorted((x["key"].split(":")[1], x["key"].split(":")[-1], x["at"]) for x in sent())
+test("NOW.md dates: only the reminders Feishu does not send itself", [k[1] for k in got if k[0] == "NOW.md"] == ["4h", "4h", "7d", "7d"])
+test("an order gets all three", sorted(k[1] for k in got if k[0] == "order") == ["1d", "4h", "7d"])
+night = [time.localtime(k[2]).tm_hour for k in got]
+test("a 9 o'clock deadline is reminded the evening before, never at 5 in the morning", 5 not in night and 22 in night)
 sys.exit(bool(bad))

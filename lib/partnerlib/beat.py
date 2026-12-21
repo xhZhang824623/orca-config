@@ -38,21 +38,16 @@ def _activity(home):
 
 
 def _get(kind, url, code=""):
-    def do():
-        if state.fake(kind, code=code):
-            return True, "fake"
-        try:
-            if urlsplit(url).scheme != "https":
-                return False, "配置有误"
-            req = Request(url, data=code.encode() if code else None, method="GET")
-            with urlopen(req, timeout=5) as response:
-                return 200 <= response.status < 400, str(response.status)
-        except (OSError, ValueError, HTTPException):
-            return False, "连接失败"
-
-    key = f"{kind}:{int(state.now() // 60)}:{code}"
-    result, _ = state.once("life", key, kind, do, actor="beat")
-    return result in ("done", "already")
+    """A probe changes nothing out there, so it needs no receipt (one every 5 minutes would only fill the store)."""
+    if state.fake(kind, code=code):
+        return True
+    try:
+        if urlsplit(url).scheme != "https":
+            return False
+        with urlopen(Request(url, data=code.encode() if code else None, method="GET"), timeout=5) as response:
+            return 200 <= response.status < 400
+    except (OSError, ValueError, HTTPException):
+        return False
 
 
 def status():

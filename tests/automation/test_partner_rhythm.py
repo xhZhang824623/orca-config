@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "lib"))
 tmp = Path(tempfile.mkdtemp(prefix="partner-g-"))
 os.environ.update(PARTNER_STATE=str(tmp / "state"), PARTNER_NOW="2027-01-10 19:30", PARTNER_FAKE=str(tmp / "fake.jsonl"),
-                  PARTNER_NOWMD=str(tmp / "NOW.md"), PARTNER_NOTES=str(tmp / "notes"), PARTNER_PROGRAMME=str(tmp / "P.md"),
+                  PARTNER_NOWMD=str(tmp / "NOW.md"), PARTNER_MEMORY="{}", PARTNER_NOTES=str(tmp / "notes"), PARTNER_PROGRAMME=str(tmp / "P.md"),
                   TZ="Asia/Shanghai")
 time.tzset()
 from partnerlib import day, meet, overview, state, study, sync, version  # noqa: E402
@@ -34,6 +34,11 @@ def refused(fn, *a, **k):
     except state.Refused as e:
         return str(e)
     return ""
+
+
+def rows_of(world, kind):
+    with state.Store(world) as s:
+        return s.find(kind)
 
 
 def at(s):
@@ -79,7 +84,7 @@ over = [r for r in rows if r["kind"] == "overlap"]
 check("class against company meeting is one row", len(over) == 1 and "上课" in over[0]["what"] and "产品周会" in over[0]["what"], over)
 check("the class stays, the meeting moves", "建议把「产品周会」改期" in over[0]["advice"], over)
 check("overview card says it is private", "只发给你本人" in overview.card())
-check("overview stores nothing", not any(o for w in state.WORLDS for o in [None] if state.Store(w).__enter__().find("overview")))
+check("overview stores nothing", not any(rows_of(w, None) for w in state.WORLDS))
 near = [{"key": "a", "title": "论文初稿", "at": ts("2027-01-14 18:00"), "world": "study"},
         {"key": "b", "title": "发布评审", "at": ts("2027-01-15 10:00"), "world": "company"}]
 got = overview.deadline_clashes([], near)
@@ -119,7 +124,7 @@ check("a full note becomes a 7-minute pack", all(x in study.pack(p) for x in ("0
 p.write_text(good + "- 换模型没有用\n")
 check("a claim without an experiment blocks it", "换模型没有用" in refused(study.pack, p))
 b = study.propose("把长任务拆成可恢复的小段", "客户甲的导出任务在 40 分钟处中断，丢了 3 台设备的结果", "https://arxiv.org/abs/0000.00000")
-check("no idea in study before approval", state.Store("study").__enter__().find("idea") == [])
+check("no idea in study before approval", rows_of("study", "idea") == [])
 check("the bridge needs Neal's words", "原话" in refused(study.approve, b["id"], ""))
 idea = study.approve(b["id"], "可以")
 check("only the method crosses", "客户甲" not in json.dumps(idea, ensure_ascii=False) and idea["method"].startswith("把长任务"), idea)

@@ -1,6 +1,7 @@
 """按受众检查文字、实体、链接和敏感信息。
 
-PARTNER_MEMORY is JSON {world: [folders]}. Run index after changing memories.
+PARTNER_MEMORY, or the file ~/.config/partner/memory.json, is JSON {world: [folders]}: where each world's memories
+are. Without either, nothing can be told apart, so nothing but a note to oneself may go out. Run index after changes.
 Sources use those folders, a world:path argument or a 世界： / world: label. Mark short names
 with [[name]] or an 实体： / entities: line. Only hashes, grouped by world
 and normalized length, go to labels.json. No draft or refusal is persisted.
@@ -40,7 +41,10 @@ PERSONAL = re.compile(
     r"|\b(?:[STFGM]\d{7}[A-Z]|[A-Z]{1,2}\d{6}\([0-9A]\))"
     r"|(?:身份证(?:号)?|证件号|护照号|学号|电话(?:号码)?|手机号?|联系方式|\b(?:phone|id|passport|mobile|tel)\b)"
     r"\s*[:#=]?\s*\+?[A-Z]{0,3}[- (]?\d[\dA-Z ().-]{4,}")
-PATIENT = re.compile(r"(?ai)患者|病患|病人|病案号?|病历|住院号|门诊号|诊断[：:]|\b(?:patient|MRN)\b")
+PATIENT = re.compile(      # data about one patient, not the word: product texts say 患者 all day
+    r"(?i)(?:病案号|病历号|住院号|门诊号|床号|\bMRN)\s*[:：#]?\s*[A-Z]{0,3}\d+|(?:患者|病人|病患|\bpatient)\s*(?:姓名|名字|编号|name|id)?\s*[:：]\s*\S+"
+    r"|(?:患者|病人|病患)[\u4e00-\u9fff]{2,3}[，,\s]*(?:男|女|\d{1,3}\s*岁)|诊断\s*[:：]\s*\S+"
+    r"|(?:患者|病人|病患|\bpatient)\s*(?:编号|id|no\.?)\s*#?\s*[A-Z]{0,3}\d+")
 OVERVIEW = re.compile(r"(?i)私[人密]总览|个人总览|跨世界总览|三个世界总览|private[ _-]*overview")
 
 
@@ -64,8 +68,17 @@ def _links(text):
         yield _hash(unquote(url)), url.split("/")[0]
 
 
+def memory_config():
+    raw = os.environ.get("PARTNER_MEMORY")
+    if raw is None:
+        if os.environ.get("PARTNER_STATE"):
+            return {}
+        raw = (Path.home() / ".config/partner/memory.json").read_text()     # missing: OSError, "not sure, don't send"
+    return json.loads(raw)
+
+
 def _folders():
-    config = json.loads(os.environ.get("PARTNER_MEMORY", "{}"))
+    config = memory_config()
     if not isinstance(config, dict) or config.keys() - state.WORLDS.keys():
         raise ValueError
     folders = []

@@ -101,4 +101,13 @@ index.write_text("[")
 test("corrupt index fails closed", egress.check("草稿", "public") == ["不确定，先不发"])
 index.unlink()
 test("no index yet still checks configured folders", egress.check(names["study"], "public"))
+test("product text about patients is not patient data", not any(egress.check(s, "company_group") for s in (
+    "患者端首页要显示手术进度，支持多个患者切换", "The patient cart moves first.", "诊断页面改成两栏")))
+test("one patient's data is", all(egress.check(s, "company_group") for s in ("患者：示例甲", "患者王小明，男", "住院号 000123", "MRN 12345")))
+del os.environ["PARTNER_MEMORY"]
+env = {k: v for k, v in os.environ.items() if k != "PARTNER_STATE"} | {"HOME": str(root / "nohome")}
+r = subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); from partnerlib import egress; "
+                    "print(egress.check('明天见', 'family'), egress.check('明天见', 'self'))", str(base / "lib")],
+                   env=env, capture_output=True, text=True)
+test("with no memory folders set up nothing goes out unchecked", r.stdout.strip() == "['不确定，先不发'] []")
 sys.exit(bool(bad))

@@ -62,7 +62,7 @@ def _unreadable(error):
 
 def _memories(only=None):
     try:
-        config = json.loads(os.environ.get("PARTNER_MEMORY", "{}"))
+        config = egress.memory_config()
         if not isinstance(config, dict) or config.keys() - state.WORLDS.keys():
             raise ValueError
         for world, folders in config.items():

@@ -52,9 +52,9 @@ write(card, body='{"state":"running"}')
 disk = SimpleNamespace(free=5 * 1024**3 + 1)
 proc = SimpleNamespace(returncode=0)
 with patch.object(beat.subprocess, "run", return_value=proc), patch.object(beat.shutil, "disk_usage", return_value=disk):
-    test("15 and 10 minute thresholds inclusive", not beat.ping() and not beat.ping())
+    test("15 and 10 minute thresholds inclusive", not beat.ping())
     calls = list(map(json.loads, log.read_text().splitlines()))
-    test("check Feishu first, then ping, dedup; address absent", [x["kind"] for x in calls] == ["feishu-probe", "heartbeat"]
+    test("check Feishu first, then ping; address absent", [x["kind"] for x in calls] == ["feishu-probe", "heartbeat"]
          and url not in log.read_text())
     write(db, 901)
     test("active stale DB", beat.status() == ["db"])
@@ -83,9 +83,7 @@ with patch.object(beat.subprocess, "run", return_value=proc), patch.object(beat.
         http.side_effect = [response, OSError(url)]
         test("normal GET address, transport error sanitized", beat.ping() == ["ping"]
              and http.call_args.args[0].full_url == url and http.call_args.args[0].get_method() == "GET")
-        with state.Store("life") as store:
-            receipt = store.history(action="receipt")[-1]
-            test("no address in receipt", url not in str(store.receipt(receipt["key"])))
+        test("probes leave no receipts behind", not (home / "state/life.db").exists())
 r = cli("status", "--json")
 test("brief JSON, no address", not r.returncode and "problems" in json.loads(r.stdout) and url not in r.stdout + r.stderr)
 r = cli("ping")
