@@ -75,7 +75,8 @@ check("only named reviewer with reason", blocked("review", review.replace("agy",
       and blocked("review", review.replace("pass", "other")))
 check("first pass to decision", edit("review", review)["status"] == "decide"
       and "拍板" in work.turn_items("company")[0]["why"] and blocked("verify"))
-check("delivery before verification", edit("deliver")["status"] == "delivered" and blocked("verify") and blocked("close"))
+check("delivery needs the owner decision", blocked("deliver") and blocked("deliver", "--confirmed-by bot --quote 好"))
+check("delivery before verification", edit("deliver", confirm)["status"] == "delivered" and blocked("verify") and blocked("close"))
 check("valid source and line required", blocked("evidence", "--line 1 --source ''")
       and blocked("evidence", "--line 0 --source 来源") and blocked("evidence", "--line 3 --source 来源"))
 edit("evidence", "--line 1 --source 实测 --input-rev 1")
@@ -107,7 +108,12 @@ for count in (1, 2):
 obj = edit("review", fail)
 check("third failure escalates", obj["why"] == "返工超过 2 次" and obj["status"] == "decide"
       and obj["rework"] == 2 and blocked("submit"))
-edit("deliver")
+check("failed review cannot be delivered with owner approval", blocked("deliver", confirm))
+check("owner can ask for another review after escalation", edit("rework", confirm)["status"] == "rework")
+edit("submit")
+edit("handoff", handoff)
+edit("review", review)
+edit("deliver", confirm)
 edit("evidence", "--line 2 --source 报告")
 check("pre-rework evidence no longer counts", obj["input_rev"] == 3 and blocked("verify"))
 with state.Store("company") as s:
@@ -142,7 +148,7 @@ cite = f" --decision {old}"
 oid = run(new + cite)["id"]
 prepare()
 edit("review", review)
-edit("deliver")
+edit("deliver", confirm)
 prove()
 edit("verify")
 commitment = "commit new --what 交样例 --owner neal --to 对方 --turn other --review-on 2027-01-10" + cite
@@ -174,7 +180,7 @@ path = [("draft", []), ("clarified", [("clarify", confirm)]), ("running", [("sta
         ("review", [("handoff", handoff), ("submit", "")]),
         ("rework", [("handoff", handoff), ("review", fail)]),
         ("decide", [("submit", ""), ("handoff", handoff), ("review", review)]),
-        ("delivered", [("deliver", "")]),
+        ("delivered", [("deliver", confirm)]),
         ("verified", [("evidence", "--line 1 --source 文档"), ("evidence", "--line 2 --source 报告"), ("verify", "")])]
 for index, (status, _) in enumerate(path):
     oid = run(new)["id"]

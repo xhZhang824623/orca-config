@@ -16,10 +16,11 @@ from pathlib import Path
 
 BIN = Path(__file__).resolve().parent
 sys.path.insert(0, str(BIN.parent / "lib"))
-from partnerlib import state  # noqa: E402
+from partnerlib import lease, state  # noqa: E402
 
 JOBS = [        # name, minutes between good runs, Chinese name, command
     ("sync", 30, "日历和任务同步", ["sync", "run"]),
+    ("focus", 30, "整块时间统计", ["focus", "capture"]),
     ("deadlines", 15, "截止提醒", ["deadlines", "check"]),
     ("deadline-calendar", 360, "截止进日历", ["deadlines", "calendar"]),
     ("reconcile", 1440, "提醒对账", ["deadlines", "reconcile"]),
@@ -51,7 +52,16 @@ def run():
         except OSError:
             return 0                       # the last run is still going
         seen, now = load(), state.now()
+        writable = True
+        if lease.config():
+            p = subprocess.run([str(BIN / "partner"), "lease", "may-send", "--json"],
+                               capture_output=True, text=True, timeout=60)
+            writable = p.returncode == 0 and lease.sending_allowed()
+            seen["coordination"] = {"writable": writable, "checked": now,
+                                     "reachable": bool(p.stdout and json.loads(p.stdout).get("reachable"))}
         for name, every, _, cmd in JOBS:
+            if not writable and name not in ("sync", "focus", "beat"):
+                continue
             r = seen.setdefault(name, {})
             if now - r.get("ok", 0) < every * 60 - 60:
                 continue
@@ -88,6 +98,11 @@ def status():
     else:
         bad = [f"{label}（{seen[n].get('why', '')[:40]}）" for n, _, label, _ in JOBS if seen.get(n, {}).get("fails", 0) >= LATE]
         print("伙伴定时服务：" + ("这些没跑成，要查：" + "、".join(bad) if bad else "都正常。"))
+    role = seen.get("coordination")
+    if role and not role["writable"]:
+        print("本机当前只读，已暂停定时发送。")
+    if role and not role["reachable"]:
+        print("无法核对远端协调登记，沿用本机角色。")
     if seen.get("beat", {}).get("local_only"):
         print("外部心跳未配置，当前仅做本机检查。")
     return 0
@@ -97,6 +112,8 @@ def listing():
     seen = load()
     for name, every, label, _ in JOBS:
         r = seen.get(name, {})
+        if name == "beat" and r.get("local_only"):
+            label = "本机健康检查"
         ok = time.strftime("%m-%d %H:%M", time.localtime(r["ok"])) if r.get("ok") else "-"
         print(f"{label}\t每 {every} 分钟\t上次成功 {ok}" + (f"\t失败 {r['fails']} 次：{r['why']}" if r.get("fails") else ""))
     return 0

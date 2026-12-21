@@ -46,7 +46,7 @@ def at(s):
 
 sent, edits, woken = [], [], []
 fp.send = lambda bot, chat, card, key=None: (sent.append((bot["name"], chat, card, key)) or {"message_id": f"om_{len(sent)}", "chat_id": chat}, "")
-fp.patch = lambda bot, mid, card: (edits.append((mid, card)) or True, "")
+fp.patch = lambda bot, mid, card, chat=None: (edits.append((mid, card)) or True, "")
 fp.wake = lambda key, text: woken.append((key, text)) or True
 fp.home_turn = lambda k: None
 fp.bot_activity = lambda k, now=None: None

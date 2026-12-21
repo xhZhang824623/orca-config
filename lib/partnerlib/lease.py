@@ -31,11 +31,33 @@ class FileRecord:
             Path(f.name).replace(self.path)
 
 
+def config():
+    """A machine-local binding. Never silently borrow a real registration in a sandbox."""
+    path = Path.home() / ".config/partner/coordination.json"
+    if os.getenv("PARTNER_STATE") or os.getenv("PARTNER_FAKE") or not path.exists():
+        return {}
+    try:
+        conf = json.loads(path.read_text())
+        if not all(isinstance(conf[k], str) and conf[k] for k in ("device", "base", "table", "record")):
+            raise ValueError
+        return conf
+    except (OSError, ValueError, KeyError, TypeError):
+        raise state.Refused("协调设备配置不可用，暂停对外发送") from None
+
+
+def sending_allowed():
+    conf = config()
+    if not conf:
+        return True
+    return local(conf["device"])["status"] == "holder"
+
+
 class BaseRecord:
     """One pre-provisioned Base row, written only on explicit handover."""
 
     def request(self, row=None):
         # Each start needs a fresh observation. A write is identified by its term.
+        conf = config()
         kind = "get" if row is None else "upsert"
         key = "lease:" + (uuid.uuid4().hex if row is None else f'{row["number"]}:{row["holder"]}')
 
@@ -43,9 +65,9 @@ class BaseRecord:
             if state.fake("lease-" + kind, row=row):
                 return True, "fake"
             try:
-                cmd = ["lark-cli", "base", "+record-" + kind, "--as", "user", "--format", "json",
-                       "--base-token", os.environ["PARTNER_BASE_TOKEN"], "--table-id", os.environ["PARTNER_BASE_TABLE"],
-                       "--record-id", os.environ["PARTNER_BASE_RECORD"]]
+                cmd = [os.getenv("PARTNER_LARK_CLI", "lark-cli"), "base", "+record-" + kind, "--as", "user", "--format", "json",
+                       "--base-token", conf.get("base") or os.environ["PARTNER_BASE_TOKEN"], "--table-id", conf.get("table") or os.environ["PARTNER_BASE_TABLE"],
+                       "--record-id", conf.get("record") or os.environ["PARTNER_BASE_RECORD"]]
                 if row is not None:
                     cmd += ["--json", json.dumps(row)]
                 p = subprocess.run(cmd, capture_output=True, timeout=30, check=True)
@@ -60,7 +82,11 @@ class BaseRecord:
             except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
                 return False, "无法读取或更新登记"
 
-        status, value = state.once("life", key, "lease", do, actor="lease")
+        if row is None:  # Reads must always be fresh and never fill the action journal.
+            ok, value = do()
+            status = "done" if ok else "unknown"
+        else:
+            status, value = state.once("life", key, "lease", do, actor="lease")
         if status not in ("done", "already") or value == "fake":
             raise OSError
         return value
@@ -185,7 +211,7 @@ def main(a):
         p = subprocess.run([sys.executable, partner, "device", "list", "--json"], capture_output=True)
         if p.returncode or not any(d["local"] for d in json.loads(p.stdout)):
             raise state.Refused("无法核对本机授权，请检查设备清单")
-    name = device["title"] if device else os.getenv("PARTNER_DEVICE", socket.gethostname())
+    name = device["title"] if device else config().get("device") or os.getenv("PARTNER_DEVICE", socket.gethostname())
     adapter = FileRecord(a.file) if a.file else BaseRecord()
     with (state.root() / ".lease.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)

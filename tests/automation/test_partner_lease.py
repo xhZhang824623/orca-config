@@ -95,4 +95,10 @@ state.once("study", key, "card", crash)
         check("Base read and update only the lease row",
               lease.coordinate(lease.BaseRecord(), "b", "take", "neal") == base_row ==
               dict(number=21, holder="b", at=123))
+    with patch.object(lease, "config", return_value={"device": "helper"}):
+        check("unregistered device cannot publish", not lease.sending_allowed())
+        lease.local("helper", 1, True)
+        check("current holder can publish", lease.sending_allowed())
+        lease.local("helper", 2)
+        check("former holder stops publishing", not lease.sending_allowed())
 sys.exit(bool(bad))

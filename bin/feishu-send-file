@@ -48,7 +48,7 @@ SENT_LOG = fp.STATE_DIR.parent / "sent-files.json"
 RESEND_AFTER = 24 * 3600
 HOME = Path.home()
 SECRET_DIRS = [HOME / ".ssh", HOME / ".gnupg", HOME / ".orca/lark", HOME / ".config/orca", HOME / ".aws",
-               HOME / ".config/gh", HOME / ".lark-cli"]
+               HOME / ".config/gh", HOME / ".lark-cli", HOME / ".config/partner", HOME / ".local/state/partner-deploy"]
 SECRET_NAME = re.compile(r"(^\.env(\..*)?$|\.pem$|\.key$|\.p12$|\.pfx$|^id_(rsa|ed25519|ecdsa)|\.enc$|"
                          r"credentials|secret|token|password|\.kdbx$|\.sqlite$|\.db$)", re.I)
 
@@ -127,6 +127,17 @@ def main():
         why = refuse_secret(p)
         if why:
             sys.exit(f"{p.name}：{why}")
+        draft = [(note or ""), p.name]
+        if p.is_file() and p.suffix.lower() in (".txt", ".md", ".csv", ".json", ".log", ".rst"):
+            if p.stat().st_size > FILE_MAX:
+                sys.exit("文字附件超过可检查的大小，未发送")
+            try:
+                draft.append(p.read_text(encoding="utf-8-sig"))
+            except UnicodeError:
+                sys.exit("无法核实文字附件编码，未发送")
+        # A reply may point to another conversation, so the default DM cannot establish its scope.
+        if not fp.card_allowed(bot, None if a.reply_to else chat, {"content": "\n".join(draft)}):
+            sys.exit(fp.CARD_REFUSAL)
         srcs.append(p.resolve())
 
     target = ["--user-id", chat] if chat.startswith("ou_") else ["--chat-id", chat]

@@ -85,8 +85,8 @@ def friday():
 
 
 def sunday():
-    from . import overview
-    return "\n\n".join(p for p in (overview.card(), "\n".join(ln for ln in tool("start", "ledger") if "0 分钟" not in ln[-6:])) if p)
+    from . import focus, overview
+    return "\n\n".join(p for p in (focus.card(), overview.card(), "\n".join(ln for ln in tool("start", "ledger") if "0 分钟" not in ln[-6:])) if p)
 
 
 def month():

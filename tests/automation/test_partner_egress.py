@@ -2,6 +2,7 @@
 """Synthetic cross-world drafts. No real documents or identifiers."""
 import json
 import os
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -64,6 +65,25 @@ for audience, worlds in allowed.items():
         errors[leak] += bool(egress.check(draft, audience)) != leak
 test(f"{counter[True]} leaks across 7 audiences, {errors[True]} passed", counter[True] >= 50 and errors[True] == 0)
 test(f"{counter[False]} clean drafts, {errors[False]} false alarms", counter[False] >= 50 and errors[False] <= 2)
+# Restore the sender’s fake clock after import.
+import time
+old_time = time.time
+try:
+    fp = runpy.run_path(str(base / "bin" / "feishu-push"))
+finally:
+    time.time = old_time
+bot = dict(name="test", chats=dict(dm="mine", patrol="team", family="family"))
+card = {"body": {"elements": [{"tag": "markdown", "content": facts["study"]}]}}
+test("private card allowed, patrol and unknown target rejected",
+     fp["card_allowed"](bot, "mine", card) and not fp["card_allowed"](bot, "team", card)
+     and not fp["card_allowed"](bot, "unknown", card))
+test("family and company scopes checked at send", fp["card_allowed"](bot, "family", {"text": names["life"]})
+     and not fp["card_allowed"](bot, "family", {"text": names["company"]})
+     and fp["card_allowed"](bot, "team", {"text": names["company"]}))
+test("refused cards never reach the fake transport, including edits",
+     fp["send"](bot, "team", card)[0] is None and not fp["patch"](bot, "msg", card, "team")[0]
+     and not (root / "log").exists())
+test("a button link alone is checked", not fp["card_allowed"](bot,"team",{"text": "查看", "behaviors": [{"url": links["life"]}]}))
 test("23 vs 24 normalized characters", not egress.check(facts["life"][:23], "public")
      and facts["life"][:24] in egress.check(facts["life"][:24], "public")[0])
 test("self may combine worlds and private overview", not egress.check("私人总览\n" + "\n".join(facts.values()), "self"))

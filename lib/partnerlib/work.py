@@ -14,6 +14,7 @@ STATES = dict(draft="草稿", clarified="已澄清", running="执行中", review
 OPEN = STATES.keys() - {"closed", "cancelled"}
 STEPS = {"clarify": ({"draft"}, "clarified"), "start": ({"clarified"}, "running"),
          "submit": ({"running", "rework"}, "review"), "review": ({"review"}, "decide"),
+         "rework": ({"decide"}, "rework"),
          "deliver": ({"decide"}, "delivered"), "verify": ({"delivered"}, "verified"),
          "close": ({"verified"}, "closed"), "pause": (OPEN - {"paused"}, "paused"),
          "resume": ("paused", None), "cancel": (OPEN, "cancelled")}
@@ -130,6 +131,16 @@ def _edit(s, o, a):
         else:
             changes.update(why="返工超过 2 次")
             s.log("extra_call", order_id=o["id"], reason=changes["why"])
+    elif cmd in ("deliver", "rework"):
+        if a.confirmed_by != "neal":
+            raise state.Refused("请记录本人拍板的原话")
+        if cmd == "deliver":
+            if o.get("verdict") != "pass" or o.get("reviewed_by") != o.get("reviewer"):
+                raise state.Refused("尚未通过独立审查，不能交付")
+            changes.update(approved_at=state.now(), approval_quote=a.quote)
+        else:
+            changes.update(rework=o["rework"] + 1, input_rev=o["input_rev"] + 1,
+                           rework_quote=a.quote, verdict=None, why=None)
     elif cmd == "pause":
         changes.update(keep=a.keep, review_on=a.review_on, resume_to=status)
     elif cmd == "resume":
@@ -149,7 +160,7 @@ def _edit(s, o, a):
 def _stats(s, since, until):
     if since > until:
         raise state.Refused("开始日期不能晚于结束日期")
-    decisions, reasons = [], Counter()
+    decisions, reasons = {}, Counter()
     calls = sum(e["at"] <= until for e in s.history(action="extra_call", since=since))
     for e in s.history(action="review", since=since):
         if e["at"] > until:
@@ -157,12 +168,12 @@ def _stats(s, since, until):
         o = e.get("object")
         if o and o["kind"] == "order":
             if o["status"] == "decide":
-                decisions.append(o)
+                decisions.setdefault(o["id"], o)
             else:
                 reasons[o["reason"]] += 1
     n = len(decisions)
-    lead = sum(o["updated"] - o["created"] for o in decisions) / n if n else None
-    rate = sum(o["rework"] == 0 for o in decisions) / n if n else None
+    lead = sum(o["updated"] - o["created"] for o in decisions.values()) / n if n else None
+    rate = sum(o["rework"] == 0 for o in decisions.values()) / n if n else None
     return dict(samples=n, lead_seconds=lead, first_pass_rate=rate, rework_reasons=reasons, extra_calls=calls)
 
 
@@ -256,7 +267,8 @@ def register(sub):
     p = command("review", "reason")
     p.add_argument("--by", required=True, choices=VENDORS)
     p.add_argument("--verdict", required=True, choices=("pass", "fail"))
-    command("deliver")
+    command("deliver", "confirmed-by", "quote")
+    command("rework", "confirmed-by", "quote")
     p = command("evidence", "source")
     p.add_argument("--line", required=True, type=int)
     p.add_argument("--valid-until", type=_date)

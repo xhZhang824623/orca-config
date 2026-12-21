@@ -170,8 +170,50 @@ def lark(cmd):
     return out.get("data") or {}, ""
 
 
+def card_allowed(bot, chat, card):
+    """Check the rendered content at the final send/edit boundary, including delayed deliveries."""
+    def visible(obj):
+        if isinstance(obj, list):
+            for child in obj:
+                yield from visible(child)
+        elif isinstance(obj, dict):
+            for k, child in obj.items():
+                if isinstance(child, str) and k in ("content", "title", "text", "url", "href", "alt", "placeholder",
+                                                    "android_url", "ios_url", "pc_url", "default_url"):
+                    yield child
+                elif isinstance(child, (dict, list)):
+                    yield from visible(child)
+    chats = bot.get("chats", {})
+    audience = "public"
+    if chat and chat == chats.get("dm"):
+        audience = "self"
+    elif chat and chat == chats.get("patrol"):
+        audience = "company_group"
+    elif chat and chat == chats.get("family"):
+        audience = "family"
+    try:
+        directory = str(CONFIG.parent / "lib")
+        if directory not in sys.path:
+            sys.path.insert(0, directory)
+        from partnerlib import egress, lease, state
+        try:
+            if not lease.sending_allowed():
+                return False
+        except state.Refused:
+            return False
+        contents = "\n".join(visible(card))
+        return bool(contents.strip()) and not egress.check(contents, audience)
+    except (ImportError, OSError, ValueError, TypeError):
+        return False
+
+
+CARD_REFUSAL = "协调角色或受众检查未通过，未向飞书提交卡片。"
+
+
 def send(bot, chat, card, key=None):
     """key: idempotency key, so a retry after a timeout cannot post the same message twice."""
+    if not card_allowed(bot, chat, card):
+        return None, CARD_REFUSAL
     mid = simulated("card", bot=bot["name"], chat=chat, card=card, key=key)
     if mid:
         return {"message_id": mid, "chat_id": chat}, ""
@@ -181,7 +223,9 @@ def send(bot, chat, card, key=None):
                 + (["--idempotency-key", key] if key else []))
 
 
-def patch(bot, message_id, card):
+def patch(bot, message_id, card, chat=None):
+    if not card_allowed(bot, chat, card):
+        return False, CARD_REFUSAL
     if simulated("edit", bot=bot["name"], message=message_id, card=card):
         return True, ""
     # lark-cli reads @file relative to the working directory only, so write the body next to it
@@ -994,7 +1038,7 @@ def progress_repost(bot_key, bot, task, raw):
             t["progress_ts"] = now
             save(path, t)
             if old_id:
-                ok, err = patch(bot, old_id, moved_stub(t, now))
+                ok, err = patch(bot, old_id, moved_stub(t, now), t.get("chat"))
                 if not ok:
                     print(f"{key}: new card sent, but the old one could not be shrunk:\n{err}", file=sys.stderr)
             if t["state"] == "decide" and questions(t) and t.get("ask_msg"):
@@ -1387,7 +1431,7 @@ def edit_lost(t, err, now):
 
 def patch_or_queue(bot, path, t, message_id, card):
     """Edit a card; if Feishu refuses for now, keep the edit in the task so --reap retries it."""
-    ok, err = patch(bot, message_id, card)
+    ok, err = patch(bot, message_id, card, t.get("chat"))
     if not ok:
         print(f"edit of {message_id} failed, --reap will retry:\n{err}", file=sys.stderr)
         t.setdefault("retry_patches", []).append({"id": message_id, "card": card})
@@ -1404,7 +1448,7 @@ def publish(bot, t, now, path, hold=False):
     note_turn(path.stem.split("__", 1)[0], bot, t)
     card = render_task(bot, t, now, hold=hold)
     if t.get("message_id"):
-        ok, err = patch(bot, t["message_id"], card)
+        ok, err = patch(bot, t["message_id"], card, t.get("chat"))
         if ok:
             save(path, t)
             return True
@@ -1469,7 +1513,7 @@ def send_question(bot_key, bot, t, now, path, replace=None):
                 continue  # that task is being changed right now; it re-renders its own card
             o = json.loads(op.read_text())
             if o.get("state") == "decide" and o.get("ask_msg"):
-                patch(bot, o["ask_msg"], render_decision(bot, o, now, named=True))
+                patch(bot, o["ask_msg"], render_decision(bot, o, now, named=True), o.get("chat"))
     return True
 
 
@@ -1676,7 +1720,7 @@ def run_task(a, bot_key, bot, body):
                 t["message_id"] = old_id
             return 1  # state file still points at the old card
         if old_id and t.get("message_id"):
-            ok, err = patch(bot, old_id, moved_stub(t, now))
+            ok, err = patch(bot, old_id, moved_stub(t, now), t.get("chat"))
             if not ok:
                 print(f"new card sent, but the old one could not be shrunk:\n{err}", file=sys.stderr)
             print(f"reposted live card {t['message_id']} ({t['state']}); old card {old_id} now points below")
@@ -1725,7 +1769,7 @@ def reap():
             t = json.loads(path.read_text())
             bot = BOTS[bot_key]
             if t.get("retry_patches") and not DRY_RUN:
-                left = [r for r in t["retry_patches"] if not patch(bot, r["id"], r["card"])[0]]
+                left = [r for r in t["retry_patches"] if not patch(bot, r["id"], r["card"], t.get("chat"))[0]]
                 t["retry_patches"] = left or None
                 save(path, t)
             held = [k for k in ("held", "ask_held", "result_held") if t.get(k) and not (k == "held" and t.get("listed"))]
@@ -1764,7 +1808,7 @@ def reap():
                 save(path, t)  # one wake per default, whatever happens to the card edits below
                 if publish(bot, t, now, path) and t.get("ask_msg"):
                     patch(bot, t["ask_msg"], render_decision(bot, t, now,
-                                                             named=bool(other_question_cards(bot_key, t))))
+                                                             named=bool(other_question_cards(bot_key, t))), t.get("chat"))
                 if quiet_now(time.time()):
                     t.pop("default_pinged")
                     save(path, t)
@@ -1790,7 +1834,7 @@ def reap():
                 t["overdue_rang"] = t["overdue_pinged"]
                 mid = t.get("message_id")
                 if mid:
-                    ok, err = patch(bot, mid, render_task(bot, t, now))
+                    ok, err = patch(bot, mid, render_task(bot, t, now), t.get("chat"))
                     if not ok:
                         if edit_lost(t, err, now):
                             t["overdue_missing"] = mid
@@ -1983,7 +2027,7 @@ def beat_edit(path, bot_key, now, act):
         if DRY_RUN:
             print(f"[dry-run] heartbeat {path.stem}: {what}")
             return True
-        ok, err = patch(bot, t["message_id"], render_task(bot, t, now))
+        ok, err = patch(bot, t["message_id"], render_task(bot, t, now), t.get("chat"))
         if ok:
             save(path, t)
             print(f"heartbeat {path.stem}: {what}")

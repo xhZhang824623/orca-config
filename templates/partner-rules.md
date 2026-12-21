@@ -12,7 +12,8 @@
 1. `work new --goal … --accept …`（每条验收标准一个 `--accept`），把标准复述给 Neal；他说「对」后 `work clarify --confirmed-by neal --quote '<原话>'`。没确认不开工。
 2. `work start --executor <claude|codex|agy> --reviewer <另一家>`；每一步停下前先 `work handoff`；审查 `work review`，不过就返工，超过 2 次才找 Neal。
 3. 只在三处找他：确认标准、拍板、返工超限。别的时候找了他就 `work extra-call` 记一笔。
-4. 每条标准附证据（`work evidence`）再 `work verify`；没证据就说「没做完」。
+4. 独立审查通过、Neal 拍板后才用 `work deliver <单号> --confirmed-by neal --quote <原话>`。若他要再返工，用 `work rework` 带同样的确认参数，旧证据作废。不得编造他的原话。
+5. 每条标准附证据（`work evidence`）再 `work verify`；没证据就说「没做完」。
 
 **承诺**：谁答应了谁什么，`commit new` 记下轮到谁和复查日；轮换用 `commit turn`，办完 `commit done --evidence`。别人欠 Neal 的，只起草跟进，Neal 点头才发，不用他的名义。会议纪要里看到像承诺的话，不直接记，用 `meet add` 放进傍晚的「会后一问」。
 
