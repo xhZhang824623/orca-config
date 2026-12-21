@@ -37,6 +37,7 @@ PASS = HOME / ".config/partner/restic.pass"
 STAGE = HOME / ".cache/partner-backup/db"
 STATE = HOME / ".local/state/partner-backup"
 WARN_DAYS = 3
+RUN_DUE_HOURS = 20   # at 02:30 the laptop is asleep: four nights in a row were missed (12-18 to 12-21)
 REQUIRED_DBS = {"bot-items.sqlite", "orchestration.db", "profile-state.db"}
 OFFLINE_LABEL = "PARTNER-OFFLINE"
 OFFLINE_DUE_DAYS = 25
@@ -169,6 +170,12 @@ def main():
             restic("init")
         print("partner-backup: repo ready on the laptop")
     elif cmd == "run":
+        if "--if-due" in sys.argv:  # the hourly timer: one backup a day, whenever the laptop is awake
+            try:
+                if time.time() - json.loads((STATE / "last.json").read_text()).get("ok_at", 0) < RUN_DUE_HOURS * 3600:
+                    return 0
+            except (OSError, ValueError):
+                pass
         if not reachable():
             record(missed_at=time.time())
             print("partner-backup: laptop not reachable, skipped")

@@ -46,7 +46,6 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 READINGS = Path.home() / ".config/orca/orca-usage-readings.json"
-ORCHESTRATION_DB = Path.home() / ".config/orca/orchestration.db"
 PROFILE_STATE = Path.home() / ".config/orca/profiles/local-default/profile-state.db"
 CLAUDE_LOGS = Path.home() / ".claude/projects"
 STATE = Path.home() / ".orca/model-policy.json"
@@ -75,13 +74,11 @@ USER_RE = re.compile(r'"type":\s*"user"')
 FEISHU_RE = re.compile(r"\[Orca: Feishu / Lark · ([^·\]]+?) · from ([^\]]*)\][\s\S]*?<<<\n([\s\S]*?)\n>>>")
 LIMIT_RE = re.compile(r"(?:You've|You have) hit your (?:(\w+) )?limit(?: · resets ([^.\n\"]+?))?(?:\.|\"|\\n| ·|$)")
 DRY_RUN = False
-# never a bare "orca": outside Orca's terminals that is the GNOME screen reader (/usr/bin/orca)
-ORCA_CLI = str(Path.home() / ".config/orca/linux-orca-cli-shim/orca")
 
 
-def fp():
-    loader = importlib.machinery.SourceFileLoader("feishu_push", str(HERE / "feishu-push"))
-    spec = importlib.util.spec_from_loader("feishu_push", loader)
+def fp(name="feishu-push"):
+    loader = importlib.machinery.SourceFileLoader(name.replace("-", "_"), str(HERE / name))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
     mod = importlib.util.module_from_spec(spec)
     loader.exec_module(mod)
     return mod
@@ -294,6 +291,14 @@ def push_key(name):
 
 
 _FP = None
+_OA = None
+
+
+def oa_mod():
+    global _OA
+    if _OA is None:
+        _OA = fp("orca-answer")
+    return _OA
 
 
 def fp_mod():
@@ -317,23 +322,22 @@ def handover_text(old, new, why):
             "接着把没做完的活做完。")
 
 
-def wake(name, subject, body):
-    """One orchestration message to a bot; True only when Orca took it."""
+AUTO = "【系统自动消息，不是 Neal 本人写的】"
+
+
+def wake(name, body, op=None):
+    """One message in the bot's Home chat, which starts a turn. True: Orca took it; False: refused; None: unknown."""
     if DRY_RUN:
-        print(f"[dry-run] {subject} -> {name}")
+        print(f"[dry-run] message -> {name}: {body[:60]}")
         return True
-    try:
-        r = subprocess.run([ORCA_CLI, "orchestration", "send", "--to", f"bot:{name}", "--type", "status",
-                            "--subject", subject, "--body", body], capture_output=True, text=True, timeout=60)
-    except subprocess.TimeoutExpired:
-        print(f"{name}: wake timed out, delivery unknown", file=sys.stderr)
-        return None
-    except (OSError, subprocess.SubprocessError):
-        print(f"{name}: wake failed", file=sys.stderr)
+    session = next((b.get("chatSessionId") for b in bots() if b["name"] == name), None)
+    if not session:
+        print(f"{name}: wake failed: no Home chat", file=sys.stderr)
         return False
-    if r.returncode:
-        print(f"{name}: wake failed: {(r.stderr or r.stdout).strip()[:200]}", file=sys.stderr)
-    return r.returncode == 0
+    ok = oa_mod().say(session, AUTO + body, op)
+    if not ok:
+        print(f"{name}: wake " + ("failed" if ok is False else "timed out, delivery unknown"), file=sys.stderr)
+    return ok
 
 
 def move(target, why, every_bot, only=None):
@@ -379,19 +383,9 @@ def move(target, why, every_bot, only=None):
     return moved, failed, handed
 
 
-def wake_recorded(subject):
-    """The exact per-refusal status message is evidence of acceptance. A heartbeat is not."""
-    if not subject:  # older pending entries have no correlation identifier
-        return None
-    try:
-        db = sqlite3.connect(f"file:{ORCHESTRATION_DB}?mode=ro", uri=True, timeout=5)
-        try:
-            return db.execute("SELECT 1 FROM messages WHERE type='status' AND subject=? LIMIT 1",
-                              (subject,)).fetchone() is not None
-        finally:
-            db.close()
-    except sqlite3.Error:
-        return None
+def wake_recorded(op):
+    """Orca's receipt for this exact message is evidence of acceptance. A heartbeat is not."""
+    return oa_mod().said(op) if op else None
 
 
 def resume_after_refusal(r, name, now_tier, handover=""):
@@ -407,7 +401,7 @@ def resume_after_refusal(r, name, now_tier, handover=""):
             + (f"当时在处理 Neal 的这条消息（按原消息的全部要求做，包括其中的限制）：\n> {asked}" if asked else
                "当时在处理的是后台任务（自动任务、worker 回报或交接），按 NOW.md 和实时卡片接着做。")
             + "\n做完照常汇报；不用回复这条。")
-    return wake(name, r["wake_subject"], body)
+    return wake(name, body, r["wake_op"])
 
 
 def report_resume(r, name, now_tier):
@@ -559,7 +553,7 @@ def main():
         rid = f"{h['session']}:{h['at']}"
         name, current = actual[h["folder"]]
         if h.get("pending"):
-            accepted = wake_recorded(h.get("wake_subject"))
+            accepted = wake_recorded(h.get("wake_op"))
             if accepted is None or (not accepted and now - h["pending"] < 60):
                 print(f"{name}: waiting for wake confirmation", file=sys.stderr)
                 continue
@@ -574,8 +568,7 @@ def main():
             h["target"] = want
         if name in failed or (current != h["target"] and not (DRY_RUN and name in moved)):
             continue
-        token = hashlib.sha256(f"{name}:{rid}".encode()).hexdigest()[:24]
-        h["wake_subject"] = f"额度打断后接着做 · {token}"
+        h["wake_op"] = oa_mod().new_op()
         h["pending"] = time.time()
         save_state(st)
         sent = resume_after_refusal(h, name, h["target"], h.get("handover", ""))
@@ -593,7 +586,7 @@ def main():
                 queue.remove(h)
             save_state(st)
     for name, (old, new, why_) in handed.items():  # moved bots with no refused turn: the hand-over alone
-        wake(name, "模型切换交接", handover_text(old, new, why_) + "不用回复这条。")
+        wake(name, handover_text(old, new, why_) + "不用回复这条。")
     save_state(st)
     return 1 if failed else 0
 

@@ -18,6 +18,7 @@ fp = cards["fp"]
 fp.send = fp.patch = fp.ping = fp.lark = fp.wake = Mock(side_effect=AssertionError("offline only"))
 now = cards["FIXED_NOW"]
 failures = []
+fp.home_turn = lambda bot_key: None  # never the real Orca journal
 
 
 def check(name, condition):
@@ -115,6 +116,44 @@ with patch.object(fp.time, "time", return_value=now):
     fp.heartbeat()
 check("one silent yellow edit", fp.patch.call_count == 1 and fp.patch.call_args.args[2]["header"]["template"] == "yellow")
 check("heartbeat does not advance task time", json.loads(path.read_text())["updated_ts"] == live["updated_ts"])
+
+# The 「停下」 button: Orca's own Stop action on our card, only while the bot is in a turn.
+VALUE = {"action": "stop", "externalId": "cli_x:oc_example"}
+turn = {"running": True, "stopped": None}
+fp.home_turn = lambda bot_key: dict(turn)
+real_stop_value, fp.stop_value = fp.stop_value, lambda bot, chat: dict(VALUE)
+fp.bot_activity = lambda *_: dict(ts=now, what="查资料", idle=not turn["running"])
+fp.patch = Mock(return_value=(True, ""))
+last = lambda: json.dumps(fp.patch.call_args.args[2], ensure_ascii=False)
+fp.save(path, dict(live, alive_ts=None, alive_what=None, message_id="om_example"))
+with patch.object(fp.time, "time", return_value=now):
+    fp.heartbeat()
+    check("button carries Orca's stop action and asks first", json.dumps(VALUE) in last() and "让助手停下？" in last()
+          and "第 6/7 步" in last())
+    fp.heartbeat()
+    fp.heartbeat()
+    edits = fp.patch.call_count
+    fp.heartbeat()
+    check("no edit when nothing changed", fp.patch.call_count == edits)
+    turn["running"] = False
+    fp.heartbeat()
+    check("turn over: button removed", fp.patch.call_count == edits + 1 and '"stop"' not in last() and "停下" not in last())
+    turn["stopped"] = now - 5
+    fp.heartbeat()
+    check("stopped by Neal: says so and how to go on", "让助手停下了" in last() and "「继续」" in last()
+          and fp.patch.call_args.args[2]["header"]["template"] == "grey")
+    t = json.loads(path.read_text())
+    check("a stopped task never warns as late", fp.overdue(dict(t, eta_ts=now-7200), now) is None)
+    turn.update(running=True, stopped=None)
+    fp.heartbeat()
+    check("working again: button back, note gone", '"stop"' in last() and "让助手停下了" not in last())
+fp.home_turn = lambda bot_key: None
+fp.LARK_CONFIG = Path(tmp.name) / "lark.json"
+fp.LARK_CONFIG.write_text(json.dumps({"apps": [{"name": "p", "appId": "cli_p"}]}))
+dm = dict(profile="p", chats={"dm": "oc_dm", "patrol": "oc_group"})
+check("button only in the bot's own chat", real_stop_value(dm, "oc_dm") == {"action": "stop", "externalId": "cli_p:oc_dm"}
+      and real_stop_value(dm, "oc_group") is None and real_stop_value(dict(dm, other_tenant=True), "oc_dm") is None
+      and real_stop_value(dict(dm, profile="gone"), "oc_dm") is None)
 
 # Paused tasks have their own decision card. Keep the open question above the history.
 paused = fixture("paused")

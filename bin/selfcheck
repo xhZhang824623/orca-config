@@ -28,6 +28,8 @@ BARE_ORCA = re.compile(
     r"""(?:\[|\b(?:exec\w*|run|Popen|call|check_output|check_call|system)\s*\()\s*["']orca(?=["'\s])"""
     r"""|^\s*(?:exec\s+)?orca(?=\s|$)""", re.MULTILINE)
 
+NO_TERMINAL = re.compile(r"""["']orchestration["']\s*,\s*["']send["']""")
+
 
 def python_scripts():
     for f in sorted(BIN.iterdir()):
@@ -87,6 +89,10 @@ def run_lint():
             text = f.read_text(errors="ignore")
         except OSError:
             continue
+        for match in NO_TERMINAL.finditer(text):
+            line = text.count("\n", 0, match.start()) + 1
+            bad.append(f"{f.name}:{line}: `orchestration send` needs a calling terminal, so Orca refuses it from a "
+                       "service; use say() in bin/orca-answer")
         for match in BARE_ORCA.finditer(text):
             line = text.count("\n", 0, match.start()) + 1
             bad.append(f"{f.name}:{line}: calls a bare `orca` (the screen reader outside Orca); use the CLI shim")

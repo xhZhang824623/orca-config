@@ -61,6 +61,10 @@ def element(e):
             inner = "".join(element(x) for x in c.get("elements") or [])
             w = c.get("weight", 1) if c.get("width") == "weighted" else 1
             bar = "" if inner else ";border:none;padding:3px;min-height:0"
+            if c.get("width") == "auto":
+                w, bar = "none", ";align-self:center"
+            if bg == "transparent" and inner:
+                bar += ";border:none;padding:0"
             cols.append(f"<div class='col' style='flex:{w};background:{bg}{bar}'>{inner}</div>")
         bg = BG.get(e.get("background_style", "default"), "transparent")
         return f"<div class='cols' style='background:{bg}'>{''.join(cols)}</div>"
@@ -68,6 +72,8 @@ def element(e):
         title = ((e.get("header") or {}).get("title") or {}).get("content", "")
         inner = "".join(element(x) for x in e.get("elements") or [])
         return f"<details><summary>{inline(title)}</summary>{inner}</details>"
+    if tag == "button":
+        return f"<span class='btn'>◉ {html.escape((e.get('text') or {}).get('content', ''))}</span>"
     if tag == "img":
         return "<div class='img'>[图片]</div>"
     return f"<div class='md small'>[{html.escape(str(tag))}]</div>"
@@ -120,6 +126,7 @@ h2{font-size:15px;margin:4px 0 10px}.grid{display:flex;flex-wrap:wrap;gap:16px;a
 .body{padding:10px 12px;display:flex;flex-direction:column;gap:6px}.md{font-size:14px;line-height:1.55}
 .small{font-size:12px;color:#8f959e}.step .ic{display:inline-block;width:20px}
 .cols{display:flex;gap:6px;border-radius:6px}.col{border-radius:6px;padding:6px 10px;border:1px solid #dee0e3}
+.btn{font-size:12px;border:1px solid #c9cdd4;border-radius:6px;padding:3px 8px;background:#fff;white-space:nowrap}
 .tag{font-size:11px;border-radius:4px;padding:1px 5px;margin-left:6px;font-weight:500}
 hr{border:none;border-top:1px solid #dee0e3;margin:2px 0;width:100%}
 details summary{font-size:13px;cursor:pointer}a{color:#245bdb;text-decoration:none}

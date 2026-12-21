@@ -12,9 +12,12 @@ now=time.time(); iso=lambda t: time.strftime('%Y-%m-%dT%H:%M:%S.000Z', time.gmti
 def setup(sender="someone (your owner)", msg="把测线页改成手机优先", tier="opus"):
     root=Path(tempfile.mkdtemp()); mp.CLAUDE_LOGS=root; mp.STATE=root/'state.json'
     mp.fp_mod().EVENTS=root/'events.jsonl'
-    mp.ORCHESTRATION_DB=root/'mail.db'
-    with sqlite3.connect(mp.ORCHESTRATION_DB) as db:
-        db.execute('create table messages(subject text, body text, type text)')
+    mp.oa_mod().DB=root/'orca.db'
+    with sqlite3.connect(mp.oa_mod().DB) as db:
+        db.execute('create table agent_session_command_receipts(operation_id text, method text, status text)')
+        db.execute('create table agent_session_records(session_id text, record_json text)')
+        db.executemany('insert into agent_session_records values (?,?)',
+                       [(f'home-{n}', '{"lease":{"runtimeFence":7}}') for n in ("telesurgery","digitalsurgery","assistant")])
     fleet[:] = [bot("TeleSurgery", "telesurgery", tier)]
     d=root/'-home-nealzhang--orca-bots-telesurgery'; d.mkdir()
     lines=[{"type":"user","timestamp":iso(now-60),"message":{"content":f"[Orca: Feishu / Lark · direct message · from {sender}]\nx\n[Orca: their message]\n<<<\n{msg}\n>>>"}},
@@ -25,7 +28,7 @@ calls=[]; SEND_OK=[True]; MOVE_FAIL=[False]
 fleet=[]
 def bot(name, folder, tier):
     agent, launch=mp.LAUNCH[tier]
-    return {"id":folder,"name":name,"folder":folder,"agent":agent,"launch":launch}
+    return {"id":folder,"name":name,"folder":folder,"agent":agent,"launch":launch,"chatSessionId":f"home-{folder}"}
 mp.bots=lambda: [dict(b) for b in fleet]
 def update(method, params):
     assert method=="bots.update"
@@ -38,12 +41,25 @@ def update(method, params):
 mp.orca_rpc=update
 mp.fp_mod().quiet_now=lambda n: False
 mp.push=lambda args:calls.append(("push",args[args.index("--title")+1])) or True
+real_pick_agy=mp.pick_agy
 mp.pick_agy=lambda:("gemini-4-carbon-high","ok")
 mp.quota=lambda k,n: None
 class R: pass
+def sent(cmd):
+    """The stub sits at the process boundary: this is the exact call the real Orca accepted on 2026-12-21.
+    (An older stub took any command, so a route Orca always refused from a service looked fine for three days.)"""
+    assert cmd[0].endswith("/bin/orca-rpc") and cmd[1]=="agentSession.send" and len(cmd)==3, cmd
+    p=json.loads(cmd[2]); env=p["envelope"]
+    assert set(env)=={"sessionId","clientOperationId","expectedRuntimeFence","payloadFingerprint"} and env["expectedRuntimeFence"]==7
+    assert __import__("re").fullmatch(r"\d{13}-[0-9a-f]{32}", env["clientOperationId"]) and len(env["payloadFingerprint"])==64
+    text=p["body"]["blocks"][0]["text"]
+    assert p["body"]["role"]=="user" and text.startswith("【系统自动消息，不是 Neal 本人写的】")
+    return env["clientOperationId"], text, env["sessionId"]
 def run(cmd,**k):
-    calls.append(("send",cmd[cmd.index("--subject")+1],cmd[cmd.index("--body")+1]))
-    r=R(); r.returncode=0 if SEND_OK[0] else 1; r.stderr="boom"; r.stdout=""; return r
+    calls.append(("send",*sent(cmd)))
+    r=R(); r.returncode=0; r.stderr=""
+    r.stdout=json.dumps({"ok":True,"result":{"ok":True} if SEND_OK[0] else {"ok":False,"refusal":{"code":"boom"}}}); return r
+real_run=mp.subprocess.run
 mp.subprocess.run=run
 
 sys.argv=["model-policy","apply"]
@@ -71,7 +87,7 @@ check("retry next run succeeds and tells Neal", ("push","额度打断，已自�
 rc,c=go(); check("then done", not [x for x in c if x[0]=="send"], c)
 
 setup(); MOVE_FAIL[0]=True; rc,c=go()
-check("model change failed → no resume on refused model", not [x for x in c if x[0]=="send" and "额度打断" in x[1]], c)
+check("model change failed → no resume on refused model", not [x for x in c if x[0]=="send" and "额度打断" in x[2]], c)
 st=json.loads(mp.STATE.read_text()); check("kept for retry", len(st["retry"])==1, st)
 check("failed switch recorded as failure only", [e["kind"] for e in events()]==["switch-failed"])
 rc,c=go()
@@ -124,9 +140,8 @@ check("night: events logged (resume + switch)", "resume" in evs and "switch" in 
 mp.fp_mod().quiet_now=lambda n: False
 def crash(cmd, **kwargs):
     if accepted:
-        with sqlite3.connect(mp.ORCHESTRATION_DB) as db:
-            db.execute("insert into messages values (?,?,?)",
-                       tuple(cmd[cmd.index(k)+1] for k in ("--subject","--body","--type")))
+        with sqlite3.connect(mp.oa_mod().DB) as db:
+            db.execute("insert into agent_session_command_receipts values (?,?,?)", (sent(cmd)[0],"agentSession.send","accepted"))
     raise KeyboardInterrupt("crash")
 for accepted in (True,False):
     setup()
@@ -140,14 +155,14 @@ for accepted in (True,False):
     mp.subprocess.run=run
     mp.fp_mod().orca_activity=lambda k,n: None if accepted else {"ts": n-60, "what":"忙", "helpers":0, "idle":False}
     if not accepted:
-        dbpath=mp.ORCHESTRATION_DB
-        mp.ORCHESTRATION_DB=dbpath.with_name("unreadable.db")
+        dbpath=mp.oa_mod().DB
+        mp.oa_mod().DB=dbpath.with_name("unreadable.db")
         rc,c=go(); st=json.loads(mp.STATE.read_text())
         check("no mail evidence: unrelated activity cannot confirm delivery",
               st["retry"] and not st["resumed"] and not any(x[0]=="send" for x in c))
-        mp.ORCHESTRATION_DB=dbpath
+        mp.oa_mod().DB=dbpath
         with sqlite3.connect(dbpath) as db:
-            db.execute("insert into messages values ('额度打断后接着做','别的任务','status')")
+            db.execute("insert into agent_session_command_receipts values ('别的消息','agentSession.send','accepted')")
     rc,c=go()
     check("crash after acceptance: no repeat" if accepted else "crash before acceptance: exactly one retry",
           sum(x[0]=="send" for x in c)==int(not accepted), c)
@@ -190,7 +205,7 @@ n=[0]
 def run2(cmd,**k):
     n[0]+=1
     if n[0]==2: raise KeyboardInterrupt("crash")
-    calls.append(("send",cmd[cmd.index("--subject")+1],cmd[cmd.index("--body")+1])); r=R(); r.returncode=0; return r
+    return run(cmd,**k)
 mp.subprocess.run=run2
 mp.fp_mod().orca_activity=lambda k,n: None
 try: go()
@@ -202,11 +217,32 @@ mp.STATE.write_text(json.dumps(st))
 mp.subprocess.run=run
 rc,c=go(); check("#8 next run resumes the two left", len([x for x in c if x[0]=="send"])==2, c)
 
-sys.exit(bool(failures))
+# a bot moved with no refused turn still gets its hand-over (never arrived from 12-18 to 12-21)
+setup(); mp.STATE.write_text(json.dumps({"tier":"opus","scanned":now,"until":now+86400}))
+mp.quota=lambda k,n: {"pct":96,"projected":97,"at":n,"reset":n+86400} if k=="weekly" else None
+rc,c=go(); s=[x for x in c if x[0]=="send"]
+check("switch alone: one hand-over to the Home chat", len(s)==1 and "【模型切换】" in s[0][2] and s[0][3]=="home-telesurgery", c)
+mp.quota=lambda k,n: None
+
+# a chat that restarts between reading the fence and sending is tried once more, with the same message id
+oa=mp.oa_mod(); ops=[]
+def stale(cmd,**k):
+    ops.append(sent(cmd)[0]); r=R(); r.returncode=0; r.stderr=""
+    r.stdout=json.dumps({"ok":True,"result":{"ok":len(ops)>1,"refusal":{"code":"stale-fence"}}}); return r
+mp.subprocess.run=stale
+check("stale fence: one retry, same id", oa.say("home-telesurgery","【系统自动消息，不是 Neal 本人写的】x") is True and len(ops)==2 and ops[0]==ops[1])
+def down(cmd,**k):
+    r=R(); r.returncode=1; r.stderr="orca-rpc: Orca is not running"; r.stdout=""; return r
+mp.subprocess.run=down
+check("Orca down: refused, not lost silently", oa.say("home-telesurgery","x") is False)
+mp.subprocess.run=run
+
 # agy is found without PATH (the unit's PATH has no ~/.local/bin); no reading falls back to a recent cached one
 check("agy CLI resolved by full path", mp.AGY_BIN.startswith("/"), mp.AGY_BIN)
 import json as _j, time as _t, tempfile as _tf
 mp.AGY_CACHE = Path(_tf.mkdtemp()) / "agy.json"
 mp.AGY_CACHE.write_text(_j.dumps({"at": _t.time() - 3600, "usage": {"week": [1.0, None]}}))
-mp.AGY_BIN = "/nonexistent/agy"
-check("CLI fails → 1-hour-old reading still says give it to Codex", mp.pick_agy()[0] == "codex", mp.pick_agy())
+mp.AGY_BIN = "/nonexistent/agy"; mp.subprocess.run=real_run
+check("CLI fails → 1-hour-old reading still says give it to Codex", real_pick_agy()[0] == "codex", real_pick_agy())
+
+sys.exit(bool(failures))

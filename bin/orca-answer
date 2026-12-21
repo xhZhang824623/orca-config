@@ -149,6 +149,60 @@ def answer(session, item, text, dry=False, revision=None):
     raise SystemExit("orca-answer: Orca took the call but the question is still waiting")
 
 
+def new_op():
+    return f"{int(time.time() * 1000)}-{uuid.uuid4().hex}"
+
+
+def send_params(session, text, op):
+    body = {"kind": "message", "role": "user", "blocks": [{"type": "text", "text": text}]}
+    return {"envelope": {"sessionId": session, "clientOperationId": op, "expectedRuntimeFence": fence(session),
+                         "payloadFingerprint": hashlib.sha256(canonical(
+                             {"method": "agentSession.send", "sessionId": session, "fields": {"body": body}}
+                         ).encode()).hexdigest()},
+            "body": body}
+
+
+def say(session, text, op=None):
+    """Put one message in an Orca chat; it wakes the chat. True = Orca took it, False = refused, None = unknown.
+    Works from a systemd service: `orca orchestration send` does not (it needs a calling terminal, and its status
+    messages never wake a bot; found 2026-12-21 after every hand-over since 12-18 had been refused).
+    The same op is never delivered twice, so an unknown result can be checked with said()."""
+    op = op or new_op()
+    for attempt in (1, 2):
+        try:
+            r = subprocess.run([str(HERE / "orca-rpc"), "agentSession.send",
+                                json.dumps(send_params(session, text, op), ensure_ascii=False)],
+                               capture_output=True, text=True, timeout=60)
+        except subprocess.TimeoutExpired:
+            print(f"send to {session}: timed out, delivery unknown", file=sys.stderr)
+            return None
+        except (OSError, sqlite3.Error, SystemExit) as e:
+            print(f"send to {session} failed: {e}", file=sys.stderr)
+            return False
+        try:
+            res = json.loads(r.stdout) if r.returncode == 0 else {}
+        except ValueError:
+            res = {}
+        inner = res.get("result") if isinstance(res.get("result"), dict) else {}
+        if res.get("ok") and inner.get("ok"):
+            return True
+        why = json.dumps(inner.get("refusal") or res, ensure_ascii=False) if res else (r.stderr or r.stdout).strip()
+        if attempt == 1 and "fence" in why.lower():
+            continue  # the chat was (re)started between reading the fence and sending
+        print(f"send to {session} refused: {why[:300]}", file=sys.stderr)
+        return False
+
+
+def said(op):
+    """Did Orca take the message sent with this op? None when its records can't be read."""
+    try:
+        with db() as c:
+            return c.execute("select 1 from agent_session_command_receipts where operation_id = ? "
+                             "and method = 'agentSession.send' and status = 'accepted'", (op,)).fetchone() is not None
+    except sqlite3.Error:
+        return None
+
+
 def main():
     a = sys.argv[1:]
     opt = lambda k: a[a.index(k) + 1] if k in a and a.index(k) + 1 < len(a) else None

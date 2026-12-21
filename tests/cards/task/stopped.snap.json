@@ -1,0 +1,249 @@
+{
+ "body": {
+  "elements": [
+   {
+    "columns": [
+     {
+      "background_style": "grey-50",
+      "elements": [
+       {
+        "content": "**第 6/7 步 · 核对费用明细**\n想接着做，在这里发「继续」",
+        "tag": "markdown"
+       }
+      ],
+      "padding": "6px 10px",
+      "tag": "column",
+      "vertical_spacing": "6px",
+      "weight": 1,
+      "width": "weighted"
+     }
+    ],
+    "flex_mode": "none",
+    "margin": "2px 0px",
+    "tag": "column_set"
+   },
+   {
+    "columns": [
+     {
+      "background_style": "green",
+      "elements": [],
+      "padding": "3px",
+      "tag": "column",
+      "weight": 1,
+      "width": "weighted"
+     },
+     {
+      "background_style": "green",
+      "elements": [],
+      "padding": "3px",
+      "tag": "column",
+      "weight": 1,
+      "width": "weighted"
+     },
+     {
+      "background_style": "green-200",
+      "elements": [],
+      "padding": "3px",
+      "tag": "column",
+      "weight": 1,
+      "width": "weighted"
+     },
+     {
+      "background_style": "green",
+      "elements": [],
+      "padding": "3px",
+      "tag": "column",
+      "weight": 1,
+      "width": "weighted"
+     },
+     {
+      "background_style": "green",
+      "elements": [],
+      "padding": "3px",
+      "tag": "column",
+      "weight": 1,
+      "width": "weighted"
+     },
+     {
+      "background_style": "orange-400",
+      "elements": [],
+      "padding": "3px",
+      "tag": "column",
+      "weight": 1,
+      "width": "weighted"
+     },
+     {
+      "background_style": "grey-200",
+      "elements": [],
+      "padding": "3px",
+      "tag": "column",
+      "weight": 1,
+      "width": "weighted"
+     }
+    ],
+    "flex_mode": "none",
+    "horizontal_spacing": "4px",
+    "margin": "2px 0px 6px 0px",
+    "tag": "column_set"
+   },
+   {
+    "elements": [
+     {
+      "icon": {
+       "img_key": "img_test_done",
+       "tag": "custom_icon"
+      },
+      "tag": "div",
+      "text": {
+       "content": "汇总各组记录",
+       "tag": "lark_md"
+      }
+     },
+     {
+      "icon": {
+       "img_key": "img_test_done",
+       "tag": "custom_icon"
+      },
+      "tag": "div",
+      "text": {
+       "content": "核对参会名单",
+       "tag": "lark_md"
+      }
+     },
+     {
+      "icon": {
+       "img_key": "img_test_skip",
+       "tag": "custom_icon"
+      },
+      "tag": "div",
+      "text": {
+       "content": "<font color='grey'>补充请假记录</font>",
+       "tag": "lark_md"
+      }
+     },
+     {
+      "icon": {
+       "img_key": "img_test_done",
+       "tag": "custom_icon"
+      },
+      "tag": "div",
+      "text": {
+       "content": "整理讨论事项",
+       "tag": "lark_md"
+      }
+     },
+     {
+      "icon": {
+       "img_key": "img_test_done",
+       "tag": "custom_icon"
+      },
+      "tag": "div",
+      "text": {
+       "content": "标出待确认数字",
+       "tag": "lark_md"
+      }
+     },
+     {
+      "icon": {
+       "img_key": "img_test_run",
+       "tag": "custom_icon"
+      },
+      "tag": "div",
+      "text": {
+       "content": "**核对费用明细**",
+       "tag": "lark_md"
+      }
+     },
+     {
+      "icon": {
+       "img_key": "img_test_todo",
+       "tag": "custom_icon"
+      },
+      "tag": "div",
+      "text": {
+       "content": "<font color='grey'>生成周会材料</font>",
+       "tag": "lark_md"
+      }
+     }
+    ],
+    "expanded": false,
+    "header": {
+     "icon": {
+      "color": "blue",
+      "size": "16px 16px",
+      "tag": "standard_icon",
+      "token": "right-small-ccm_outlined"
+     },
+     "icon_expanded_angle": 90,
+     "icon_position": "left",
+     "title": {
+      "content": "<font color='blue'>全部 7 步</font>",
+      "tag": "markdown"
+     },
+     "vertical_align": "center"
+    },
+    "padding": "2px 0px 2px 0px",
+    "tag": "collapsible_panel",
+    "vertical_spacing": "6px"
+   },
+   {
+    "tag": "hr"
+   },
+   {
+    "content": "还差两笔交通费的票据。",
+    "tag": "markdown"
+   },
+   {
+    "elements": [
+     {
+      "content": "已核对场地、餐饮和住宿三项。",
+      "tag": "markdown"
+     }
+    ],
+    "expanded": false,
+    "header": {
+     "icon": {
+      "color": "blue",
+      "size": "16px 16px",
+      "tag": "standard_icon",
+      "token": "right-small-ccm_outlined"
+     },
+     "icon_expanded_angle": 90,
+     "icon_position": "left",
+     "title": {
+      "content": "<font color='blue'>证据和日志</font>",
+      "tag": "markdown"
+     },
+     "vertical_align": "center"
+    },
+    "padding": "2px 0px 2px 0px",
+    "tag": "collapsible_panel",
+    "vertical_spacing": "6px"
+   },
+   {
+    "content": "<font color='grey'>09:20 更新 · 08:30 开始</font>",
+    "tag": "markdown",
+    "text_size": "notation"
+   }
+  ],
+  "vertical_spacing": "6px"
+ },
+ "config": {
+  "summary": {
+   "content": "⏸ 周会资料核对 · 已停下"
+  },
+  "update_multi": true
+ },
+ "header": {
+  "subtitle": {
+   "content": "⏸ 你在 09:29 让助手停下了",
+   "tag": "plain_text"
+  },
+  "template": "grey",
+  "title": {
+   "content": "周会资料核对",
+   "tag": "plain_text"
+  }
+ },
+ "schema": "2.0"
+}

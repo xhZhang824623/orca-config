@@ -297,6 +297,77 @@ def orca_activity(bot_key, now):
             "helpers": helpers, "idle": False}
 
 
+LARK_CONFIG = Path.home() / ".lark-cli/config.json"
+
+
+def home_turn(bot_key):
+    """The bot's Home chat (the one its Feishu DM talks to): {"running": bool, "stopped": when a person stopped its
+    last turn, else None}. Orca marks a person's stop as outcome "cancellation"; a crash or restart has no such mark."""
+    import sqlite3
+    folder = LOG_DIRS.get(bot_key)
+    if not folder or not ORCA_DB.exists():
+        return None
+    try:
+        c = sqlite3.connect(f"file:{ORCA_DB}?mode=ro", uri=True, timeout=5)
+        try:
+            sid = c.execute("select session_id from agent_session_records where "
+                            "json_extract(record_json, '$.launchDirectory') = ? "
+                            "and json_extract(record_json, '$.conversationName') = 'Home' "
+                            "order by json_extract(record_json, '$.updatedAt') desc limit 1",
+                            (f"{Path.home()}/.orca/bots/{folder}",)).fetchone()
+            row = sid and c.execute("select lifecycle_state, payload_json from journal_items where session_id = ? "
+                                    "and kind = 'turn' order by ordinal desc limit 1", sid).fetchone()
+        finally:
+            c.close()
+        if not row:
+            return None
+        body = json.loads(row[1]).get("body") or {}
+        ended = body.get("completedAt")
+        return {"running": row[0] == "running",
+                "stopped": ended / 1000 if ended and body.get("outcome") == "cancellation" else None}
+    except Exception:  # noqa: BLE001 - locked or changed schema: the card simply has no button
+        return None
+
+
+def stop_value(bot, chat):
+    """What Orca's own 「Stop」 button sends. Orca accepts it from any card of the same app, so a live card can carry
+    a real button. Only for the bot's DM: a group thread is another conversation, which this value would not name."""
+    dm = bot["chats"].get("dm", "")
+    if bot.get("other_tenant"):
+        return None  # no heartbeat edits those cards, so a button would never go away
+    if not chat or not chat.startswith("oc_") or not (chat == dm or (dm.startswith("ou_") and len(bot["chats"]) == 1)):
+        return None
+    try:
+        apps = json.loads(LARK_CONFIG.read_text())["apps"]
+        app = next(a["appId"] for a in apps if a.get("name") == bot["profile"])
+    except (OSError, ValueError, KeyError, TypeError, StopIteration):
+        return None
+    return {"action": "stop", "externalId": f"{app}:{chat}"}
+
+
+def note_turn(bot_key, bot, t):
+    """Record on a running card whether the bot is in a turn now (→ button) or was stopped by Neal since the last
+    update (→ 「已叫停」). Returns True when that changes how the card looks."""
+    if t.get("state") != "running":
+        return False
+    turn = home_turn(bot_key) or {}
+    stop = stop_value(bot, t.get("chat")) if turn.get("running") else None
+    stopped = turn.get("stopped")
+    stopped = stopped if stopped and stopped > t.get("updated_ts", 0) else None
+    changed = (stop, stopped) != (t.get("stop"), t.get("stopped_ts"))
+    t["stop"], t["stopped_ts"] = stop, stopped
+    return changed
+
+
+def stop_button(value):
+    return {"tag": "button", "type": "default", "size": "tiny",
+            "icon": {"tag": "standard_icon", "token": "stop_outlined", "color": "grey"},
+            "text": {"tag": "plain_text", "content": "停下"},
+            "confirm": {"title": {"tag": "plain_text", "content": "让助手停下？"},
+                        "text": {"tag": "plain_text", "content": "助手会停下手上正在做的事。已经派出去的独立任务不会停。"}},
+            "behaviors": [{"type": "callback", "value": value}]}
+
+
 def bot_activity(bot_key, now=None):
     """{"ts": last write to the bot's chat log or its background helpers' logs, "what": plain Chinese,
     "helpers": helpers that wrote in the last 5 minutes}, or None when there is no Claude log to read."""
@@ -871,8 +942,8 @@ def parse_eta(raw, now):
 
 
 def overdue(t, now):
-    if t["state"] != "running" or not has_live_card(t):
-        return None
+    if t["state"] != "running" or not has_live_card(t) or t.get("stopped_ts"):
+        return None  # a task Neal stopped is not late
     if t.get("eta_ts") and now > t["eta_ts"] + OVERDUE_GRACE:
         return f"已过预计时间 {hm(t['eta_ts'])}，最后更新 {hm(t['updated_ts'])}"
     if not t.get("eta_ts") and now > t["updated_ts"] + STALE_NO_ETA:
@@ -1009,7 +1080,11 @@ def running_overview(bot, t, now, steps, cur):
 
     status = "超时" if late else word
     hint = estimate
-    if asking(t):
+    if t.get("stopped_ts"):
+        emoji, colour = "⏸", "grey"
+        status = f"你在 {progress_time(t['stopped_ts'], now)} 让助手停下了"
+        hint, timing = "已停下", "想接着做，在这里发「继续」"
+    elif asking(t):
         emoji, colour = "🔶", "yellow"
         status = ("超时 · " if late else "") + f"{progress_time(t['alive_ts'], now)} 助手有提问"
         # The relay may still be held. Only a chat with readable replies can answer the question by phone.
@@ -1039,7 +1114,12 @@ def running_overview(bot, t, now, steps, cur):
     short = title if len(title) <= 10 else title[:9] + "…"
     header = {"template": colour, "title": {"tag": "plain_text", "content": title},
               "subtitle": {"tag": "plain_text", "content": f"{emoji} {status}"}}
-    return header, f"{emoji} {short} · {hint}", boxed([md("\n".join(lines))], colour + "-50", "6px 10px")
+    body = md("\n".join(lines))
+    if t.get("stop") and not t.get("stopped_ts"):  # same place as on Orca's own 「Thinking…」 card
+        body = {"tag": "column_set", "flex_mode": "none", "horizontal_spacing": "8px", "columns": [
+            {"tag": "column", "width": "weighted", "weight": 1, "vertical_align": "center", "elements": [body]},
+            {"tag": "column", "width": "auto", "vertical_align": "center", "elements": [stop_button(t["stop"])]}]}
+    return header, f"{emoji} {short} · {hint}", boxed([body], colour + "-50", "6px 10px")
 
 
 def paused_overview(t, now, steps, cur, still, hold):
@@ -1216,6 +1296,7 @@ def publish(bot, t, now, path, hold=False):
     if not has_live_card(t):
         save(path, t)
         return True
+    note_turn(path.stem.split("__", 1)[0], bot, t)
     card = render_task(bot, t, now, hold=hold)
     if t.get("message_id"):
         ok, err = patch(bot, t["message_id"], card)
@@ -1639,6 +1720,8 @@ def heartbeat():
         if bot_key not in seen:
             seen[bot_key] = bot_activity(bot_key, now)
         act = seen[bot_key]
+        if note_turn(bot_key, BOTS[bot_key], dict(t)) and beat_edit(path, bot_key, now, act=None):
+            continue  # the button came or went, or Neal stopped the bot: that edit is this card's heartbeat
         last = max(t.get("updated_ts", 0), t.get("alive_ts") or 0)
         if not act or act["idle"] or (now - act["ts"] > ALIVE_FRESH and act["what"] != ASKING):
             continue  # an idle bot is not "still working"; an overdue card says so through --reap
@@ -1648,21 +1731,32 @@ def heartbeat():
             continue
         if act["ts"] <= t.get("updated_ts", 0) + 60:
             continue  # the bot's last activity was its own update of this card
-        with contextlib.nullcontext() if DRY_RUN else locked(path):
-            t = json.loads(path.read_text())
-            if t.get("state") != "running" or not t.get("message_id"):
-                continue
-            t["alive_ts"], t["alive_what"] = act["ts"], act["what"]
-            if DRY_RUN:
-                print(f"[dry-run] heartbeat {path.stem}: {alive_note(t)}")
-                continue
-            ok, err = patch(BOTS[bot_key], t["message_id"], render_task(BOTS[bot_key], t, now))
-            if ok:
-                save(path, t)
-                print(f"heartbeat {path.stem}: {alive_note(t)}")
-            else:
-                print(f"heartbeat {path.stem}: edit failed, next run tries again: {err[:200]}", file=sys.stderr)
+        beat_edit(path, bot_key, now, act)
     return 0
+
+
+def beat_edit(path, bot_key, now, act):
+    """One silent edit of a running card: the activity line (act) and the 「停下」 button. True once it is done."""
+    bot = BOTS[bot_key]
+    with contextlib.nullcontext() if DRY_RUN else locked(path):
+        t = json.loads(path.read_text())
+        if t.get("state") != "running" or not t.get("message_id"):
+            return False
+        note_turn(bot_key, bot, t)
+        if act:
+            t["alive_ts"], t["alive_what"] = act["ts"], act["what"]
+        what = (alive_note(t) if act else "已被叫停" if t.get("stopped_ts") else
+                "加上「停下」按钮" if t.get("stop") else "这一轮结束，去掉按钮")
+        if DRY_RUN:
+            print(f"[dry-run] heartbeat {path.stem}: {what}")
+            return True
+        ok, err = patch(bot, t["message_id"], render_task(bot, t, now))
+        if ok:
+            save(path, t)
+            print(f"heartbeat {path.stem}: {what}")
+        else:
+            print(f"heartbeat {path.stem}: edit failed, next run tries again: {err[:200]}", file=sys.stderr)
+        return ok
 
 
 def held_dir():
