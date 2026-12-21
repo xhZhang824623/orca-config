@@ -1,0 +1,209 @@
+#!/usr/bin/python3
+"""Restore a local restic snapshot in isolation, or build and restore a tiny --sample."""
+import argparse
+import inspect
+import json
+import os
+import secrets
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "lib"))
+from partnerlib import state
+
+IMAGE = "partner-rebuild:ubuntu"
+
+
+def sample(folder):
+    """Make a backup of synthetic data and the real offline checks, with no live inputs."""
+    repo, password, tree = folder / "repo", folder / "password", folder / "home"
+    password.write_text(secrets.token_urlsafe(32))
+    password.chmod(0o600)
+    bots = ["one", "two"]
+    for bot in bots:
+        d = tree / ".orca/bots" / bot
+        d.mkdir(parents=True)
+        for f in ("SOUL.md", "MEMORY.md"):
+            (d / f).write_text("样本")
+    core = tree / "partner"
+    for group, names in [("identity", ["PROFILE", "PREFERENCES"]), ("rules", ["claude-global", "codex-global"])]:
+        (core / group).mkdir(parents=True)
+        for name in names:
+            (core / group / (name + ".md")).write_text("样本")
+    tools = core / "tools"
+    for name in ("card-render", "brief-card", "worklog-card", "day-card", "feishu-push", "selfcheck"):
+        (tools / "bin").mkdir(parents=True, exist_ok=True)
+        shutil.copy(ROOT / "bin" / name, tools / "bin")
+    shutil.copytree(ROOT / "tests/cards", tools / "tests/cards")
+    (tools / "tests/automation").mkdir()
+    shutil.copy(ROOT / "tests/automation/test_partner_state.py", tools / "tests/automation")
+    (tools / "lib/partnerlib").mkdir(parents=True)
+    shutil.copy(ROOT / "lib/partnerlib/state.py", tools / "lib/partnerlib")
+    from unittest.mock import patch
+    with patch.dict(os.environ, PARTNER_STATE=str(tree / ".local/state/partner"),
+                    PARTNER_NOW="100", PARTNER_FAKE=str(folder / "fake")):
+        for world in state.WORLDS:
+            with state.Store(world, "sample") as s:
+                s.add("example", "样本", "open")
+    manifest = dict(bots=bots, tools="partner/tools", items=dict.fromkeys(state.WORLDS, 1))
+    (core / "rebuild.json").write_text(json.dumps(manifest))
+    for args in (["init"], ["backup", "."]):
+        subprocess.run(["restic", "-r", repo, "--password-file", password, "--no-cache", *args],
+                       cwd=tree, check=True, capture_output=True, timeout=90,
+                       env={"HOME": str(folder), "PATH": os.environ["PATH"]})
+    shutil.rmtree(tree)
+    return repo, password
+
+
+def verify():
+    """This function runs only in the empty sandbox. No host checkout is available."""
+    import json
+    import os
+    import sqlite3
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    failures = []
+
+    def report(label, ok):
+        print("通过" if ok else "缺失", "|", label)
+        if not ok:
+            failures.append(label)
+
+    print("结果 | 检查项")
+    dest = Path("/tmp/restored")
+    Path("/tmp/home").mkdir()
+    if not Path("/etc/passwd").exists():  # empty bwrap /etc, ssh-keygen needs a local user
+        Path("/etc/passwd").write_text(f"test:x:{os.getuid()}:{os.getgid()}::/tmp/home:/bin/sh\n")
+    os.chdir("/tmp")
+    r = subprocess.run(["restic", "-r", "/repo", "--password-file", "/password", "--no-cache", "--no-lock",
+                        "restore", "latest", "--target", dest], capture_output=True)
+    report("恢复快照", r.returncode == 0)
+    if r.returncode:
+        return 1
+    manifests = list(dest.rglob("partner/rebuild.json"))
+    report("唯一的备份清单", len(manifests) == 1)
+    if len(manifests) != 1:
+        return 1
+    home = manifests[0].parents[1]
+    spec = json.loads(manifests[0].read_bytes())
+
+    def good(path):
+        return (path.resolve().is_relative_to(home) and path.is_file() and
+                bool(path.read_bytes().strip()))
+
+    bots = home / ".orca/bots"
+    found = {d.name for d in bots.glob("*") if d.is_dir()}
+    report("助手清单", found and found == set(spec["bots"]))
+    for i, bot in enumerate(sorted(found | set(spec["bots"])), 1):
+        for name in ("SOUL.md", "MEMORY.md"):
+            report(f"助手 {i} {name}", good(bots / bot / name))
+    for name in ("identity/PROFILE.md", "identity/PREFERENCES.md", "rules/claude-global.md", "rules/codex-global.md"):
+        report(name, good(home / "partner" / name))
+
+    def database(path, label, expected=None):
+        try:
+            # Only read the restored copy. Never create a missing database.
+            db = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)
+            try:
+                report(label + " 完整性", path.stat().st_size and db.execute("PRAGMA integrity_check").fetchall()
+                       == [("ok",)])
+                if expected is not None:
+                    count = db.execute("SELECT count(*) FROM objects").fetchone()[0]
+                    report(f"{label} 条数 {count}/{expected}", count == expected)
+            finally:
+                db.close()
+        except (OSError, sqlite3.Error):
+            report(label + " 数据库", False)
+
+    worlds = ("company", "study", "life")
+    report("三份条数", set(spec["items"]) == set(worlds))
+    for world in worlds:
+        count = spec["items"].get(world)
+        if type(count) is int and count >= 0:
+            database(home / ".local/state/partner" / (world + ".db"), world, count)
+        else:
+            report(world + " 清单条数", False)
+    staged = home / ".cache/partner-backup/db"
+    if staged.exists():
+        for name in ("bot-items.sqlite", "orchestration.db", "profile-state.db"):
+            database(staged / name, name)
+        for file in staged.glob("*.db"):
+            if file.name not in ("orchestration.db", "profile-state.db"):
+                database(file, "其他工作记录")
+    tools = (home / spec["tools"]).resolve()
+    env = dict(os.environ, HOME="/tmp/home", PARTNER_DRILL="1", PARTNER_STATE="/tmp/test",
+               PARTNER_FAKE="/tmp/test-actions", PARTNER_NOW="100")
+    for args in (["card-render", "--check"], ["selfcheck"]):
+        path = tools / "bin" / args[0]
+        ok = good(path)
+        if ok:
+            p = subprocess.run([sys.executable, path, *args[1:]], cwd=tools, env=env, capture_output=True, timeout=900)
+            ok = not p.returncode and (args[0] != "selfcheck" or p.stdout.rstrip().endswith(b"all good"))
+        report(" ".join(args), ok)
+    return int(bool(failures))
+
+
+def docker_ready():
+    try:
+        for cmd in (["docker", "info"], ["docker", "image", "inspect", IMAGE]):
+            subprocess.run(cmd, capture_output=True, timeout=10, check=True)
+        return True
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def sandbox(repo, password, docker):
+    if docker:
+        return ["docker", "run", "-i", "--rm", "--pull=never", "--network=none", "--cap-drop=ALL",
+                "--security-opt=no-new-privileges", "--user", f"{os.getuid()}:{os.getgid()}", "-e", "HOME=/tmp/home",
+                "--mount", f"type=bind,src={repo},dst=/repo,readonly",
+                "--mount", f"type=bind,src={password},dst=/password,readonly", IMAGE, "python3", "-I", "-"]
+    # Unshare networking before bwrap so it needn't touch loopback.
+    cmd = ["unshare", "-Ucn", "bwrap", "--unshare-pid", "--die-with-parent", "--new-session",
+           "--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib",
+           "--symlink", "usr/lib64", "/lib64", "--proc", "/proc", "--dev", "/dev", "--dir", "/etc", "--tmpfs", "/tmp",
+           "--ro-bind", repo, "/repo", "--ro-bind", password, "/password", "--clearenv",
+           "--setenv", "PATH", "/tools:/usr/bin", "--setenv", "HOME", "/tmp/home"]
+    for tool in ("restic", "age", "age-keygen"):
+        if shutil.which(tool):
+            cmd += ["--ro-bind", shutil.which(tool), "/tools/" + tool]
+    return cmd + ["python3", "-I", "-"]
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    source = ap.add_mutually_exclusive_group(required=True)
+    source.add_argument("--repo", type=Path)
+    source.add_argument("--sample", action="store_true")
+    ap.add_argument("--password-file", type=Path, default=os.getenv("RESTIC_PASSWORD_FILE"))
+    a = ap.parse_args()
+    start = state.now()
+    try:
+        docker = docker_ready()
+        print("使用临时 Ubuntu 容器" if docker else "Docker 或镜像不可用，改用 unshare 和 bubblewrap", flush=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, password = sample(Path(tmp)) if a.sample else (a.repo, a.password_file)
+            if not repo.is_dir() or not password or not password.is_file():
+                print("请提供本地备份目录和密码文件")
+                return 1
+            cmd = sandbox(repo.resolve(), password.resolve(), docker)
+            script = inspect.getsource(verify) + "\nraise SystemExit(verify())\n"
+            p = subprocess.run(cmd, input=script.encode(), stderr=subprocess.PIPE, timeout=7200)
+            if p.returncode:
+                print("演练未通过，请检查隔离环境、快照和清单")
+            return int(bool(p.returncode))
+    except (OSError, subprocess.SubprocessError):
+        print("无法完成隔离恢复，请检查工具和备份")
+        return 1
+    finally:
+        print(f"用时 {(state.now() - start) / 60:.2f} 分钟")
+
+
+if __name__ == "__main__":
+    sys.exit(main())
