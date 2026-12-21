@@ -56,8 +56,12 @@ def run():
             if now - r.get("ok", 0) < every * 60 - 60:
                 continue
             try:
+                if name == "beat" and not (Path.home() / ".config/partner/heartbeat.url").is_file():
+                    cmd = ["beat", "status"]
                 p = subprocess.run([str(BIN / "partner"), *cmd], capture_output=True, text=True, timeout=240)
                 bad = "" if p.returncode == 0 else (p.stderr.strip() or p.stdout.strip() or f"exit {p.returncode}")
+                if name == "beat" and not bad and p.stdout.strip() != "伙伴运行正常":
+                    bad = p.stdout.strip() or "健康检查无返回"
             except (OSError, subprocess.SubprocessError) as e:
                 bad = type(e).__name__
             if bad:
@@ -66,6 +70,8 @@ def run():
             else:
                 r.clear()
                 r["ok"] = now
+                if name == "beat" and cmd[-1] == "status":
+                    r["local_only"] = True
             part = path().with_suffix(".part")
             part.write_text(json.dumps(seen, ensure_ascii=False))
             os.replace(part, path())
@@ -82,6 +88,8 @@ def status():
     else:
         bad = [f"{label}（{seen[n].get('why', '')[:40]}）" for n, _, label, _ in JOBS if seen.get(n, {}).get("fails", 0) >= LATE]
         print("伙伴定时服务：" + ("这些没跑成，要查：" + "、".join(bad) if bad else "都正常。"))
+    if seen.get("beat", {}).get("local_only"):
+        print("外部心跳未配置，当前仅做本机检查。")
     return 0
 
 

@@ -106,4 +106,7 @@ check("help does not modify assistants", rules("apply", "--help").returncode != 
       and (root / "assistant/SOUL.md").read_text() == "## Never\n")
 check("generate all seven, no drift on second pass", rules("apply").stdout.count("wrote") == 7
       and not rules("apply").stdout and not rules("check").returncode)
+check("every owner has recovery guidance", all("10 分钟恢复" in f.read_text() for f in root.glob("*/SOUL.md")))
+(root / "assistant/SOUL.md").unlink()
+check("a missing assistant cannot be reported as synchronized", rules("check").returncode != 0)
 sys.exit(bool(bad))

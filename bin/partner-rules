@@ -75,7 +75,9 @@ def main():
     words, bad = {"missing": "没有共用规则", "old": "共用规则不是最新", "edited": "共用规则被手改过，先把改动收进模板"}, 0
     for name in [only] if only else WHO:
         path = BOTS / name / "SOUL.md"
-        if not path.exists():
+        if not path.is_file():
+            bad = 1
+            print(f"{name}：找不到 SOUL.md，未同步")
             continue
         text = path.read_text()
         st = state_of(name, text)
