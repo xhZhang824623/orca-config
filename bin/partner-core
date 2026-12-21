@@ -25,6 +25,9 @@ Usage:
                                   also needs --devices
   partner-core drift              list live files that differ from the repo (exit 1 if any); changes nothing
   partner-core status             one line for the morning brief
+  partner-core rollback vN.M [--yes]
+                                  back to a published version: rules, skills and identity as they were then; live
+                                  edits are committed first, so nothing is lost. Without --yes: only list the files
   partner-core deploy [--dry-run] new machine: write the repo's rules back where the tools read them (bots must exist
                                   in Orca first); a live file that differs is saved before it is replaced
 """
@@ -497,6 +500,30 @@ def deploy(dry, deleted=(), only=None, base=None):
         print("dry run: nothing written")
 
 
+def rollback(tag, yes):
+    """Files of the managed folders go back to what `tag` holds, as a new commit (history is never rewritten)."""
+    if not re.fullmatch(r"v\d+\.\d+", tag) or tag not in git("tag", "--list", tag).split():
+        raise SystemExit(f"没有这个版本：{tag}")
+    if yes:
+        collect()
+    rows = [ln.split("\t", 1) for ln in git("-c", "core.quotepath=off", "diff", "--no-renames", "--name-status", "HEAD", tag, "--",
+                                            *MANAGED).splitlines()]
+    if not rows:
+        print(f"和 {tag} 一样，没有要退的。")
+        return
+    print("\n".join(f"{'删除' if s == 'D' else '退回'}  {p}" for s, p in rows))
+    if not yes:
+        return
+    gone, back = [p for s, p in rows if s == "D"], [p for s, p in rows if s != "D"]
+    if back:
+        git("checkout", tag, "--", *back)
+    if gone:
+        git("rm", "-q", "--", *gone)
+    git("commit", "-q", "-m", f"rollback to {tag}", "--only", "--", *back, *gone)
+    deploy(False, deleted=gone, only=set(back + gone))
+    print(f"已退回 {tag}。")
+
+
 def main():
     cmd = sys.argv[1] if len(sys.argv) > 1 else "status"
     if not (CORE / ".git").exists():
@@ -509,6 +536,13 @@ def main():
             fcntl.flock(lock, fcntl.LOCK_EX)
             sync(push=cmd == "apply" or "--no-push" not in sys.argv, apply=cmd == "apply",
                  devices="--devices" in sys.argv[2:])
+    elif cmd == "rollback":
+        if len(sys.argv) < 3:
+            raise SystemExit("要写退回哪个版本，例如 partner-core rollback v2.3")
+        STATE.mkdir(parents=True, exist_ok=True)
+        with (STATE / "sync.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            rollback(sys.argv[2], "--yes" in sys.argv[3:])
     elif cmd == "review":
         review()
     elif cmd == "deploy":

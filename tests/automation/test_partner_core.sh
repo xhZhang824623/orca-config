@@ -59,3 +59,13 @@ lap pull -q --no-rebase 2>/dev/null
 printf 'evil\t~/../../etc\n' >> $S/laptop/assistants/assistant/skills.txt; lap add -A; lap commit -qam "evil link"; lap push -q
 python3 $PC review >/dev/null; out=$(python3 $PC apply --yes 2>&1)
 pass "link pointing outside home is skipped" '[ ! -e $HOME/.orca/bots/assistant/skills/evil ] && [[ "$out" == *"outside the home"* ]]'
+# --- rollback to a published version ---
+python3 $PC sync --no-push >/dev/null 2>&1; git -C $HOME/partner tag v2.4
+echo "soul v9, a rule Neal regrets" > $HOME/.orca/bots/assistant/SOUL.md
+mkdir -p $HOME/.orca/bots/assistant/skills/newskill; echo n > $HOME/.orca/bots/assistant/skills/newskill/SKILL.md
+out=$(python3 $PC rollback v2.4 2>&1); pass "rollback without --yes changes nothing" 'grep -q regrets $HOME/.orca/bots/assistant/SOUL.md'
+out=$(python3 $PC rollback v9.9 --yes 2>&1); pass "rollback to an unknown version refused" '[[ "$out" == *"没有这个版本"* ]]'
+out=$(python3 $PC rollback v2.4 --yes 2>&1)
+pass "rollback puts the live rule back" '! grep -q regrets $HOME/.orca/bots/assistant/SOUL.md && grep -q "soul v" $HOME/.orca/bots/assistant/SOUL.md'
+pass "rollback removes a skill added since" '[ ! -e $HOME/.orca/bots/assistant/skills/newskill/SKILL.md ]'
+pass "the regretted rule is still in the history" 'git -C $HOME/partner log --all -p -- assistants/assistant/SOUL.md | grep -q regrets'
