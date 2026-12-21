@@ -51,8 +51,8 @@ with sqlite3.connect(q.RUNS) as db:
     INSERT INTO dispatch_contexts VALUES ('old0','executor');
     INSERT INTO worker_dispatches VALUES ('old0');
     INSERT INTO runs VALUES ('r','topic');
-    CREATE TABLE tasks(id, run_id, status);""")
-    db.executemany("INSERT INTO tasks VALUES (?,'r','dispatched')", [(str(i),) for i in range(4)])
+    CREATE TABLE tasks(id, run_id, status, completed_at);""")
+    db.executemany("INSERT INTO tasks VALUES (?,'r','dispatched',NULL)", [(str(i),) for i in range(4)])
 
 
 def worker(i, activity="done"):
@@ -125,6 +125,21 @@ rows[2]["projection"]["workspace"]["id"] = "ws2"
 q.reconcile(1240, s, chats, {}, active)
 check("all branches verified before ten minutes", all(x["closed"] <= x["at"] + q.WINDOW for x in s.values()))
 check("no false warnings", not q.mp.push.called)
+with sqlite3.connect(q.oa.DB) as db:
+    db.execute("""UPDATE journal_items SET kind='tool-call',payload_json='{"observedAt":1599800}'
+                  WHERE item_id='p'""")
+    check("native tool-call appears before the chat settles", q.proof(dict(at=1000, sid="topic", op=msg.args[2]),
+          {}, db, 1620) == 1599.8)
+edge = {"original": dict(sid="topic", task="0", at=1000, run="r", workspace="ws0")}
+logs["retry0"][0]["timestamp"] = 1600000
+q.reconcile(1640, edge, chats, {}, active)
+check("the ten minute limit uses the first tool time, not the next poll",
+      edge["original"]["progress"] == 1600 and not edge["original"]["late"])
+with sqlite3.connect(q.RUNS) as db:
+    db.execute("UPDATE tasks SET status='completed',completed_at='1970-01-01T00:26:39.738Z' WHERE id='2'")
+edge = {"old2": dict(sid="topic", task="2", at=1000, run="r", workspace="ws2")}
+q.reconcile(1640, edge, chats, {}, {})
+check("a completed task uses its actual timestamp", edge["old2"]["completed"] == 1599.738 and not edge["old2"]["late"])
 stale = {"chat:executor:request": dict(sid="executor", opener="request", phase="accepted", at=1000)}
 q.reconcile(1720, stale, chats, {}, {})
 retired = stale["chat:executor:request"]

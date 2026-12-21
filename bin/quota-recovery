@@ -173,8 +173,8 @@ def save(state):
     tmp.replace(STATE)
 
 
-def proof(x, active, db):
-    """Match actual follow-up work to this exact task or wake, never a generic heartbeat."""
+def proof(x, active, db, now):
+    """Return the first evidenced time for this task or wake, independent of the poll time."""
     if "task" in x:
         row = active.get(x["task"])
         if not row or row["runId"] != x["run"] or row["projection"]["workspace"]["id"] != x["workspace"]:
@@ -186,16 +186,24 @@ def proof(x, active, db):
             data = local("orchestration", "worker-read", "--dispatch", row["dispatchId"])
         except (OSError, ValueError, subprocess.SubprocessError):
             return False
-        return data.get("dispatchId") == row["dispatchId"] and any(
-            m.get("timestamp", 0) > x["at"] * 1000 and m.get("role") == "assistant" and
+        if data.get("dispatchId") != row["dispatchId"]:
+            return None
+        return min((m["timestamp"] / 1000 for m in data.get("transcript", {}).get("messages", [])
+            if x["at"] * 1000 < m.get("timestamp", 0) <= now * 1000 and m.get("role") == "assistant" and
             any(b.get("type") in ("tool", "tool-call", "tool-result", "tool_call", "tool_use", "diff") for b in m.get("blocks", []))
-            for m in data.get("transcript", {}).get("messages", []))
-    return bool(db.execute("""SELECT 1 FROM journal_items t JOIN journal_items m
+            ), default=None)
+    if not x.get("op"):
+        return None
+    seen = db.execute("""SELECT MIN(CASE WHEN m.message_role='assistant' THEN t.turn_completed_at
+                       ELSE coalesce(json_extract(m.payload_json,'$.observedAt'),?) END)
+             FROM journal_items t JOIN journal_items m
              ON t.session_id=m.session_id AND t.epoch=m.epoch AND t.item_id=m.turn_item_id
              WHERE t.session_id=? AND t.opener_item_id=? AND m.hidden=0
-             AND (m.kind IN ('tool','diff') OR (m.message_role='assistant' AND t.lifecycle_state='completed'
-                 AND json_extract(t.payload_json,'$.body.outcome')='success')) LIMIT 1""",
-                           (x["sid"], "orca:" + x.get("op", ""))).fetchone())
+             AND (m.kind IN ('tool','tool-call','tool-result','diff') OR (m.message_role='assistant' AND t.lifecycle_state='completed'
+                 AND json_extract(t.payload_json,'$.body.outcome')='success'))""",
+                      (now * 1000, x["sid"], "orca:" + x["op"])).fetchone()[0]
+    if seen and x["at"] * 1000 < seen <= now * 1000:
+        return seen / 1000
 
 
 def reconcile(now, state, chats, incidents, active, dry=False):
@@ -234,14 +242,19 @@ def reconcile(now, state, chats, incidents, active, dry=False):
             if dry:
                 print(bot["folder"], key, f"{age:.0f}s", x.get("phase", "detected"))
                 continue
-            if key not in incidents and proof(x, active, db):
-                x.update(phase="resumed", closed=now, late=age > WINDOW)
+            progress = key not in incidents and proof(x, active, db, now)
+            if progress:
+                x.update(phase="resumed", progress=progress, closed=now, late=progress - x["at"] > WINDOW)
                 continue
             if "task" in x and x["task"] not in active:
                 with sqlite3.connect(RUNS.as_uri() + "?mode=ro", uri=True) as runs:
-                    row = runs.execute("SELECT status FROM tasks WHERE id=?", (x["task"],)).fetchone()
+                    row = runs.execute("""SELECT status, (julianday(completed_at)-2440587.5)*86400
+                                         FROM tasks WHERE id=? AND run_id=?""", (x["task"], x["run"])).fetchone()
                 if row and row[0] in ("completed", "cancelled", "canceled"):
-                    x.update(phase=row[0], closed=now, late=row[0] == "completed" and age > WINDOW)
+                    done = round(row[1], 3) if row[1] and x["at"] <= row[1] <= now else now
+                    if row[0] == "completed":
+                        x["completed"] = done
+                    x.update(phase=row[0], closed=now, late=row[0] == "completed" and done - x["at"] > WINDOW)
                     continue
             if age >= WARN and not x.get("warned"):
                 x["warned"] = now
