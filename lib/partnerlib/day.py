@@ -44,7 +44,7 @@ def when(t):
 
 
 def brief():
-    from . import commit, deadlines, gate, modes, work
+    from . import commit, deadlines, gate, job, modes, work
     now = state.now()
     mode = modes.current()
     turn, soon, waiting = [], [], []
@@ -55,7 +55,7 @@ def brief():
     due = sorted(deadlines.upcoming(now + 7 * DAY), key=lambda d: d["at"])
     soon = [{"world": state.WORLDS[d["world"]], "what": d["title"], "at": when(d["at"])} for d in due]
     out = {"mode": mode["name"], "mode_until": mode["until"] and when(mode["until"]), "turn": turn, "due": soon,
-           "chase": waiting, "held": sum(1 for _ in gate._pending())}
+           "jobs": [job.line(j) for j in job.listing()[0]], "chase": waiting, "held": sum(1 for _ in gate._pending())}
     if time.localtime(now).tm_wday == 0:
         picks = [t["what"] for t in turn] + [d["what"] for d in soon]
         out["results"] = list(dict.fromkeys(picks))[:3]
