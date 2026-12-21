@@ -152,3 +152,98 @@ Orca 的 SQLite 工作记录在快照的 `~/.cache/partner-backup/db/` 里（一
 
 `git config core.hooksPath .githooks`（换机后在本仓库里跑一次），然后 `bin/card-render --check` 应该全部 ok。进度卡的步骤图标是每个飞书应用各自上传的图片：新机器第一次发卡时自动画好并上传（需要 `python3-pil` 和已恢复的 lark-cli profile）。
 
+
+## 设备和现场接力
+
+两台机器都装好 age、age-keygen、Git 和 OpenSSH。选一个已获准存放这些世界的专用同步目录。
+公司资料不能用个人网盘。首次配对要核对目录来源，两边可以用不同的本地路径。
+只同步这个目录里的公钥、申请、签名清单、在线时间和按世界加密的现场。
+私钥留在本机 `~/.config/partner/age/device.key`，权限 600，测试可用 `PARTNER_AGE_KEY` 指定路径。
+
+```sh
+# 首台设备负责管理，先在本机核对自己的申请
+export PARTNER_VIA=/path/to/exchange
+bin/partner device join desk --worlds study life
+bin/partner device approve desk --code "$CODE"
+
+# 等管理公钥同步后，在第二台设备上使用同一目录
+export PARTNER_VIA=/path/to/exchange
+bin/partner device join mobile --worlds study
+
+# 在管理设备上输入第二台屏幕显示的核对码
+bin/partner device approve mobile --code "$CODE"
+bin/partner device list
+```
+
+管理设备只能批准自己的世界范围内的申请。清单由它签名，成员会拒绝回退。
+普通成员不会自动获得全量机密包。设备遗失时，在管理设备执行
+`bin/partner device revoke mobile`，再按清单撤销登录、轮换凭据。
+该命令先撤掉授权，重新加密现场，若旧机密包列有该公钥也会移除并重加密。
+旧包默认在 `~/partner/secrets`，测试可用 `PARTNER_SECRETS` 指定。
+失败时修复文件再重复吊销。旧副本无法远程收回。让其他设备同步到新清单后再写入。
+
+```sh
+bin/partner scene save --world study --title 整理草稿 --cwd . \
+  --goal 成稿 --fact 有笔记 --open 章节顺序 --files notes.md \
+  --running 校对 --external 已交初稿 --next 复核
+bin/partner scene list
+bin/partner scene open "$ID" --cwd .
+bin/partner scene save --id "$ID" --world study --next 定稿
+bin/partner scene done "$ID"
+```
+
+加入后会记住同步目录，打开即接手，上一台下次同步后只读。
+现场包含版本和文件清单，代码仍通过 Git 获取。未加入时可仅在本机使用。
+断网时加 `--offline`，恢复后运行 `bin/partner scene push --world study --via "$PARTNER_VIA"`。
+只拉取用 `pull`。冲突时两份都保留，先打开对比，再用
+`bin/partner scene open "$ID" --choose "$VERSION"` 选一份。
+
+## 启动前核对协调登记
+
+飞书多维表格预建一行，只有文本列 `holder` 和数字列 `number`、`at`，初值为空、0、0。
+配置 `PARTNER_BASE_TOKEN`、`PARTNER_BASE_TABLE`、`PARTNER_BASE_RECORD`，用已授权的 lark-cli 用户身份。
+离线测试用 `PARTNER_LEASE_FILE` 指向已存在的同结构 JSON 文件。
+未配对时用 `PARTNER_DEVICE` 指定唯一设备名，默认本机名。
+
+- 每次启动首次发送前运行 `bin/partner lease may-send`，只有退出码 0 可以发送。
+  登记不可达时保留原角色。用 `bin/partner lease show --json` 查看登记。
+- 确认原机停发且待发副本已恢复，再执行 `bin/partner lease take --confirmed-by neal`。
+  一次只确认一台。交还用 `bin/partner lease give-back`，再由原机确认接管。
+- 接管方读取各获准世界中尚无结果的发送回执，动作名为 `card/send/feishu/message/push`。
+  发送系统负责同步待发副本和原文。将 `PARTNER_OUTBOX` 指向它的可执行程序。
+  `verify WORLD KEY` 输出 `found`、`missing` 或 `unknown`。
+  仅确认缺失才调用 `send WORLD KEY`，须沿用原幂等键并在成功时输出 `done`。
+  没有程序或无法核验就请你确认。用接管命令的 `--json` 查看逐条结果。
+
+## 从备份隔离演练
+
+```sh
+bin/rebuild-drill --sample
+bin/rebuild-drill --repo /path/to/local/restic --password-file /path/to/password
+```
+
+只用可信的本地 restic 快照。密码文件也可以由 `RESTIC_PASSWORD_FILE` 指定。
+脚本先检查 Docker 和本地镜像，不拉镜像，不联网。可提前构建 Ubuntu 镜像。
+
+```sh
+docker build -t partner-rebuild:ubuntu - <<'EOF'
+FROM ubuntu:24.04
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y python3 python3-pil tzdata git openssh-client restic age
+EOF
+```
+
+容器以调用者的 UID 运行，需在镜像内有对应用户。仅只读挂载仓库和密码文件。
+Docker 或镜像不可用时使用 unshare 和 bubblewrap，临时家目录，网络隔离。
+两种隔离方式都不可用则退出 1。
+
+备份时在家目录下准备 `partner/rebuild.json`。按实际助手目录名、工具仓库相对路径、
+各世界 SQLite 的 objects 条数填写，和相应数据一起备份。示例清单如下。
+
+```json
+{"bots":["one","two"],"tools":"partner/tools","items":{"company":1,"study":1,"life":1}}
+```
+
+恢复后逐项核对 `.orca/bots`、`partner/identity`、`partner/rules`、
+`.local/state/partner` 和快照中暂存的工作记录库。
+仅运行恢复出的 `bin/card-render --check` 和 `bin/selfcheck`，任何缺失、损坏或条数不符都退出 1。
+缺少清单的旧快照也会报错。
