@@ -14,7 +14,7 @@ calls=[]
 publish=fp.publish
 fp.publish=lambda bot,t,now,path: calls.append(("publish",fp.late_look(t,now)[1])) or True
 fp.ping=lambda bot,mid,text: calls.append(("ping",text[:30]))
-fp.quiet_now=lambda n: False
+fp.quiet_now=lambda n, *_: False
 fp.flush_held=lambda n: None
 now=time.time()
 p=fp.STATE_DIR/'assistant__t1.json'
@@ -73,14 +73,14 @@ ok("transient failure: retry only the edit", calls==[("patch",),("patch",)])
 legacy()
 put(overdue_pinged=None)
 fp.patch=lambda *a: calls.append(("patch",)) or (True,"")
-fp.quiet_now=lambda n: bool(calls)
+fp.quiet_now=lambda n, *_: bool(calls)
 fp.reap()
 ok("23:00 during edit: no late ping", calls==[("patch",)])
-fp.quiet_now=lambda n: False
+fp.quiet_now=lambda n, *_: False
 fp.reap(); fp.reap()
 ok("next daytime reap warns once", sum(c[0]=="ping" for c in calls)==1)
 
-# The other tenant must also stay out of automated edits and held releases.
+# The other tenant stays out of heartbeats; a card of its own bot held overnight goes out like any other.
 calls.clear()
 p.rename(fp.STATE_DIR/"juan__t1.json")
 fp.bot_activity=lambda *a: calls.append(("activity",)) or None
@@ -88,4 +88,4 @@ fp.heartbeat()
 held=root/"held.json"
 held.write_text(json.dumps({"bot":"juan","chat":"oc_test","card":{}}))
 fp.flush_one(held)
-ok("other tenant: no heartbeat or held release", not calls and held.exists())
+ok("other tenant: no heartbeat, held card released once", calls==[("send",)] and not held.exists())

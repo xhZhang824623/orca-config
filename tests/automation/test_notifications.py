@@ -40,7 +40,7 @@ status.bot_models = lambda: {}
 status.verdict = lambda *args: ("示例误报", "false alarm")
 clock = [0]
 status.time = SimpleNamespace(time=lambda: clock[0])
-fp.quiet_now = lambda ts: ts >= 1
+fp.quiet_now=lambda ts, *_: ts >= 1
 calls = []
 fp.lark = lambda args: (calls.append("reply"), "")
 fp.note_event = lambda kind, *args: calls.append(kind)

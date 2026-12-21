@@ -36,7 +36,7 @@ def msgs(*ms, card_pos=10):
     pos=itertools.count(card_pos+2)
     lst=cards+[dict({"sender":{"sender_type":"user"},"message_position":str(next(pos)),"create_time":time.strftime("%Y-%m-%d %H:%M")},**m) for m in ms]
     r.fp.dm_messages=lambda key,since,until=None,newest_first=False: lst
-r.fp.quiet_now=lambda n: False
+r.fp.quiet_now=lambda n, *_: False
 def case(name, expect):
     r.answers(); ok = expect(calls); print(("PASS" if ok else "FAIL"), name, calls if not ok else "")
     ok or FAILS.append(name)
@@ -93,7 +93,7 @@ r.QSTATE.write_text(json.dumps(st,ensure_ascii=False)); calls.clear(); msgs({"co
 st2=json.loads(r.QSTATE.read_text())
 print("PASS" if (("patch","问题改过了，看下面的新卡") in calls and row[1] not in st2 and not any(x[0]=="answer" for x in calls)
                  and st2[row[1]+"#rNone"]["used"]==["m_old"]) else "FAIL", "#2 legacy card without rev retired (told→used kept), not answered", calls)
-r.fp.quiet_now=lambda n: True
+r.fp.quiet_now=lambda n, *_: True
 reset(); msgs({"content":"1A 2A 3A 4A","message_id":"m12"})
 case("#12 night: answered silently (green card, no ping)", lambda c: any(x[0]=="answer" for x in c) and not any(x[0]=="ping" for x in c))
 reset(); msgs({"content":"1A 2B","message_id":"m13","create_time":"2026-12-18 00:00"})
@@ -108,11 +108,11 @@ for failure in (r.oa.Changed, SystemExit):
     case("night: no ping on "+failure.__name__, lambda c: not any(x[0]=="ping" for x in c))
 r.oa.answer=ans
 reset(); msgs({"content":"都按推荐","message_id":"cross"})
-r.fp.quiet_now=lambda n: any(x[0]=="answer" for x in calls)
+r.fp.quiet_now=lambda n, *_: any(x[0]=="answer" for x in calls)
 case("quiet hours start during answer: silent success", lambda c: any(x[0]=="answer" for x in c)
      and not any(x[0]=="ping" for x in c))
 
-r.fp.quiet_now=lambda n: True
+r.fp.quiet_now=lambda n, *_: True
 def flaky(bot, mid, card):
     calls.append(("edit",card["header"]["template"]))
     return (calls.count(("edit","green"))>1, "network")
@@ -125,7 +125,7 @@ r.fp.patch=lambda *args: (True,"")
 r.oa.pending=lambda session=None:[{"session":"s1","item":"item-1","revision":2,"questions":qs},
                                  {"session":"s2","item":"other","revision":1,"questions":qs}]
 for night,reverse in itertools.product((False,True),repeat=2):
-    r.fp.quiet_now=lambda n: night
+    r.fp.quiet_now=lambda n, *_: night
     reset({"other":{"bot":"tele","session":"s2","msg":"om_card2","sent":now-200,"t":t,"rev":1}})
     if reverse:
         st=json.loads(r.QSTATE.read_text())

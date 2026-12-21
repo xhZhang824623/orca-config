@@ -164,8 +164,10 @@ def sandbox(repo, password, docker):
                 "--security-opt=no-new-privileges", "--user", f"{os.getuid()}:{os.getgid()}", "-e", "HOME=/tmp/home",
                 "--mount", f"type=bind,src={repo},dst=/repo,readonly",
                 "--mount", f"type=bind,src={password},dst=/password,readonly", IMAGE, "python3", "-I", "-"]
-    # Unshare networking before bwrap so it needn't touch loopback.
-    cmd = ["unshare", "-Ucn", "bwrap", "--unshare-pid", "--die-with-parent", "--new-session",
+    # Ubuntu allows only bwrap itself to make a user namespace; inside another sandbox only the outer unshare works.
+    base = ["--unshare-net", "--ro-bind", "/", "/", "true"]
+    plain = subprocess.run(["bwrap", *base], capture_output=True, timeout=20).returncode == 0
+    cmd = [*(["bwrap", "--unshare-net"] if plain else ["unshare", "-Ucn", "bwrap"]), "--unshare-pid", "--die-with-parent", "--new-session",
            "--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib",
            "--symlink", "usr/lib64", "/lib64", "--proc", "/proc", "--dev", "/dev", "--dir", "/etc", "--tmpfs", "/tmp",
            "--ro-bind", repo, "/repo", "--ro-bind", password, "/password", "--clearenv",
@@ -186,7 +188,7 @@ def main():
     start = state.now()
     try:
         docker = docker_ready()
-        print("使用临时 Ubuntu 容器" if docker else "Docker 或镜像不可用，改用 unshare 和 bubblewrap", flush=True)
+        print("使用临时 Ubuntu 容器" if docker else "Docker 或镜像不可用，改用 bubblewrap 隔离", flush=True)
         with tempfile.TemporaryDirectory() as tmp:
             repo, password = sample(Path(tmp)) if a.sample else (a.repo, a.password_file)
             if not repo.is_dir() or not password or not password.is_file():
@@ -197,6 +199,7 @@ def main():
             p = subprocess.run(cmd, input=script.encode(), stderr=subprocess.PIPE, timeout=7200)
             if p.returncode:
                 print("演练未通过，请检查隔离环境、快照和清单")
+                print(p.stderr.decode(errors="replace").strip()[-600:])
             return int(bool(p.returncode))
     except (OSError, subprocess.SubprocessError):
         print("无法完成隔离恢复，请检查工具和备份")

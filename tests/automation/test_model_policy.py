@@ -39,7 +39,7 @@ def update(method, params):
     if MOVE_FAIL[0]!="unchanged":
         b.update(params["updates"])
 mp.orca_rpc=update
-mp.fp_mod().quiet_now=lambda n: False
+mp.fp_mod().quiet_now=lambda n, *_: False
 mp.push=lambda args:calls.append(("push",args[args.index("--title")+1])) or True
 real_pick_agy=mp.pick_agy
 mp.pick_agy=lambda:("gemini-4-carbon-high","ok")
@@ -130,14 +130,14 @@ p=list(mp.CLAUDE_LOGS.glob('*/*.jsonl'))[0]; p.write_text(p.read_text().replace(
 rc,c=go(); s=[x for x in c if x[0]=="send"]
 check("fable→opus: one resume, no handover text", len(s)==1 and "【模型切换】" not in s[0][2], c)
 # night: no cards, events logged
-mp.fp_mod().quiet_now=lambda n: True
+mp.fp_mod().quiet_now=lambda n, *_: True
 setup(); rc,c=go()
 check("night: resume still wakes bot", any(x[0]=="send" for x in c), c)
 check("night: no push at all (no switch card, no 已续上 card)", not [x for x in c if x[0]=="push"], c)
 evs=[__import__('json').loads(l)["kind"] for l in mp.fp_mod().EVENTS.read_text().splitlines()]
 check("night: events logged (resume + switch)", "resume" in evs and "switch" in evs, evs)
 # Kill the sender on both sides of the durable Orca write, before model-policy gets its return code.
-mp.fp_mod().quiet_now=lambda n: False
+mp.fp_mod().quiet_now=lambda n, *_: False
 def crash(cmd, **kwargs):
     if accepted:
         with sqlite3.connect(mp.oa_mod().DB) as db:
