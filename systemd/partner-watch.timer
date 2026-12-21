@@ -1,0 +1,10 @@
+[Unit]
+Description=Run partner-watch each minute
+
+[Timer]
+OnStartupSec=20s
+OnUnitActiveSec=60s
+AccuracySec=3s
+
+[Install]
+WantedBy=timers.target

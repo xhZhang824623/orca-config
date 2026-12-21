@@ -1,0 +1,9 @@
+[Unit]
+Description=Sync a limited reminder replica with the partner laptop
+
+[Service]
+Type=oneshot
+Environment=PATH=/home/nealzhang/.local/bin:/home/nealzhang/.nvm/versions/node/v20.20.1/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/python3 /home/nealzhang/orca/projects/Orca环境搭建/bin/partner standby sync
+TimeoutStartSec=120
+UMask=0077

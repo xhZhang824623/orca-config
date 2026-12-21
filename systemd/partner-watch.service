@@ -1,0 +1,9 @@
+[Unit]
+Description=Partner laptop monitor and local reminders
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/partner-watch tick
+UMask=0077
+NoNewPrivileges=yes
+TimeoutStartSec=60

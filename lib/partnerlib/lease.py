@@ -49,7 +49,7 @@ def sending_allowed():
     conf = config()
     if not conf:
         return True
-    return local(conf["device"])["status"] == "holder"
+    return not (state.root() / "laptop.hold").exists() and local(conf["device"])["status"] == "holder"
 
 
 class BaseRecord:
@@ -117,7 +117,7 @@ def coordinate(store, name, command, confirmed_by=None):
     if command == "take" and confirmed_by != "neal":
         raise state.Refused("接管需要你本人确认")
     mine = local(name)
-    held = mine["status"] == "holder"
+    held = mine["status"] == "holder" and not (state.root() / "laptop.hold").exists()
     try:
         row = store.read()
         if (type(row["number"]) is not int or row["number"] < 0 or

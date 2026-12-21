@@ -1,0 +1,224 @@
+#!/usr/bin/python3
+"""Laptop only. The workstation pushes snapshots via SSH. Only an explicit user action changes roles."""
+import argparse
+import fcntl
+import html
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+from pathlib import Path
+from cryptography.fernet import Fernet, InvalidToken
+
+ROOT = Path.home()/".local/state/partner-watch"
+KEY = Path.home()/".config/partner-watch/device.key"
+LIMIT = 300
+TTL = 86400
+MAX_FRAME = 2_000_000
+
+
+def atomic(path, data):
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(f.name, path)
+
+
+class Watch:
+    def __init__(self, root, key):
+        self.path = root/"standby.enc"
+        if not key.exists() and not self.path.exists():
+            key.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            atomic(key, Fernet.generate_key())
+        self.cipher = Fernet(key.read_bytes())
+        self.s = json.loads(self.cipher.decrypt(self.path.read_bytes())) if self.path.exists() else dict(
+            last=0, mode="standby", queue={}, sent={}, seq=0, term=0, events={})
+
+    def save(self):
+        atomic(self.path, self.cipher.encrypt(json.dumps(self.s, ensure_ascii=False).encode()))
+
+    def accept(self, frame, now):
+        s = self.s
+        if frame["version"] != 1 or abs(frame["time"] - now) > 120 or frame["time"] <= s["last"]:
+            raise ValueError("无效、过期或重复心跳")
+        if frame["term"] < s["term"]:
+            raise ValueError("协调版本倒退")
+        s.update(last=frame["time"], term=frame["term"], healthy=frame["healthy"])
+        if frame.get("valid"):
+            s.update(rows=frame["rows"], snapshot=frame["time"], pending=frame["pending"])
+        s["valid"] = frame.get("valid", False)
+        for k in frame.get("ack", []):
+            s["queue"].pop(k, None)
+        if frame.get("accepted") == s["seq"] and s["mode"]=="return":
+            s.update(mode="standby", base=None)
+        s["sent"] = {k:v for k,v in s["sent"].items() if v["until"] > now - 7*86400}
+        self.save()
+        return dict(mode=s["mode"], seq=s["seq"], base=s.get("base"), queue=s["queue"],
+                    sent=s["sent"], count=len(s.get("rows", [])), last=s["last"])
+
+    def status(self, now):
+        s = self.s
+        fresh = s["last"] > 0 and -120 <= now-s["last"] < LIMIT
+        return dict(role=s["mode"], heartbeat="current" if fresh else "missing",
+                    age=int(now-s["last"]) if s["last"] else None, term=s["term"],
+                    healthy=s.get("healthy", False), snapshot=s.get("snapshot",0),
+                    valid=s.get("valid",False) and 0 <= now-s.get("snapshot",0) <= TTL,
+                    deadlines=len(s.get("rows",[])), queued=len(s["queue"]),
+                    pending=len(s.get("pending",[])), notices=len(s["sent"]))
+
+    def switch(self, cmd, now, confirmed):
+        st, s = self.status(now), self.s
+        if not confirmed:
+            raise ValueError("请本人确认后操作")
+        if cmd=="take":
+            if st["role"]!="standby" or st["heartbeat"]=="current" or not st["term"]:
+                raise ValueError("心跳仍在或没有可核对的协调号，保持待命")
+            s.update(mode="active", seq=s["seq"]+1, base=st["term"])
+        elif cmd=="return" and st["role"]=="active":
+            s.update(mode="return",seq=s["seq"]+1)
+        else:
+            raise ValueError("当前无需交还")
+        self.save()
+
+    def note(self, message, world, now):
+        if world not in ("company","life","study") or not 0 < len(message.strip()) <= 2000:
+            raise ValueError("请选择领域并填写 1 至 2000 字的待办")
+        if len(self.s["queue"]) >= 100:
+            raise ValueError("待办已满，等待工作站确认接收")
+        self.s["queue"][uuid.uuid4().hex]=dict(text=message.strip(),world=world,at=now)
+        self.save()
+
+    def tick(self, now, notify, resumed=False):
+        st, s = self.status(now), self.s
+        if resumed:
+            s["grace"] = now + 135
+        s["check"]=now
+        if now < s.get("grace",0):
+            self.save()
+            return
+        missing = st["heartbeat"]=="missing"
+        warnings={"missing": (missing, "工作站心跳已中断，请核对网络或工作站，在「AI 伙伴值守」中决定是否接管。"),
+                  "service": (not missing and not st["healthy"], "工作站可达，但服务检查异常，请核对工作站。"),
+                  "data": (not st["valid"], "提醒副本失效或来源异常，只保留收件。"),
+                  "back": (not missing and st["role"]=="active","工作站已重新连接，请在「AI 伙伴值守」确认交还。")}
+        for key,(bad, message) in warnings.items():
+            if not bad:
+                s["events"].pop(key,None)
+            elif not s["events"].get(key) and notify(message):
+                s["events"][key]=now
+        self.save()
+        if st["role"] != "active" or not st["valid"]:
+            return
+        for item in s["rows"]:
+            if now>item["at"]:
+                continue
+            due=[node for node in item["nodes"] if node["start"]<=now]
+            if not due:
+                continue
+            node=due[-1]
+            key=node["id"]
+            if key in s["sent"] or node["seen"]:
+                continue
+            # Persist intent before showing a notification. Never blindly retry ambiguous delivery.
+            s["sent"][key]=dict(until=item["at"],status="intent",at=now)
+            self.save()
+            if notify("接管期间有一项截止提醒，请在「AI 伙伴值守」里查阅。"):
+                s["sent"][key]["status"]="done"
+            else:
+                s["sent"].pop(key)
+            self.save()
+
+
+def notify(message):
+    try:
+        return subprocess.run(["notify-send","--app-name=AI 伙伴值守","--urgency=critical",
+                               "AI 伙伴值守",message],timeout=8,capture_output=True).returncode==0
+    except (OSError,subprocess.TimeoutExpired):
+        return False
+
+
+def stamp(t):
+    return time.strftime("%m-%d %H:%M", time.localtime(t)) if t else "暂无"
+
+
+def transact(action, confirmed=False, world="life", note=None):
+    ROOT.mkdir(parents=True, exist_ok=True,mode=0o700)
+    frame=None
+    if action=="receive":
+        raw=sys.stdin.buffer.read(MAX_FRAME+1)
+        if len(raw)>MAX_FRAME:
+            raise ValueError("消息过大")
+        frame=json.loads(raw)
+    with (ROOT/"lock").open("a") as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX)
+        watch=Watch(ROOT,KEY)
+        now=time.time()
+        if frame is not None:
+            return watch.accept(frame,now)
+        if action=="tick":
+            watch.tick(now,notify, now-watch.s.get("check",0)>165)
+        if action in ("take","return"):
+            watch.switch(action,now,confirmed)
+            watch.tick(now,notify)
+        if action=="note":
+            watch.note(note,world,now)
+        if action=="view":
+            st=watch.status(now)
+            modes={"standby":"待命","active":"本机接管","return":"停止提醒，等待工作站确认交还"}
+            lines=[modes[st["role"]]+"  ·  协调号 "+str(st["term"]),
+                   "最近心跳 "+stamp(watch.s["last"])+"  ·  "+("在线" if st["heartbeat"]=="current" else "待核实"),
+                   "副本 "+stamp(st["snapshot"])+"  ·  "+("有效" if st["valid"] else "失效，暂停提醒"),
+                   f"待回传 {st['queued']} 项，待核对回执 {st['pending']} 项。笔记本不执行外部操作。"]
+            lines.extend(stamp(row["at"])+"  "+row["title"] for row in watch.s.get("rows",[]) if row["at"]>=now)
+            lines.extend("排队  "+x["text"][:65] for x in watch.s["queue"].values())
+            return "\n".join(lines)
+        return watch.status(now)
+
+
+def panel():
+    def ui(*args):
+        p=subprocess.run(["zenity","--title=AI 伙伴值守","--width=510",*args],capture_output=True,text=True)
+        return p.stdout.strip() if p.returncode==0 else None
+    while True:
+        op=ui("--list","--text="+html.escape(transact("view")),"--column=操作","刷新","记录待办","确认接管","确认交还")
+        if not op:
+            return
+        try:
+            if op=="记录待办":
+                w=ui("--list","--column=归属","公司","学业","生活")
+                if w:
+                    value=ui("--entry","--text=回到工作站后进入待核对列表，不自动执行")
+                    if value:
+                        transact("note",world={"公司":"company","学业":"study","生活":"life"}[w],note=value)
+            if op in ("确认接管","确认交还"):
+                prompt="已确认工作站失联？仅在本机接收待办和提醒。" if op=="确认接管" else "停止本机提醒，将已记录的待办和回执交还工作站？"
+                if ui("--question","--text="+prompt) is not None:
+                    transact("take" if op=="确认接管" else "return",True)
+        except ValueError as e:
+            ui("--error","--text="+html.escape(str(e)))
+
+
+def main():
+    os.umask(0o077)
+    ap=argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("cmd",choices=["panel","status","tick","receive","take","return","note","view"])
+    ap.add_argument("--confirm",action="store_true")
+    ap.add_argument("--world",choices=("life","study","company"),default="life")
+    a=ap.parse_args()
+    try:
+        if a.cmd=="panel":
+            return panel()
+        data=transact(a.cmd,a.confirm,a.world,sys.stdin.readline(2001) if a.cmd=="note" else None)
+        if a.cmd!="tick":
+            print(data if isinstance(data,str) else json.dumps(data,ensure_ascii=False))
+    except (OSError, ValueError, KeyError, InvalidToken):
+        print("状态不可用或操作条件未满足，请核对心跳、确认和本机副本。",file=sys.stderr)
+        return 3
+
+
+if __name__=="__main__":
+    sys.exit(main())

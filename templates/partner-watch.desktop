@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=AI 伙伴值守
+Comment=查看心跳、接管提醒、记录待办和确认交还
+Exec=/home/nealzhang/.local/bin/partner-watch panel
+Icon=preferences-system-time
+Terminal=false
+Categories=Office;
