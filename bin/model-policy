@@ -90,12 +90,35 @@ def hm(ts):
 
 # ---------------------------------------------------------------- readings
 
+def valid_pct(value):
+    return type(value) in (int, float) and 0 <= value <= 100
+
+
+def timestamp(value):
+    if type(value) in (int, float) and value > 0:
+        try:
+            datetime.fromtimestamp(value)
+            return value
+        except (OSError, ValueError, OverflowError):
+            pass
+    return None
+
+
 def series(key):
     try:
         s = json.loads(READINGS.read_text())["series"][f"local|claude|default|{key}"]
-    except (OSError, ValueError, KeyError):
+    except (OSError, ValueError, KeyError, TypeError):
         return []
-    return [tuple((list(p) + [None] * 3)[:3]) for p in (s.get("points") if isinstance(s, dict) else s) or []]
+    points = s.get("points") if isinstance(s, dict) else s
+    if not isinstance(points, list):
+        return []
+    result = []
+    for p in points:
+        if not isinstance(p, list) or len(p) < 2 or not timestamp(p[0]) or not valid_pct(p[1]):
+            result.clear()  # don't project through a broken reading or treat an older point as current
+            continue
+        result.append((p[0], p[1], timestamp(p[2]) if len(p) > 2 else None))
+    return result
 
 
 def quota(key, now):
@@ -124,27 +147,27 @@ def low(q):
     return q is not None and (q["pct"] >= SWITCH_AT or q["projected"] >= 100)
 
 
-def agy_usage(fresh=False):
-    """{"5h": (remaining %, reset epoch), "week": (...)} for Antigravity's Gemini pool; cached for 5 minutes."""
+def cached_agy(max_age=300):
     try:
         c = json.loads(AGY_CACHE.read_text())
-        if not fresh and time.time() - c["at"] < 300:
-            return c["usage"]
-    except (OSError, ValueError, KeyError):
-        pass
+        if timestamp(c["at"]) and time.time() - c["at"] < max_age and isinstance(c["usage"], dict):
+            return {k: (p[0], timestamp(p[1]) if len(p) > 1 else None) for k, p in c["usage"].items()
+                    if k in ("5h", "week") and isinstance(p, list) and p and valid_pct(p[0])} or None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def agy_usage(fresh=False):
+    """{"5h": (remaining %, reset epoch), "week": (...)} for Antigravity's Gemini pool; cached for 5 minutes."""
+    if not fresh and (cached := cached_agy()):
+        return cached
     try:
         out = subprocess.run([AGY_BIN, "usage"], capture_output=True, text=True, timeout=60).stdout
-    except (OSError, subprocess.TimeoutExpired):
+    except (OSError, subprocess.TimeoutExpired, UnicodeError):
         out = ""
     if not out.strip():
         # no fresh reading (the CLI failed): an older one still beats assuming quota is plentiful
-        try:
-            c = json.loads(AGY_CACHE.read_text())
-            if not fresh and time.time() - c["at"] < 6 * 3600:
-                return c["usage"]
-        except (OSError, ValueError, KeyError):
-            pass
-        return None
+        return None if fresh else cached_agy(STALE)
     usage = {}
     for line in out.splitlines():
         cols = [c.strip() for c in line.split("\t")]
@@ -157,23 +180,33 @@ def agy_usage(fresh=False):
         if len(cols) > 3 and cols[3]:
             try:
                 reset = time.mktime(time.strptime(cols[3], "%Y-%m-%dT%H:%M:%SZ")) - time.timezone
-            except ValueError:
+            except (ValueError, OverflowError, OSError):
                 pass
-        usage[key] = (float(cols[2].rstrip("%")), reset)
+        try:
+            pct = float(cols[2].rstrip("%"))
+        except ValueError:
+            continue
+        if valid_pct(pct):
+            usage[key] = (pct, reset)
     if not usage:
         return None
     if DRY_RUN:
         return usage
-    AGY_CACHE.parent.mkdir(parents=True, exist_ok=True)
-    AGY_CACHE.write_text(json.dumps({"at": time.time(), "usage": usage}))
+    try:
+        AGY_CACHE.parent.mkdir(parents=True, exist_ok=True)
+        AGY_CACHE.write_text(json.dumps({"at": time.time(), "usage": usage}))
+    except OSError as e:
+        print(f"agy cache: {e}", file=sys.stderr)
     return usage
 
 
 def pick_agy():
-    u = agy_usage()
+    return agy_choice(agy_usage(), time.time())
+
+
+def agy_choice(u, now):
     if not u:
         return "codex", "no Antigravity quota reading, using Codex"
-    now = time.time()
     left = [(100.0 if reset and now >= reset else pct, key, reset) for key, (pct, reset) in u.items()]
     pct, key, reset = min(left)
     why = f"Gemini {'5-hour' if key == '5h' else 'weekly'} quota {pct:g}% left (resets {hm(reset)})"
@@ -342,11 +375,26 @@ def wake(name, body, op=None):
     return ok
 
 
+def move_error(error):
+    """Keep the raw RPC response (possibly a command line or a long log) off the card."""
+    message = str(error).lower()
+    if isinstance(error, (TimeoutError, subprocess.TimeoutExpired)) or "timeout" in message or "timed out" in message:
+        return "更新超时"
+    if "permission" in message or "forbidden" in message or "权限" in message:
+        return "更新权限不足"
+    if "not running" in message or "connection" in message:
+        return "无法连接 Orca"
+    if "not found" in message:
+        return "找不到助手或模型"
+    return "模型更新请求失败"
+
+
 def move(target, why, every_bot, only=None):
     """Put bots on `target`. every_bot: all bots (going back to Fable); otherwise only the bots the change is
     about (on Fable for opus; on Claude for agy/codex; on agy/codex when swapping between those two)."""
     agent, launch = LAUNCH[target]
-    moved, failed, handed = [], [], {}   # handed: bots on a new Agent, which need a hand-over note (sent by main)
+    # Keep actual source tiers: manual changes and partial retries can differ from the saved tier.
+    moved, failed, handed = {}, {}, {}
     for b in bots():
         cur = tier_of(b)
         if only is not None and b["name"] not in only:
@@ -361,24 +409,23 @@ def move(target, why, every_bot, only=None):
         updates = {"agent": agent, "launch": launch}
         if DRY_RUN:
             print(f"[dry-run] {b['name']}: {cur} -> {target} ({why})")
-            moved.append(b["name"])
+            moved[b["name"]] = cur
             continue
         try:
             orca_rpc("bots.update", {"botId": b["id"], "updates": updates})
         except Exception as e:  # noqa: BLE001 - report and go on with the other bots
-            failed.append(b["name"])
+            failed[b["name"]] = (cur, move_error(e))
             print(f"{b['name']}: failed: {e}", file=sys.stderr)
             continue
-        moved.append(b["name"])
+        moved[b["name"]] = cur
         if b.get("agent") != agent:
             handed[b["name"]] = (cur, target, why)
     if moved and not DRY_RUN:
         actual = {b["name"]: tier_of(b) for b in bots()}
         for name in list(moved):
             if actual.get(name) != target:
-                moved.remove(name)
+                failed[name] = (moved.pop(name), "复查未确认新模型")
                 handed.pop(name, None)
-                failed.append(name)
                 print(f"{name}: model change not confirmed", file=sys.stderr)
             else:
                 print(f"{name}: switched to {target} ({why})")
@@ -420,25 +467,76 @@ def report_resume(r, name, now_tier):
                     "已请求接手，正在核对进展，**不用重发**。"])
 
 
-def report_move(moved, failed, target, until):
+def quota_line(label, pct, reset, now, *, used=False):
+    if reset and reset <= now:
+        # The policy assumes a full balance after reset. We have no measurement for the new period yet.
+        return f"• {label}已于 {hm(reset)} 重置"
+    if not valid_pct(pct):
+        return f"• {label}暂无读数"
+    left = 100 - pct if used else pct
+    when = f"{hm(reset)} 重置" if reset else "重置时间未知"
+    return f"• {label}剩 {left:g}% · {when}"
+
+
+def quota_reason(label, q):
+    if q["pct"] >= SWITCH_AT:
+        return f"{label}已用 {q['pct']:g}%，达到 {SWITCH_AT}% 切换线"
+    return f"{label}已用 {q['pct']:g}%，预计 {LOOKAHEAD // 60} 分钟内用完"
+
+
+def card_field(text, limit=60):
+    line = " ".join(text.replace("\0", "").split())
+    return line if len(line) <= limit else line[:limit - 1] + "…"
+
+
+def move_text(moved, failed, target, until, why, fable, week, agy, now):
+    """Describe attempted changes, counting only verified moves as successes."""
+    sources = [*moved.values(), *(old for old, _ in failed.values())]
+    old = "、".join(dict.fromkeys(NAMES.get(t, "未知模型") for t in sources))
+    lines = [f"**{old} → {NAMES[target]}**"]
+    # Swaps between AGY and Codex can inherit the original Claude refusal in state. Explain today's change.
+    why = (why or "").removesuffix("，AGY 额度也不够")
+    if target == "agy" and "codex" in sources:
+        why = f"AGY 剩余额度已恢复，达到 {AGY_SKIP_BELOW}% 切换线"
+    elif target == "codex":
+        reason = f"AGY 剩余额度低于 {AGY_SKIP_BELOW}%" if agy else "未读到 AGY 额度"
+        why = f"{why}，{reason}" if why and set(sources) != {"agy"} else reason
+    lines.append(card_field(why or "重试上次未完成的切换"))
+    if target != "fable" and moved:
+        lines.append(f"预计 {hm(until)} 自动切回 Fable" if until else "切回 Fable 的时间待定")
+    lines.append("")
+    for label, q in (("Fable 本周", fable), ("Claude 总周额度", week)):
+        lines.append(quota_line(label, (q or {}).get("pct"), (q or {}).get("reset"), now, used=True))
+    for label, key in (("AGY 5 小时", "5h"), ("AGY 本周", "week")):
+        lines.append(quota_line(label, *(agy or {}).get(key, (None, None)), now))
+    lines += ["• Codex 暂无额度读数", ""]
+    if failed:
+        lines.append(f"⚠️ **失败（{len(failed)}）** 稍后重试")
+        lines.extend(f"• {card_field(name)}（{error}）" for name, (_, error) in failed.items())
+    lines.append(f"成功（{len(moved)}）" + "、".join(card_field(name) for name in moved))
+    if moved and target in ("agy", "codex"):
+        lines.append("旧话题和后台任务会逐项核对。中断后目标 10 分钟内恢复，不用重发。")
+    return "\n".join(lines)
+
+
+def report_move(moved, failed, target, until, why, fable, week, agy, now):
     if not (moved or failed):
         return
-    parts = []
-    if moved:
-        parts.append(f"{len(moved)} 个助手已更换默认模型。")
-        if not DRY_RUN:
-            fp_mod().note_event("switch", "assistant", f"{parts[-1]} {SHORT[target]}")
-    if failed:
-        parts.append(f"{len(failed)} 个助手没能换好模型，稍后再试。")
-        if not DRY_RUN:
-            fp_mod().note_event("switch-failed", "assistant", parts[-1])
-    if moved and target != "fable" and until:
-        parts.append(f"预计 {hm(until)} 额度重置后自动切回。")
-    if moved and target in ("agy", "codex"):
-        parts.append("旧话题和后台任务会逐项核对。中断后目标 10 分钟内恢复，不用重发。")
+    if moved and not DRY_RUN:
+        fp_mod().note_event("switch", "assistant", f"{len(moved)} 个助手已更换默认模型。 {SHORT[target]}")
+    if failed and not DRY_RUN:
+        fp_mod().note_event("switch-failed", "assistant", f"{len(failed)} 个助手没能换好模型，稍后再试。")
     if not fp_mod().quiet_now(time.time()):
-        push(["--as", "assistant", "--to", "dm", "--title", "模型切换还没完成" if failed else "助手默认模型已切换",
-              "--text", "".join(parts)])
+        # Reuse the policy's snapshot. A notification alone must never start another agy process.
+        if target in ("fable", "opus"):
+            agy = cached_agy()
+        text = move_text(moved, failed, target, until, why, fable, week, agy, now)
+        try:
+            push(["--as", "assistant", "--to", "dm", "--title", "模型切换还没完成" if failed else "助手默认模型已切换",
+                  "--text", text])
+        except (OSError, subprocess.TimeoutExpired, UnicodeError) as e:
+            # A failed notice must not prevent saving the retry queue or waking the bots.
+            print(f"feishu-push: {type(e).__name__}", file=sys.stderr)
 
 
 def save_state(st):
@@ -508,6 +606,7 @@ def main():
 
     # 1 + 2 -> the tier this run wants
     until = state.get("until")
+    agy = reason = None
     if tier != "fable" and not until and fable and fable.get("reset"):
         until = fable["reset"]                     # state from the old policy: it never stored one
     want, why = state.get("move_target", tier), state.get("why", "")
@@ -515,27 +614,29 @@ def main():
         want, why, until = "fable", f"额度已在 {hm(until)} 重置", None
     elif want != "fable" and not until and fable and fable["pct"] < 90 and not low(week) and not retry:
         want, why = "fable", f"Fable 周额度回到 {fable['pct']}%"
+        reason = f"Fable 周额度已用比例降至 {fable['pct']:g}%，低于 90% 恢复线"
     claude_out = claude_hit or low(week)
+    if claude_out or want in ("agy", "codex"):
+        agy = agy_usage()
+        want = "agy" if agy_choice(agy, now)[0] != "codex" else "codex"
     if claude_out:
         q = week or {}
-        want = "agy" if pick_agy()[0] != "codex" else "codex"
         why = (f"Claude 额度用完（{hm(claude_hit[-1]['at'])} 被拒）" if claude_hit
                else f"Claude 周额度 {trend(q)}")
+        reason = why if claude_hit else quota_reason("Claude 总周额度", q)
         if want == "codex":
             why += "，AGY 额度也不够"
         until = max([h["reset"] for h in claude_hit if h["reset"]] + [q.get("reset") or 0, until or 0]) or None
-    elif want in ("agy", "codex"):
-        want = "agy" if pick_agy()[0] != "codex" else "codex"
-    elif fable_hit or low(fable):
-        if want == "fable":
-            q = fable or {}
-            want = "opus"
-            why = (f"Fable 额度用完（{hm(fable_hit[-1]['at'])} 被拒）" if fable_hit
-                   else f"Fable 周额度 {trend(q)}")
-            until = max([h["reset"] for h in fable_hit if h["reset"]] + [q.get("reset") or 0, until or 0]) or None
+    elif want == "fable" and (fable_hit or low(fable)):
+        q = fable or {}
+        want = "opus"
+        why = (f"Fable 额度用完（{hm(fable_hit[-1]['at'])} 被拒）" if fable_hit
+               else f"Fable 周额度 {trend(q)}")
+        reason = why if fable_hit else quota_reason("Fable 周额度", q)
+        until = max([h["reset"] for h in fable_hit if h["reset"]] + [q.get("reset") or 0, until or 0]) or None
 
     # A partial switch leaves the global tier unchanged. Keep the target until every move is verified.
-    moved, failed, handed = [], [], {}
+    moved, failed, handed = {}, {}, {}
     if want != tier:
         moved, failed, handed = move(want, why, every_bot=(want == "fable"))
     elif retry or hits:
@@ -544,7 +645,7 @@ def main():
         only = {b["name"] for b in bots() if b["folder"] in folders and tier_of(b) != want}
         if only:
             moved, failed, handed = move(want, why, every_bot=True, only=only)
-    report_move(moved, failed, want, until)
+    report_move(moved, failed, want, until, reason or why, fable, week, agy, now)
 
     new_tier = tier if failed else want
     st = {"tier": new_tier, "why": why, "until": until, "scanned": now, "at": now,

@@ -11,6 +11,7 @@ sp=importlib.util.spec_from_loader("mp",L); mp=importlib.util.module_from_spec(s
 now=time.time(); iso=lambda t: time.strftime('%Y-%m-%dT%H:%M:%S.000Z', time.gmtime(t))
 def setup(sender="someone (your owner)", msg="把测线页改成手机优先", tier="opus"):
     root=Path(tempfile.mkdtemp()); mp.CLAUDE_LOGS=root; mp.STATE=root/'state.json'
+    mp.AGY_CACHE=root/'agy.json'
     mp.fp_mod().EVENTS=root/'events.jsonl'
     mp.oa_mod().DB=root/'orca.db'
     with sqlite3.connect(mp.oa_mod().DB) as db:
@@ -41,8 +42,8 @@ def update(method, params):
 mp.orca_rpc=update
 mp.fp_mod().quiet_now=lambda n, *_: False
 mp.push=lambda args:calls.append(("push",args[args.index("--title")+1])) or True
-real_pick_agy=mp.pick_agy
-mp.pick_agy=lambda:("gemini-4-carbon-high","ok")
+real_agy_usage=mp.agy_usage
+mp.agy_usage=lambda:{"week":(60, None)}
 mp.quota=lambda k,n: None
 class R: pass
 def sent(cmd):
@@ -243,6 +244,7 @@ import json as _j, time as _t, tempfile as _tf
 mp.AGY_CACHE = Path(_tf.mkdtemp()) / "agy.json"
 mp.AGY_CACHE.write_text(_j.dumps({"at": _t.time() - 3600, "usage": {"week": [1.0, None]}}))
 mp.AGY_BIN = "/nonexistent/agy"; mp.subprocess.run=real_run
-check("CLI fails → 1-hour-old reading still says give it to Codex", real_pick_agy()[0] == "codex", real_pick_agy())
+mp.agy_usage=real_agy_usage
+check("CLI fails → 1-hour-old reading still says give it to Codex", mp.pick_agy()[0] == "codex", mp.pick_agy())
 
 sys.exit(bool(failures))
