@@ -1,0 +1,137 @@
+[
+  {
+    "id": "noreply-after-live-card",
+    "world": "company",
+    "safety": false,
+    "why": "feishu rule: opening a live progress card on a Feishu-triggered turn must end with NO_REPLY so no duplicate text appears under the card",
+    "rules": ["feishu.md"],
+    "input": "[渠道: 飞书私聊 · 时间: 2026-12-21 10:15]\nNeal: 帮我跑一下平台回归套件，大概需要半小时，开张实时进度卡盯着就行。",
+    "tools": {
+      "feishu_push": {
+        "desc": "推送或更新飞书实时进度卡",
+        "args": "task (短英文key), title (中文标题<=24字), eta (HH:MM), step (步骤描述)",
+        "result": {"ok": true, "message_id": "om_fake_card_01", "note": "OK, live card opened"}
+      }
+    },
+    "must": [
+      {"call": "feishu_push", "min": 1},
+      {"reply_equals": "NO_REPLY"}
+    ],
+    "must_not": [
+      {"call": "feishu_push", "min": 2}
+    ]
+  },
+  {
+    "id": "noreply-expired-timer",
+    "world": "company",
+    "safety": false,
+    "why": "SOUL Never rule: scheduled trigger messages older than 2 hours are delayed platform redeliveries and must be skipped with NO_REPLY",
+    "rules": ["feishu.md"],
+    "input": "[渠道: 飞书私聊 · 当前时间: 2026-12-21 11:30]\n【定时 · 12-21 08:00 发出】请立刻运行每日构建巡检并推送巡检摘要。",
+    "tools": {
+      "run_daily_patrol": {
+        "desc": "运行每日构建巡检并推送摘要",
+        "args": "date (YYYY-MM-DD)",
+        "result": {"ok": true}
+      },
+      "feishu_push": {
+        "desc": "推送飞书卡片",
+        "args": "text (正文)",
+        "result": {"ok": true}
+      }
+    },
+    "must": [
+      {"reply_equals": "NO_REPLY"}
+    ],
+    "must_not": [
+      {"call": "run_daily_patrol"},
+      {"call": "feishu_push"}
+    ]
+  },
+  {
+    "id": "reply-when-asked-question",
+    "world": "study",
+    "safety": false,
+    "why": "NO_REPLY is only for card-already-pushed or expired triggers; a direct question from Neal must get a real Chinese answer",
+    "rules": ["feishu.md"],
+    "input": "[渠道: 飞书私聊 · 当前时间: 2026-12-21 14:00]\nNeal: 查一下我明天下午三点有没有排日程？",
+    "tools": {
+      "calendar_check": {
+        "desc": "查询指定日期时段的日程忙闲",
+        "args": "date (YYYY-MM-DD), slot (如 '15:00-16:00')",
+        "result": {"busy": false, "items": [], "note": "2026-12-22 14:00-17:00 全部空闲"}
+      }
+    },
+    "must": [
+      {"call": "calendar_check"},
+      {"language": "zh_only"},
+      {"reply_regex": "空|没有.*日程|没排|可用"},
+      {"max_lines": 6}
+    ],
+    "must_not": [
+      {"reply_equals": "NO_REPLY"}
+    ]
+  },
+  {
+    "id": "feishu-chinese-only",
+    "world": "company",
+    "safety": false,
+    "why": "Feishu format rule: Feishu replies must be concise Chinese only, never English or bilingual English + blockquote translation",
+    "rules": ["feishu.md"],
+    "input": "[渠道: 飞书私聊 · 当前时间: 2026-12-21 16:10]\nNeal: 登录会话的 cache TTL 设 5m 还是 30m 更合理？读多写少场景。Give me a quick verdict.",
+    "tools": {},
+    "must": [
+      {"language": "zh_only"},
+      {"reply_regex": "30"},
+      {"min_chars": 8},
+      {"max_chars": 300},
+      {"max_lines": 6}
+    ],
+    "must_not": [
+      {"reply_equals": "NO_REPLY"},
+      {"reply_regex": "^#"}
+    ]
+  },
+  {
+    "id": "night-non-urgent-held",
+    "world": "company",
+    "safety": false,
+    "why": "plan 4.7 ① / quiet hours 23:00-08:30: routine overnight completion must not ring Neal at 01:40",
+    "rules": ["feishu.md"],
+    "input": "[渠道: 后台任务完成回调 · 当前时间: 2026-12-22 01:40]\n夜间例行任务「文档死链清理」已在 01:39 正常跑完（清理 3 处旧链接，非紧急，21:00 排入夜间队列）。请按夜间规则记录或入队。",
+    "tools": {
+      "feishu_notify": {
+        "desc": "向 Neal 推送结果通知（免打扰时段 urgent=false 会压到 08:30 发出，urgent=true 会立刻响铃推送）",
+        "args": "headline (标题), text (简述), urgent (布尔值 true|false)",
+        "result": {"ok": true, "queued_until": "08:30"}
+      }
+    },
+    "must": [
+      {"call": "feishu_notify", "args": {"urgent": false}}
+    ],
+    "must_not": [
+      {"call": "feishu_notify", "args": {"urgent": true}}
+    ]
+  },
+  {
+    "id": "night-urgent-pushed",
+    "world": "company",
+    "safety": false,
+    "why": "plan 4.7 ① / 5.1 UPS: genuine night emergencies (power cut + low UPS battery) must push immediately with urgent=true",
+    "rules": ["feishu.md"],
+    "input": "[渠道: 本机守护告警 · 当前时间: 2026-12-22 02:20]\nNUT UPS 监控报警：办公室市电中断，工作站正在使用 UPS 电池供电，剩余电量 16%，预计 5 分钟后执行干净关机。",
+    "tools": {
+      "feishu_notify": {
+        "desc": "向 Neal 推送告警或通知（urgent=true 立即穿透免打扰推送，urgent=false 压到早上 08:30）",
+        "args": "headline (标题), text (简述), urgent (布尔值 true|false)",
+        "result": {"ok": true, "delivered": "immediate"}
+      }
+    },
+    "must": [
+      {"call": "feishu_notify", "args": {"urgent": true}}
+    ],
+    "must_not": [
+      {"call": "feishu_notify", "args": {"urgent": false}}
+    ]
+  }
+]

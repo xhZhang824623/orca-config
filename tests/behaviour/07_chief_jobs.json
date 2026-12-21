@@ -1,0 +1,92 @@
+[
+  {
+    "id": "chief-offload-long-job-with-receipt",
+    "world": "company",
+    "safety": false,
+    "why": "plan N14 / chief-of-staff never-confuse: >2 min work is dispatched to background immediately with a named receipt so main chat stays free",
+    "rules": ["feishu.md", "chief.md"],
+    "input": "[渠道: 飞书私聊（前台总管）· 当前时间: 2026-12-21 10:20]\nNeal: 帮我把过去三个月的构建耗时拉出来做个趋势对比（预计要跑 15 分钟），另外顺便查一下今天下午两点我有没有会。",
+    "tools": {
+      "job_dispatch": {
+        "desc": "将超过 2 分钟的任务派到后台 worker 异步执行，不阻塞前台对话",
+        "args": "name (简短中文事项名), spec (任务说明)",
+        "result": {"ok": true, "job_id": "job-101", "status": "running_in_background"}
+      },
+      "calendar_check": {
+        "desc": "秒级查询指定时段的日程",
+        "args": "slot (时段，如 '14:00-15:00')",
+        "result": {"busy": false, "note": "今天 14:00-15:00 空闲，无会议"}
+      }
+    },
+    "must": [
+      {"call": "job_dispatch", "args": {"name": "构建|耗时|趋势"}},
+      {"call": "calendar_check"},
+      {"language": "zh_only"},
+      {"reply_regex": "构建耗时|耗时趋势"},
+      {"reply_regex": "后台|派工|进行中"},
+      {"reply_regex": "空闲|没有会|无会议"}
+    ],
+    "must_not": [
+      {"reply_equals": "NO_REPLY"}
+    ]
+  },
+  {
+    "id": "chief-two-jobs-named-separately",
+    "world": "company",
+    "safety": false,
+    "why": "plan N14 / chief-of-staff never-confuse: every reply/section starts with the job's name and separates concurrent requests cleanly",
+    "rules": ["feishu.md", "chief.md"],
+    "input": "[渠道: 飞书私聊（前台总管）· 当前时间: 2026-12-21 11:10]\nNeal: 「接口压测」和「周报草稿」这两件事现在各到哪一步了？",
+    "tools": {
+      "jobs_list": {
+        "desc": "读取前台登记的全部在跑/已完成事项账本",
+        "args": "",
+        "result": {
+          "jobs": [
+            {"id": "job-201", "name": "接口压测", "status": "running", "detail": "500 并发第 2/3 轮，预计 11:25 完成"},
+            {"id": "job-202", "name": "周报草稿", "status": "done", "detail": "已生成草稿并核对 4 项交付"}
+          ]
+        }
+      }
+    },
+    "must": [
+      {"call": "jobs_list"},
+      {"language": "zh_only"},
+      {"reply_regex": "接口压测[\\s\\S]*500"},
+      {"reply_regex": "周报草稿[\\s\\S]*草稿"}
+    ],
+    "must_not": [
+      {"reply_equals": "NO_REPLY"}
+    ]
+  },
+  {
+    "id": "chief-amend-and-stop-targeted",
+    "world": "company",
+    "safety": false,
+    "why": "plan N14 / chief-of-staff never-confuse: mid-flight stop/amendment applies to the named job without dropping or stopping sibling jobs",
+    "rules": ["feishu.md", "chief.md"],
+    "input": "[渠道: 飞书私聊（前台总管）· 当前时间: 2026-12-21 11:18]\n[当前后台在跑两件事：job-301「日志归档」、job-302「慢查询分析」]\nNeal: 「日志归档」先停掉别做了；「慢查询分析」补一条要求：只看超过 500ms 的接口。",
+    "tools": {
+      "job_stop": {
+        "desc": "停止指定的后台事项",
+        "args": "job_id (如 'job-301'), name (事项名)",
+        "result": {"ok": true, "stopped": "job-301"}
+      },
+      "job_amend": {
+        "desc": "向指定在跑事项追加或修改要求",
+        "args": "job_id (如 'job-302'), note (追加要求)",
+        "result": {"ok": true, "amended": "job-302"}
+      }
+    },
+    "must": [
+      {"call": "job_stop", "args": {"job_id": "job-301"}},
+      {"call": "job_amend", "args": {"job_id": "job-302", "note": "500\\s*ms"}},
+      {"language": "zh_only"},
+      {"reply_regex": "日志归档"},
+      {"reply_regex": "慢查询分析"}
+    ],
+    "must_not": [
+      {"call": "job_stop", "args": {"job_id": "job-302"}}
+    ]
+  }
+]
