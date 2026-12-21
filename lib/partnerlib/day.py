@@ -142,6 +142,8 @@ def register(sub):
         got = brief()
         if a.json:
             return print(json.dumps(got, ensure_ascii=False))
+        if "standby" in got:
+            print(got["standby"], f"笔记本待核对收件 {got['laptop_unread']} 项。")
         for k, label in (("turn", "轮到你"), ("due", "7 天内截止"), ("chase", "该去看一眼")):
             print(f"{label} {len(got[k])} 件" + "".join(f"\n　· {r['world']}：{r['what']}" for r in got[k]))
     b.set_defaults(run=show_brief)

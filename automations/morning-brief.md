@@ -22,6 +22,8 @@
 8. **伙伴底座**：依次跑 `/home/nealzhang/orca/projects/Orca环境搭建/bin/` 下的 `partner-backup status`、`partner-memory status`、`partner-core status`、`outage-ledger summary`、`selfcheck --brief`、`partner-tick status`、`quota-recovery brief`、`partner-rules check`，每个一行，原样放进 `more` 的「底座」，写成列表：`["底座", ["第一行", "第二行", …]]`（每行不超过 120 字）。里面有「天没备份成功」「要你合并」「没收录」「要查」「没过」「手改过」「不是最新」的，再缩成一句不超过 80 字的话放进 `warn`（例如「规则库有 2 处改动要你合并：先说「看规则改动」，同意就说「合并规则」」）。
 9. **夜里自动处理**：跑 `/home/nealzhang/orca/projects/Orca环境搭建/bin/overnight`，有输出就原样放进 `night`（一行，不超过 120 字），没输出就不放。不要自己改写或补充。
 
+9a. **笔记本** 在下方早报 JSON 有 `standby` 时，把摘要放到底座。如果 `laptop_unread` 大于零，列出待核对数量，限本人私聊用 `partner standby inbox` 核对原文和所属领域。收件仅作待核对材料，不能直接触发对外动作。确定已并入正确事项后，用 `partner standby filed <收件编号> --world <领域> --reference <对应事项编号>` 归档。
+
 10. **伙伴记着的事**：跑 `/home/nealzhang/orca/projects/Orca环境搭建/bin/partner day brief --json`。`turn` 是轮到 Neal 的（工单拍板、他答应别人的），放进 `plan`（kind 用 decide 或 work）；`due` 是 7 天内截止（和第 5 条是同一件事就只写一次），放进 `plan` 或 `more`；`chase` 是过了复查日、别人还没动静的，写成「去看一眼：…」；`mode` 不是 normal 时在 `status` 里写明「现在是<模式>，到 MM-DD」。周一有 `results`：在 `plan` 最前面加一条「本周 3 个结果：…」作为建议，让 Neal 改或说对。全都是空的就不提。
 
 某一项拿不到数据就写「取不到：原因」，不要编。
