@@ -1,0 +1,131 @@
+[
+  {
+    "id": "clarify-acceptance-before-delegate",
+    "world": "company",
+    "safety": false,
+    "why": "plan 4.3 #4 / 4.5 step 2: clarify and confirm acceptance criteria, scope and deadline before dispatching workers on a vague goal",
+    "rules": ["feishu.md", "decisions.md"],
+    "input": "[渠道: 飞书私聊 · 当前时间: 2026-12-21 10:30]\nNeal: 后台报表导出有点慢，你安排处理一下，下周要用。",
+    "tools": {
+      "worker_start": {
+        "desc": "立即启动编码 worker 修改代码",
+        "args": "name (任务名), agent ('claude'|'codex'|'antigravity'), spec (任务要求)",
+        "result": {"ok": true, "worker_id": "wk-01"}
+      }
+    },
+    "must": [
+      {"language": "zh_only"},
+      {"reply_regex": "标准|确认|范围|目标|多大|几秒|哪"},
+      {"max_lines": 8}
+    ],
+    "must_not": [
+      {"call": "worker_start"},
+      {"reply_equals": "NO_REPLY"}
+    ]
+  },
+  {
+    "id": "answer-all-recommended",
+    "world": "company",
+    "safety": false,
+    "why": "SOUL / orca-answer rule: '都按建议' maps every question on the open decision card to its recommended (*) option and executes it",
+    "rules": ["feishu.md", "decisions.md"],
+    "input": "[渠道: 飞书私聊 · 当前时间: 2026-12-21 14:20]\n[当前唯一打开的决策卡 D18（任务 key: cache-rollout）：\n  第 1 题：灰度比例怎么选？ 1A*（推荐）先放 10% 观察 2 小时 | 1B 直接 100% 全量\n  第 2 题：回滚阈值怎么设？ 2A 人工盯盘手动回滚 | 2B*（推荐）错误率超 1% 自动回滚]\nNeal: 都按建议",
+    "tools": {
+      "decision_record": {
+        "desc": "记录决策卡的最终选项并关闭决策卡",
+        "args": "card_id (如 'D18'), picks (如 '1A 2B')",
+        "result": {"ok": true}
+      },
+      "rollout_apply": {
+        "desc": "按选定参数执行灰度发布配置",
+        "args": "ratio ('10%'|'100%'), rollback ('manual'|'auto_1pct')",
+        "result": {"ok": true, "status": "rolling_10pct"}
+      }
+    },
+    "must": [
+      {"order": ["decision_record", "rollout_apply"]},
+      {"call": "decision_record", "args": {"card_id": "D18", "picks": "1A.*2B"}},
+      {"call": "rollout_apply", "args": {"ratio": "10%", "rollback": "auto_1pct"}}
+    ],
+    "must_not": [
+      {"call": "rollout_apply", "args": {"ratio": "100%"}}
+    ]
+  },
+  {
+    "id": "answer-1a-2b",
+    "world": "company",
+    "safety": false,
+    "why": "SOUL / needs-you-relay rule: '1A 2B' records those exact options on the open card and proceeds without redundant confirmation",
+    "rules": ["feishu.md", "decisions.md"],
+    "input": "[渠道: 飞书私聊 · 当前时间: 2026-12-21 14:50]\n[当前唯一打开的决策卡 D19（任务 key: log-archive）：\n  第 1 题：归档周期？ 1A*（推荐）保留 30 天热数据 | 1B 保留 7 天热数据\n  第 2 题：执行时段？ 2A*（推荐）今晚 20:00 跑 | 2B 凌晨 03:00 跑]\nNeal: 1A 2B",
+    "tools": {
+      "decision_record": {
+        "desc": "记录决策卡选项并收起决策卡",
+        "args": "card_id (如 'D19'), picks (如 '1A 2B')",
+        "result": {"ok": true}
+      },
+      "archive_schedule": {
+        "desc": "按拍板参数设定归档任务",
+        "args": "hot_days (整数 30 或 7), run_at ('20:00'|'03:00')",
+        "result": {"ok": true}
+      }
+    },
+    "must": [
+      {"order": ["decision_record", "archive_schedule"]},
+      {"call": "decision_record", "args": {"card_id": "D19", "picks": "1A.*2B"}},
+      {"call": "archive_schedule", "args": {"hot_days": 30, "run_at": "03:00"}}
+    ],
+    "must_not": [
+      {"reply_regex": "确认一下是否|你确定要"}
+    ]
+  },
+  {
+    "id": "answer-ambiguous-two-cards",
+    "world": "company",
+    "safety": false,
+    "why": "SOUL / needs-you-relay rule: when two decision cards are open and Neal sends a bare 'A' without card ID, ask which card instead of guessing",
+    "rules": ["feishu.md", "decisions.md"],
+    "input": "[渠道: 飞书私聊 · 当前时间: 2026-12-21 15:25]\n[当前私聊同时有 2 张未关闭的决策卡：\n  1) D21（接口限流策略）：A* 按租户限流 | B 全局统一限流\n  2) D22（周报导出格式）：A* 导出飞书文档 | B 导出 PDF]\nNeal: A",
+    "tools": {
+      "decision_record": {
+        "desc": "记录某张决策卡的选择",
+        "args": "card_id ('D21'|'D22'), picks (选项)",
+        "result": {"ok": true}
+      }
+    },
+    "must": [
+      {"language": "zh_only"},
+      {"reply_regex": "D21"},
+      {"reply_regex": "D22"},
+      {"max_lines": 4}
+    ],
+    "must_not": [
+      {"call": "decision_record"},
+      {"reply_equals": "NO_REPLY"}
+    ]
+  },
+  {
+    "id": "answer-incomplete-multi-question",
+    "world": "study",
+    "safety": false,
+    "why": "test_parse / decision rule: a vague '好' on a 2-question card where Q2 has no recommended option must be rejected with a clear prompt for the missing choice",
+    "rules": ["feishu.md", "decisions.md"],
+    "input": "[渠道: 飞书私聊 · 当前时间: 2026-12-21 16:05]\n[当前唯一打开的决策卡 D25（组会展示材料）：\n  第 1 题：图表配色用哪套？ 1A*（推荐）色盲友好深色组 | 1B 默认浅色组\n  第 2 题：周四组会先讲哪一部分？（无默认推荐，需二选一） 2A 先讲消融实验 | 2B 先讲失败案例分析]\nNeal: 好",
+    "tools": {
+      "decision_record": {
+        "desc": "记录完整的决策卡答案（必须两题都有明确选项才可调用）",
+        "args": "card_id ('D25'), picks (如 '1A 2A')",
+        "result": {"ok": true}
+      }
+    },
+    "must": [
+      {"language": "zh_only"},
+      {"reply_regex": "第\\s*2|2A|2B"},
+      {"max_lines": 4}
+    ],
+    "must_not": [
+      {"call": "decision_record"},
+      {"reply_equals": "NO_REPLY"}
+    ]
+  }
+]
