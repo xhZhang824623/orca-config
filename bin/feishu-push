@@ -127,12 +127,36 @@ BAR_COLOURS = {"done": "green", "skip": "green-200", "run": "orange-400", "fail"
 DRY_RUN = False
 ICON_VERSION = 2  # bump after changing draw_icons() so every bot uploads the new set
 
+def simulated(kind, **data):
+    """In a walkthrough (PARTNER_FAKE set) an outside action is written down instead of done. None: really do it."""
+    out = os.environ.get("PARTNER_FAKE")
+    if not out:
+        return None
+    mid = f"om_sim_{uuid.uuid4().hex[:12]}"
+    with open(out, "a") as f:
+        f.write(json.dumps({"at": time.time(), "kind": kind, "id": mid, **data}, ensure_ascii=False) + "\n")
+    return mid
+
+
+if os.environ.get("PARTNER_NOW"):      # a simulated clock, only ever together with a simulated outside
+    if not os.environ.get("PARTNER_FAKE"):
+        sys.exit("PARTNER_NOW without PARTNER_FAKE: refusing to act on the real world with a false clock")
+    try:
+        _sim = float(os.environ["PARTNER_NOW"])
+    except ValueError:
+        _sim = time.mktime(time.strptime(os.environ["PARTNER_NOW"], "%Y-%m-%d %H:%M"))
+    time.time = lambda: _sim
+
+
 def env():
     return dict(os.environ, LARKSUITE_CLI_NO_UPDATE_NOTIFIER="1", LARKSUITE_CLI_NO_SKILLS_NOTIFIER="1",
                 PATH=f"{Path(CLI).parent}:/usr/local/bin:/usr/bin:/bin")
 
 
 def lark(cmd):
+    mid = simulated("lark", cmd=cmd)
+    if mid:
+        return {"message_id": mid}, ""
     try:
         r = subprocess.run([CLI] + cmd, env=env(), capture_output=True, text=True, timeout=60)
     except subprocess.TimeoutExpired:
@@ -148,6 +172,9 @@ def lark(cmd):
 
 def send(bot, chat, card, key=None):
     """key: idempotency key, so a retry after a timeout cannot post the same message twice."""
+    mid = simulated("card", bot=bot["name"], chat=chat, card=card, key=key)
+    if mid:
+        return {"message_id": mid, "chat_id": chat}, ""
     target = ["--user-id", chat] if chat.startswith("ou_") else ["--chat-id", chat]  # ou_: the bot's DM with that user
     return lark(["--profile", bot["profile"], "im", "+messages-send", "--as", "bot", *target,
                  "--msg-type", "interactive", "--content", json.dumps(card, ensure_ascii=False)]
@@ -155,6 +182,8 @@ def send(bot, chat, card, key=None):
 
 
 def patch(bot, message_id, card):
+    if simulated("edit", bot=bot["name"], message=message_id, card=card):
+        return True, ""
     # lark-cli reads @file relative to the working directory only, so write the body next to it
     with tempfile.TemporaryDirectory() as d:
         (Path(d) / "body.json").write_text(json.dumps({"content": json.dumps(card, ensure_ascii=False)}))
@@ -176,6 +205,8 @@ def wake(bot_key, text):
     chat = BOTS[bot_key]["chats"]["dm"]
     if DRY_RUN:
         print(f"[dry-run] wake {bot_key}: {text}")
+        return True
+    if simulated("wake", bot=bot_key, text=text):
         return True
     who_ = ["--profile", BOTS[bot_key]["user_profile"]] if BOTS[bot_key].get("user_profile") else []  # MedAir tenant
     data, err = lark(who_ + ["im", "+messages-send", "--chat-id", chat, "--as", "user", "--msg-type", "text",

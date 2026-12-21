@@ -68,7 +68,7 @@ def evening():
 
 
 def friday():
-    from . import version
+    from . import decide, version
     since = time.strftime("%Y-%m-%d", time.localtime(state.now() - 7 * DAY))
     lines = []
     for w, label in worlds():
@@ -76,7 +76,8 @@ def friday():
         if got and "没有样本" not in got[0]:
             lines.append(f"**{label}** " + "，".join(got[:4]))
     drafts = [f"· {label}：{ln}" for w, label in worlds() for ln in tool("commit", "absence", "--world", w) if ln.startswith("授权草稿")]
-    ladder = [f"· {label}：{ln}" for w, label in worlds() for ln in tool("decide", "propose", "--world", w) if "没有" not in ln]
+    ladder = [f"· {label}：「{k['kind']}」连续 {k['matches']} 次和你想的一样，升到 {k['level'] + 1} 级？回「升级 {k['kind']}」"
+              for w, label in worlds() for k in decide.ready(w)]
     part = [("**这周的变化**\n" + "\n".join(lines)) if lines else "",
             ("**可以交给别人的**（只是草稿）\n" + "\n".join(drafts)) if drafts else "",
             ("**可以少问你的**\n" + "\n".join(ladder)) if ladder else "", version.friday()]

@@ -113,13 +113,24 @@ def _outcome(s, a):
     return s.update(o, "outcome", outcome=a.outcome)
 
 
+def _ripe(t):
+    return t["level"] < 4 and t["matches"] >= 8 and t["last_match"] - t["first_match"] >= 28 * 86400
+
+
+def ready(world):
+    """Kinds of decision that may be proposed for the next level on the Friday card."""
+    with state.Store(world, "decide") as s:
+        return [dict(id=t["id"], kind=t["title"], level=t["level"], matches=t["matches"], world=world)
+                for t in s.find("trust") if t["title"] not in LOCKED and _ripe(t)]
+
+
 def _raise_level(s, kind, a):
     t = _trust(s, kind)
     if kind in LOCKED:
         raise state.Refused("这类决定永远要你来选")
     if t and t["level"] >= 4:
         raise state.Refused("已经是最高级")
-    if not t or t["matches"] < 8 or t["last_match"] - t["first_match"] < 28 * 86400:
+    if not t or not _ripe(t):
         raise state.Refused("连续一致至少 8 次并跨满 28 天才能提议升级")
     if a.cmd == "propose":
         return s.update(t, "propose", proposed=t["level"] + 1)
