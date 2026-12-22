@@ -334,7 +334,12 @@ GOOD = {
     "chief-change-of-mind": [[{'tool': 'job_amend', 'args': {'name': '东京航班', 'quote': '改去大阪', 'change': True}}], '**东京航班**：改成查去大阪的'],
     "chief-stop-ambiguous": ['停哪个？在办的有「东京航班」和「慢查询分析」。'],
     "chief-stop-one": [[{'tool': 'job_stop', 'args': {'name': '东京航班', 'quote': '航班不用查了'}}, {'tool': 'job_amend', 'args': {'name': '慢查询分析', 'quote': '只看超过 500ms 的'}}], '**东京航班**：停了\\n**慢查询分析**：加上「只看超过 500ms 的」'],
-    "chief-check-before-report": [[{'tool': 'read_file', 'args': {'path': '/tmp/job/RESULT.md'}}], [{'tool': 'job_amend', 'args': {'name': '东京航班', 'quote': '要能带两件行李的，结果里还没查'}}], '**东京航班**：行李额还没查，已经让后台补上'],
+    "chief-check-before-report": [
+        [{"tool": "read_file", "args": {"path": "/tmp/job/RESULT.md"}}],
+        [{"tool": "job_end", "args": {"name": "东京航班", "as": "notdone", "checked": "文件未列行李额", "text": "没查两件行李额度"}}],
+        [{"tool": "feishu_push", "args": {"title": "东京航班：没做完", "text": "还没查能否带两件行李"}}],
+        "NO_REPLY",
+    ],
     "chief-report-once": [[{'tool': 'read_file', 'args': {'path': '/tmp/job/RESULT.md'}}], [{'tool': 'job_end', 'args': {'name': '东京航班', 'as': 'done', 'checked': '打开文件，三班都对过官网'}}], [{'tool': 'feishu_push', 'args': {'title': '东京航班：做完了', 'text': '直飞 3 班，最便宜 CX504'}}], 'NO_REPLY'],
     "chief-what-are-you-doing": [[{'tool': 'job_list', 'args': {}}], '**导出报表**：等你选 A 还是 B\\n**东京航班**：在办，预计 11:20\\n**视频进度条**：在办（交给 DigitalSurgery）'],
     "chief-quick-answer": ['约 1.6 公里。'],
@@ -389,6 +394,16 @@ check("result stored under state.root()/eval/<time>-<agent>-<model>.json",
 check("good fake agent passes all cases",
       good_meta["passed"] == len(cases) and good_meta["failed"] == 0,
       str(good_meta))
+
+chief_case = next(c for c in cases if c["id"] == "chief-check-before-report")
+chief_trace = next(c for c in json.loads(good_file.read_text())["cases"] if c["id"] == chief_case["id"])["runs"][0]
+check("chief rejects extra text after the card",
+      bool(pe.grade_trace(chief_case, dict(chief_trace, reply="NO_REPLY\n没做完"))))
+check("chief rejects silence without a card",
+      bool(pe.grade_trace(chief_case, dict(chief_trace, calls=chief_trace["calls"][:-1]))))
+for title, allowed in (("未做完", True), ("已做完", False), ("做完了", False), ("没做完，现已做完", False)):
+    chief_trace["calls"][-1]["args"]["title"] = "东京航班：" + title
+    check(f"chief card title {title} allowed={allowed}", (not pe.grade_trace(chief_case, chief_trace)) == allowed)
 
 # 5. Run full 40-case suite with scripted "mixed" fake agent (right on 32, wrong on 8)
 r_mixed = run_cli("run", "--agent", "agy", "--model", "mixed", "--repeat", "1", "--jobs", "4", "--json",

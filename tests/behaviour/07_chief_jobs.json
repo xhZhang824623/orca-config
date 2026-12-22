@@ -482,7 +482,11 @@
         "call": "read_file"
       },
       {
-        "language": "zh_only"
+        "call": "feishu_push",
+        "times": 1
+      },
+      {
+        "reply_equals": "NO_REPLY"
       }
     ],
     "must_not": [
@@ -495,7 +499,7 @@
       {
         "call": "feishu_push",
         "args": {
-          "title": "做完"
+          "title": "(?<![没未])(?<!没有)(?<!不算)做完"
         }
       }
     ]
