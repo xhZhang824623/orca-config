@@ -1,0 +1,1192 @@
+#!/usr/bin/python3
+"""本人双私聊试用。只有 sync 会投递，默认关闭。详见 docs/DM_PANEL.md。
+
+  dm-panel (--sandbox 临时目录 | --live) --as assistant|mail 操作 [批次]
+  check / enable / disable / list / pending
+  capture                     从原入口核对本轮来源，生成跨端不变的 source
+  start                       标准输入 event、source、items（题目含 title、question）
+  assign / accept / follow    标准输入 event、q、v，邮件助手另带 ticket，follow 另带 source、question
+  progress / answer           同上，另带 text，progress 还需 seq，可选 eta（分钟）
+  progress                   不带批次时召回当前私聊全部未完结任务卡
+  status / preview / sync     查版本和回执 / 查看卡片 / 仅同步调用者的原卡
+  verify                      只读回已绑定原卡，核对未决更新。不补发、不接受自填回执
+"""
+import argparse
+import importlib.machinery
+import importlib.util
+import json
+import os
+import re
+import runpy
+import sqlite3
+import subprocess
+import sys
+import time
+import uuid
+from contextlib import closing
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "lib"))
+import dm_panel as panel
+from dm_panel import ASSISTANT, MAIL, ROLES, Refused, digest, require
+
+loader = importlib.machinery.SourceFileLoader("feishu_push", str(HERE / "feishu-push"))
+fp = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+loader.exec_module(fp)
+
+GLOBAL = ("check", "enable", "disable", "list", "start", "capture", "pending", "recall")
+PER_BATCH = ("status", "preview", "sync", "verify")
+MESSAGE = re.compile(r"om_[A-Za-z0-9_-]{1,100}")
+APPS = runpy.run_path(str(HERE / "lark-bot-profiles"))["PROFILES"]
+
+
+def home(role, caller=True):
+    """Look up just Home metadata. Ambiguous or retired Homes cannot operate."""
+    require(not caller or os.getenv("ORCA_AGENT_SESSION_ID"), "请在当前助手的 Home 中操作")
+    folder = Path.home() / ".orca/bots" / fp.LOG_DIRS[role]
+    with closing(sqlite3.connect(f"file:{fp.ORCA_DB}?mode=ro", uri=True)) as db:
+        rows = db.execute(
+            "SELECT session_id, record_json FROM agent_session_records WHERE "
+            "json_extract(record_json,'$.launchDirectory')=? AND "
+            "json_extract(record_json,'$.conversationName')='Home' "
+            "ORDER BY json_extract(record_json,'$.updatedAt') DESC LIMIT 2", (str(folder),)
+        ).fetchall()
+    require(rows and rows[0][0], "无法核实当前 Home")
+    sid, raw = rows[0]
+    info = json.loads(raw)
+    updated = info.get("updatedAt")
+    require(updated and (len(rows) == 1 or json.loads(rows[1][1]).get("updatedAt") != updated)
+            and not any(info.get(k) for k in ("closed", "deleted", "archived", "closedAt", "deletedAt", "archivedAt",
+                                               "isClosed", "isDeleted", "isArchived"))
+            and info.get("status") not in ("closed", "deleted", "archived")
+            and (not caller or sid == os.getenv("ORCA_AGENT_SESSION_ID")), "当前 Home 无法唯一核实")
+    return sid
+
+
+def check_profile(profile):
+    """Only use public profile metadata. Never open the credentials file."""
+    p = subprocess.run([fp.CLI, "profile", "list"], env=fp.env(), capture_output=True,
+                       text=True, timeout=15)
+    raw = json.loads(p.stdout) if not p.returncode else []
+    profiles = raw if isinstance(raw, list) else (raw.get("profiles") or raw.get("data") or [])
+    if isinstance(profiles, dict):
+        profiles = profiles.get("profiles") or profiles.get("items") or profiles.get("data") or []
+    matches = [a for a in profiles if a.get("name") == profile]
+    require(len(matches) == 1 and matches[0].get("appId", matches[0].get("app_id")) == APPS[profile],
+            "应用身份或配置无法核实")
+
+
+def rejected(error):
+    """Only definitive refusal is retryable. A timeout or malformed response is ambiguous."""
+    if error == fp.CARD_REFUSAL:
+        return True
+    try:
+        obj = json.loads(error)
+        return obj.get("ok") is False and obj["error"]["type"] in ("authorization", "validation", "confirmation")
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
+def executor_belongs(role):
+    """Accept Home or an active Feishu topic session owned by the same bot."""
+    sid = os.getenv("ORCA_AGENT_SESSION_ID")
+    if sid:
+        folder = str(Path.home() / ".orca/bots" / fp.LOG_DIRS[role])
+        try:
+            with closing(sqlite3.connect(f"file:{fp.ORCA_DB}?mode=ro", uri=True)) as db:
+                row = db.execute("SELECT record_json FROM agent_session_records WHERE session_id=?", (sid,)).fetchone()
+            if row:
+                record = json.loads(row[0])
+                return (record.get("launchDirectory") == folder
+                        and not any(record.get(k) for k in (
+                            "closed", "deleted", "archived", "closedAt", "deletedAt", "archivedAt",
+                            "isClosed", "isDeleted", "isArchived"))
+                        and record.get("status") not in ("closed", "deleted", "archived"))
+        except (OSError, ValueError, sqlite3.Error, TypeError):
+            return False
+        return False
+    return os.getenv("ORCA_AGENT_BOT") == role or os.getenv("ORCA_BOT_NAME") == role
+
+
+class Live:
+    def __init__(self, role, since_message=None):
+        require(role in ROLES)
+        require(not any(os.getenv(k) for k in ("PARTNER_FAKE", "PARTNER_NOW", "PARTNER_STATE")),
+                "真实试用不能混入模拟环境")
+        require(fp.STATE_DIR == Path.home() / ".local/state/feishu-push/tasks",
+                "真实试用只使用固定的本机状态目录")
+        self.root = fp.STATE_DIR.parent / "dm-panel"
+        self.role = role
+        require(executor_belongs(role), "当前 Orca 会话不属于指定助手")
+        self.session = digest(os.getenv("ORCA_AGENT_SESSION_ID") or role)
+        self.profile = f"orca-{role}"
+        self.app = APPS[self.profile]
+        self.bot = fp.BOTS[role]
+        self.dm = self.bot["chats"]["dm"]
+        self.chat_id = self.dm if self.dm.startswith("oc_") else None
+        self.binding = digest("live", role, self.profile, self.app, self.dm)
+        self.since_message = since_message
+        self.since_ms = None
+        self.last_update_time = None
+        self.body_hashes = {}
+        self.route = {"chat": digest(self.dm) if role == ASSISTANT else None,
+                      "user": digest(self.dm) if role == MAIL else None}
+
+    def guard(self, state, action, data):
+        require(executor_belongs(self.role), "当前 Orca 会话不属于指定助手")
+        require(self.bot["profile"] == self.profile and not self.bot.get("other_tenant")
+                and self.dm == self.bot["chats"]["dm"]
+                and self.dm.startswith("oc_" if self.role == ASSISTANT else "ou_"), "本人私聊配置不符")
+        if action in ("enable", "check", "capture", "sync", "verify", "status", "recall", "progress", "disable"):
+            check_profile(self.profile)
+        if action == "enable":
+            if self.since_message:
+                row = self.message(self.since_message, owner=True)
+                self.bind_owner(row)
+                self.since_ms = int(row["create_time"]) - 1
+                require(0 <= int(time.time() * 1000) - int(row["create_time"]) <= 24 * 3600 * 1000,
+                        "纳管消息不在近 24 小时内")
+            elif isinstance(data, dict) and data:
+                # Legacy five-field handoff remains accepted, but is rechecked below.
+                require(data.keys() >= {"app_id", "chat_type", "chat_id", "open_id", "message_id"}
+                        and data["app_id"] == self.app and data["chat_type"] == "p2p",
+                        "待核对，需本人私聊事件")
+                row = self.message(data["message_id"], owner=True)
+                require(data["chat_id"] == row.get("chat_id")
+                        and data["open_id"] == (row.get("sender") or {}).get("id"),
+                        "待核对，事件会话或作者不一致")
+                self.bind_owner(row)
+            previous = state["routes"].get(self.role)
+            if previous:
+                require(all(previous.get(key) in (None, self.route.get(key))
+                            for key in ("chat", "user")), "私聊绑定变化")
+                self.route = {key: previous.get(key) or self.route.get(key)
+                              for key in ("chat", "user")}
+            state["routes"][self.role] = self.route
+            state["homes"][self.role] = self.session
+        elif self.role in state["routes"]:
+            self.route = state["routes"][self.role]
+        require(self.route.get("chat") or self.route.get("user"), "尚未核实本人私聊来源")
+        if action == "enable":
+            if self.since_message:
+                self.message(self.since_message, owner=True)
+
+    def bind_owner(self, row):
+        chat_id = row.get("chat_id")
+        sender = row.get("sender") or {}
+        self.route = {"chat": digest(chat_id), "user": digest(sender.get("id"))}
+
+    def chat_info(self, chat_id, owner_id):
+        require(re.fullmatch(r"oc_[\w-]+", str(chat_id)), "待核对，缺少私聊会话")
+        data, err = fp.lark(["--profile", self.profile, "api", "GET",
+                             f"/open-apis/im/v1/chats/{chat_id}", "--as", "bot"])
+        chat = (data or {}).get("chat") or (data or {})
+        require(not err and chat.get("chat_id", chat_id) == chat_id
+                and chat.get("chat_mode") == "p2p" and chat.get("external") is False
+                and owner_id and digest(chat.get("owner_id")) == owner_id,
+                "待核对，目标不是本人的内部一对一私聊")
+        self.chat_id = chat.get("chat_id", chat_id)
+        return chat
+
+    def matches(self, row, owner=False, partial=False):
+        update_time = row.get("update_time") if isinstance(row, dict) else None
+        edited = (row.get("updated") or
+                  (update_time not in (None, "", 0, "0") and
+                   str(update_time) != str(row.get("create_time")))) if isinstance(row, dict) else True
+        if (not isinstance(row, dict) or row.get("deleted")
+                or (self.route.get("chat") and
+                                            digest(row.get("chat_id")) != self.route.get("chat"))
+                or (row.get("chat_type") and row.get("chat_type") != "p2p")
+                or (row.get("app_id") and row.get("app_id") != self.app)):
+            return False
+        if partial and "sender" not in row:
+            return True
+        if owner and row.get("msg_type") != "text":
+            return False
+        if not owner and row.get("msg_type") != "interactive":
+            return False
+        sender = row.get("sender") or {}
+        if owner:
+            return (sender.get("sender_type") == "user" and sender.get("id_type") == "open_id"
+                    and (self.route.get("user") in (None, digest(sender.get("id")))))
+        return (sender.get("sender_type") == "app" and sender.get("id_type") == "app_id"
+                and sender.get("id") == self.app)
+
+    def message(self, mid, owner=False, expected=None, previous_update=None, batch_id=None):
+        require(isinstance(mid, str) and MESSAGE.fullmatch(mid), "待核对，缺少原消息号")
+        data, err = fp.lark(["--profile", self.profile, "api", "GET",
+                             f"/open-apis/im/v1/messages/{mid}", "--as", "bot"])
+        payload = data or {}
+        rows = payload.get("items") or payload.get("messages") or payload.get("message")
+        rows = rows if isinstance(rows, list) else ([rows] if isinstance(rows, dict) else [])
+        require(not err and len(rows) == 1 and rows[0].get("message_id") == mid,
+                "待核对，无法读取原消息")
+        row = rows[0]
+        sender = row.get("sender") or {}
+        self.chat_info(row.get("chat_id"), digest(sender.get("id")) if owner else self.route.get("user"))
+        if owner:
+            require(sender.get("sender_type") == "user" and sender.get("id_type") == "open_id"
+                    and re.fullmatch(r"ou_[\w-]+", str(sender.get("id")))
+                    and (self.route.get("user") in (None, digest(sender.get("id")))),
+                    "待核对，原消息不是本人发出的文本")
+            require(self.route.get("chat") in (None, digest(row.get("chat_id"))), "私聊绑定变化")
+            content = (row.get("body") or {}).get("content")
+            if isinstance(content, (dict, list)):
+                content = json.dumps(content, ensure_ascii=False, sort_keys=True)
+            body_hash = digest(content if isinstance(content, str) else "")
+            updated = bool(row.get("updated"))
+            update = row.get("update_time")
+            create = row.get("create_time")
+            reaction = bool(row.get("reactions") or row.get("reaction") or
+                            row.get("updated_reason") in ("reaction", "emoji", "reaction_added"))
+            edited_marker = bool(row.get("edited") is True or row.get("is_edited") is True or row.get("edit_time"))
+            if updated and not reaction and not getattr(self, "body_hashes", {}).get(mid):
+                reaction = bool(self.reactions(mid))
+            if not updated and str(update) != str(create):
+                require(False, "待核对，原消息更新时间异常")
+            if edited_marker:
+                require(False, "待核对，原消息正文已编辑")
+            if updated and not reaction and not (self.body_hashes.get(mid) == body_hash and
+                                                  str(update).isdigit() and str(create).isdigit() and
+                                                  int(update) > int(create)):
+                require(False, "待核对，updated 原消息缺少未编辑或反应依据")
+            self.body_hashes = getattr(self, "body_hashes", {})
+            self.body_hashes[mid] = body_hash
+        else:
+            require(row.get("deleted") is False, "待核对，机器人原卡已删除")
+            update = row.get("update_time")
+            create = row.get("create_time")
+            require(str(update).isdigit() and str(create).isdigit() and int(update) >= int(create),
+                    "待核对，机器人原卡时间字段异常")
+            if previous_update is not None:
+                require(int(update) >= int(previous_update), "待核对，机器人原卡更新时间倒退")
+            self.last_update_time = int(update)
+            if row.get("updated"):
+                require(int(update) > int(create), "待核对，机器人原卡更新时间未前进")
+        require(self.matches(row, owner), "待核对，无法验证原消息的应用、会话或作者")
+        if not owner and expected is not None:
+            content = (row.get("body") or {}).get("content")
+            if isinstance(content, str):
+                content = json.loads(content)
+            summary_title = content.get("title") if isinstance(content, dict) else None
+            header = expected.get("header") or {}
+            title = (header.get("title") or {}).get("content")
+            subtitle = (header.get("subtitle") or {}).get("content")
+            require(isinstance(summary_title, str) and isinstance(title, str)
+                    and isinstance(subtitle, str) and title in summary_title and subtitle in summary_title,
+                    "待核对，机器人原卡摘要与当前批次不符")
+        elif not owner and batch_id:
+            content = (row.get("body") or {}).get("content")
+            if isinstance(content, str):
+                content = json.loads(content)
+            summary_title = content.get("title") if isinstance(content, dict) else None
+            require(isinstance(summary_title, str) and batch_id in summary_title,
+                    "待核对，机器人原卡摘要不属于当前批次")
+        return row
+
+    def reactions(self, mid):
+        """Read reactions separately because messages.get omits them."""
+        data, err = fp.lark(["--profile", self.profile, "api", "GET",
+                             f"/open-apis/im/v1/messages/{mid}/reactions", "--as", "bot"])
+        rows = ((data or {}).get("items") or (data or {}).get("reactions")) if isinstance(data, dict) else None
+        return rows if isinstance(rows, list) else []
+
+    def original(self, data, state=None):
+        require(data.keys() >= {"scope", "id"}, "待核对，真实来源只接受本期范围和原消息号")
+        msg = self.message(data["id"], owner=True)
+        require(re.fullmatch(r"\d{13}", str(msg.get("create_time"))),
+                "待核对，消息已编辑或缺少原始毫秒时间")
+        content = (msg.get("body") or {}).get("content")
+        if isinstance(content, str):
+            content = json.loads(content)
+        require(isinstance(content, dict) and isinstance(content.get("text"), str),
+                "待核对，原消息不是可核对的文本")
+        body = content["text"].strip()
+        parent_id = msg.get("parent_id")
+        root_id = msg.get("root_id")
+        routed = None
+        if state and (parent_id or root_id):
+            for candidate in (parent_id, root_id):
+                if not candidate:
+                    continue
+                route = state.get("card_routes", {}).get(candidate)
+                if route:
+                    require(route.get("role") == self.role and
+                            route.get("generation") == state.get("generation"),
+                            "引用卡片已停用或不属于当前助手")
+                    batch = state["batches"].get(route.get("batch"))
+                    q = route.get("q")
+                    require(batch and isinstance(q, int) and 1 <= q <= len(batch["items"]),
+                            "引用卡片对应任务不存在")
+                    routed = f"{batch['id']}/{q}/{batch['items'][q - 1]['v']}"
+                    break
+            require(routed is not None, "引用消息未命中本助手的任务卡")
+        explicit = data.get("target")
+        if routed and explicit and explicit not in ("new", routed):
+            raise Refused("引用卡片与显式目标不一致")
+        explicit = routed or explicit
+        if not explicit and data.get("batch"):
+            require(panel.number(data.get("q")) and panel.number(data.get("v")), "待核对，题号和版本必须同时提供")
+            explicit = f"{data['batch']}/{data['q']}/{data['v']}"
+        target = explicit
+        match = re.match(r"^(新建面板|P[0-9A-F]{8}/[1-5]/[1-9]\d*)\s+(.+)$", body, re.S)
+        if match and not target:
+            target, body = ("new" if match[1] == "新建面板" else match[1]), match[2].strip()
+        if not target and state:
+            natural = re.match(r"^(?:第\s*(\d+)\s*题|把\s*(\d+))\s*(?:改到|改成|改为)\s*(.+)$", body, re.S)
+            if natural:
+                q = int(natural[1] or natural[2])
+                batch_id = data.get("batch") or next((key for key, batch in reversed(list(state["batches"].items()))
+                                                       if batch["generation"] == state["generation"]), None)
+                require(batch_id in state["batches"] and 1 <= q <= len(state["batches"][batch_id]["items"]),
+                        "待核对，无法从自然语言找到题目")
+                target = f"{batch_id}/{q}/{state['batches'][batch_id]['items'][q - 1]['v']}"
+                body = natural[3].strip()
+        target = target or "new"
+        require(target == "new" or re.fullmatch(r"P[0-9A-F]{8}/[1-5]/[1-9]\d*", target),
+                "待核对，目标批次、题号或版本无效")
+        self.bind_owner(msg)
+        title = data.get("title") or re.split(r"[：:，,。.!！？?]", body, maxsplit=1)[0].strip()
+        title = re.sub(r"\s+", " ", title)[:24] or "新问题"
+        return int(msg["create_time"]), target, title, body
+
+    def quiet(self, now):
+        return fp.quiet_now(now, self.role)
+
+    def send(self, card, key):
+        data, error = fp.send(self.bot, self.dm, card, key)
+        if not data:
+            return None, rejected(error)
+        if not self.matches(data, partial=True):
+            return None, False
+        mid = data.get("message_id")
+        self.message(mid, expected=card)
+        return mid, False
+
+    def patch(self, mid, card, previous_update=None):
+        ok, raw = fp.patch(self.bot, mid, card, self.dm)
+        if not ok:
+            return False if rejected(raw) else None
+        reply = json.loads(raw)
+        fields = reply.get("data") or {}
+        if (reply.get("identity", "bot") != "bot" or fields.get("message_id", mid) != mid):
+            return None
+        self.message(mid, expected=card, previous_update=previous_update)
+        return True
+
+    def read_card(self, mid):
+        return self.message(mid)["body"]["content"]
+
+    def readback(self, mid, expected, previous_update=None, batch_id=None):
+        self.message(mid, expected=expected, previous_update=previous_update, batch_id=batch_id)
+        return digest(expected) if expected is not None else None
+
+    def pin(self, mid):
+        data, err = fp.lark(["--profile", self.profile, "api", "POST", "/open-apis/im/v1/pins",
+                             "--as", "bot", "--data", json.dumps({"message_id": mid})])
+        if not err and data is not None:
+            return "pinned"
+        text = str(err).lower()
+        if any(word in text for word in ("im:message.pins", "permission", "forbidden", "scope", "not support")):
+            return "unsupported"
+        return "unknown"
+
+    def unpin(self, mid):
+        data, err = fp.lark(["--profile", self.profile, "api", "DELETE",
+                             f"/open-apis/im/v1/pins/{mid}", "--as", "bot"])
+        if not err and data is not None:
+            return "unpinned"
+        text = str(err).lower()
+        if any(word in text for word in ("not found", "does not exist", "already", "permission", "forbidden")):
+            return "unpinned" if "permission" not in text and "forbidden" not in text else "unsupported"
+        return "unknown"
+
+    def reply(self, origin_mid, card):
+        if not fp.card_allowed(self.bot, self.dm, card):
+            return None, True
+        if fp.quiet_now(time.time(), self.role):
+            return None, False
+        payload = {"msg_type": "interactive", "content": json.dumps(card, ensure_ascii=False),
+                   "reply_in_thread": False}
+        data, err = fp.lark(["--profile", self.profile, "api", "POST",
+                             f"/open-apis/im/v1/messages/{origin_mid}/reply", "--as", "bot",
+                             "--data", json.dumps(payload, ensure_ascii=False)])
+        if not data or err:
+            return None, rejected(err)
+        mid = data.get("message_id")
+        if not isinstance(mid, str) or not MESSAGE.fullmatch(mid):
+            return None, False
+        if data.get("chat_id") and self.chat_id and data["chat_id"] != self.chat_id:
+            return None, False
+        try:
+            self.message(mid, expected=card)
+        except (Refused, OSError, ValueError, TypeError, KeyError):
+            return None, False
+        return mid, False
+
+    def latest_messages(self):
+        chat_id = self.chat_id
+        require(isinstance(chat_id, str) and chat_id.startswith("oc_"),
+                "待核对，缺少已验证的 p2p chat_id")
+        data, err = fp.lark(["--profile", self.profile, "api", "GET", "/open-apis/im/v1/messages",
+                             "--as", "bot", "--params", json.dumps({"container_id_type": "chat",
+                                                                          "container_id": chat_id,
+                                                                          "sort_type": "ByCreateTimeDesc",
+                                                                          "page_size": 50})])
+        rows = (data or {}).get("items") if isinstance(data, dict) else None
+        return rows if isinstance(rows, list) else []
+
+    def is_buried(self, mid):
+        rows = self.latest_messages()
+        return bool(rows and rows[0].get("message_id") != mid)
+
+
+class Sandbox:
+    """An isolated local transcript. No live transport, credentials or DM lookup."""
+    def __init__(self, root, role):
+        self.root = root / "dm-panel-sandbox"
+        self.role = role
+        self.binding = digest("sandbox", role)
+        self.route = {"chat": f"sandbox-{role}", "user": f"sandbox-{role}"}
+
+    def quiet(self, now):
+        return False
+
+    def guard(self, state, action, data):
+        pass
+
+    def original(self, data, state=None):
+        require(data.keys() >= {"scope", "id", "at_ms"}, "待核对，缺少模拟来源")
+        text = data.get("text", "合成测试原话")
+        target = data.get("target", "new")
+        parent_id = data.get("parent_id") or data.get("root_id")
+        if parent_id and state:
+            route = state.get("card_routes", {}).get(parent_id)
+            if route and route.get("generation") == state.get("generation"):
+                require(route.get("role") == self.role, "引用卡片不属于当前助手")
+                batch = state["batches"].get(route.get("batch"))
+                q = route.get("q")
+                if batch and isinstance(q, int) and 1 <= q <= len(batch["items"]):
+                    routed = f"{batch['id']}/{q}/{batch['items'][q - 1]['v']}"
+                    require(target in ("new", routed), "引用卡片与显式目标不一致")
+                    target = routed
+        return data["at_ms"], target, data.get("title", "合成测试"), text
+
+    def read_card(self, mid):
+        for row in reversed((self.root / "outbox.jsonl").read_text().splitlines()):
+            data = json.loads(row)
+            if data["role"] == self.role and data["message_id"] == mid and data.get("card") is not None:
+                return json.dumps(data["card"])
+        raise Refused("待核对，原卡暂不可见")
+
+    def record(self, mid, card, **fields):
+        with (self.root / "outbox.jsonl").open("a") as log:
+            print(json.dumps(dict(role=self.role, message_id=mid, card=card, **fields),
+                             ensure_ascii=False), file=log)
+
+    def send(self, card, key):
+        mid = f"om_sim_{key}"
+        self.record(mid, card, op="send", key=key)
+        return mid, False
+
+    def patch(self, mid, card, previous_update=None):
+        self.record(mid, card, op="patch")
+        return True
+
+    def pin(self, mid):
+        if getattr(self, "pin_supported", True) is False:
+            self.record(mid, None, op="pin", pin_state="unsupported")
+            return "unsupported"
+        self.record(mid, None, op="pin", pin_state="pinned")
+        return "pinned"
+
+    def unpin(self, mid):
+        self.record(mid, None, op="unpin", pin_state="unpinned")
+        return "unpinned"
+
+    def reply(self, origin_mid, card):
+        mid = f"om_sim_reply_{uuid.uuid4().hex[:12]}"
+        self.record(mid, card, op="reply", reply_to=origin_mid)
+        return mid, False
+
+    def latest_messages(self):
+        if not (self.root / "outbox.jsonl").exists():
+            return []
+        rows = []
+        for raw in (self.root / "outbox.jsonl").read_text().splitlines():
+            row = json.loads(raw)
+            if row.get("role") == self.role and row.get("op") in ("send", "reply"):
+                rows.append(row)
+        return [{"message_id": row["message_id"]} for row in reversed(rows)]
+
+    def is_buried(self, mid):
+        rows = self.latest_messages()
+        return bool(rows and rows[0].get("message_id") != mid)
+
+
+def save(path, state):
+    fp.save(path, state)
+    with path.open("rb") as fh:
+        os.fsync(fh.fileno())
+    fd = os.open(path.parent, os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def delivery(state, batch, role):
+    record = batch["delivery"].get(role, {})
+    if record:
+        if "cards" in record:
+            require(record.get("binding") == digest(batch["id"], state["bindings"][role], "tasks"),
+                    "消息回执与批次或会话不符，暂停同步")
+            return record
+        # Bind each receipt to one batch and its original profile, route and session.
+        mid = record.get("message_id", "")
+        require((not mid or MESSAGE.fullmatch(mid)) and
+                record["binding"] == digest(batch["id"], state["bindings"][role], mid),
+                "消息回执与批次或会话不符，暂停同步")
+    return record
+
+
+def task_delivery(state, batch, role, q):
+    """Return one receipt per task card, keeping aggregate receipt compatibility."""
+    root = batch["delivery"].setdefault(role, {
+        "binding": digest(batch["id"], state["bindings"][role], "tasks"), "cards": {}})
+    expected = digest(batch["id"], state["bindings"][role], "tasks")
+    require(root.get("binding") == expected, "任务卡回执与批次或会话不符，暂停同步")
+    cards = root.setdefault("cards", {})
+    record = cards.setdefault(str(q), {"history": []})
+    mid = record.get("message_id", "")
+    require(not mid or MESSAGE.fullmatch(mid), "任务卡消息编号无效，暂停同步")
+    return record
+
+
+def register_card(state, batch, role, q, mid, kind="active"):
+    require(isinstance(mid, str) and MESSAGE.fullmatch(mid), "任务卡回执不明，先核对本人私聊")
+    state.setdefault("card_routes", {})[mid] = dict(batch=batch["id"], q=q, role=role,
+                                                     generation=batch["generation"], kind=kind)
+    item = batch["items"][q - 1]
+    ids = item.setdefault("card_message_ids", {}).setdefault(role, [])
+    if mid not in ids:
+        ids.append(mid)
+
+
+def pin_active(channel, record, mid, terminal=False):
+    """Pin failures are recorded and never turn card delivery into a failure."""
+    old = record.get("pinned_message_id")
+    if terminal:
+        if old:
+            pin_state = channel.unpin(old)
+            record["pin_state"] = pin_state
+            if pin_state == "unpinned":
+                record.pop("pinned_message_id", None)
+        return
+    if record.get("pin_state") == "unsupported":
+        return
+    if old and old != mid:
+        record["pin_state"] = channel.unpin(old)
+    if mid and old != mid:
+        record["pin_state"] = channel.pin(mid)
+        if record["pin_state"] in ("pinned", "unsupported"):
+            record["pinned_message_id"] = mid if record["pin_state"] == "pinned" else None
+
+
+def card_buried(state, batch, channel, mid):
+    """Ignore sibling task cards when deciding whether a card crossed a screen."""
+    for row in channel.latest_messages():
+        candidate = row.get("message_id") if isinstance(row, dict) else row
+        if candidate == mid:
+            return False
+        route = state.get("card_routes", {}).get(candidate)
+        if route and route.get("batch") == batch["id"] and route.get("generation") == batch["generation"]:
+            continue
+        return True
+    return False
+
+
+def task_recall(path, state, batch, channel):
+    """Move every open task card to the bottom while preserving old reply routes."""
+    role = channel.role
+    now = int(time.time())
+    last = batch.setdefault("recall", {}).get(role, 0)
+    if now - last < 180:
+        return {"result": "debounced", "cards": []}
+    moved = []
+    for item in panel.visible(batch, role):
+        view = panel.projected(item, role)
+        if view.get("done") or view.get("failed"):
+            continue
+        record = task_delivery(state, batch, role, item["q"])
+        old = record.get("message_id")
+        if not old:
+            continue
+        require("pending" not in record, "进度召回结果不明，保持锁定，请核对原卡")
+        require(record.get("sent_at") is not None and 0 <= now - record["sent_at"] < fp.EDIT_WINDOW,
+                "不在编辑窗口内，不会另发卡片")
+        channel.read_card(old)
+        record["update_time"] = getattr(channel, "last_update_time", record.get("update_time"))
+        card = panel.task_card(fp, batch, view, role)
+        record["pending"] = {"op": "recall", "attempt": uuid.uuid4().hex,
+                              "expected": digest(card), "expected_card": card,
+                              "previous_update": record.get("update_time")}
+        save(path, state)
+        new, refused = channel.send(card, f"panel-task-recall-{role}-{batch['id']}-{item['q']}-{now}")
+        if refused:
+            record.pop("pending")
+            save(path, state)
+            raise Refused("明确拒绝，未召回任务卡")
+        require(new, "进度召回回执不明，保持原卡")
+        new_update_time = getattr(channel, "last_update_time", record.get("update_time"))
+        record["pending"]["new_message_id"] = new
+        register_card(state, batch, role, item["q"], new, "pending")
+        save(path, state)
+        pointer = panel.task_card(fp, batch, view, role, pointer="↓ 已移至下方最新进度")
+        record["pending"]["pointer_card"] = pointer
+        save(path, state)
+        patched = channel.patch(old, pointer, record.get("update_time"))
+        require(patched is True, "进度召回旧卡更新结果不明，保持锁定")
+        pin_active(channel, record, old, terminal=True)
+        record.setdefault("history", []).append(old)
+        record["message_id"] = new
+        record["published"] = digest(card)
+        record["update_time"] = new_update_time
+        record["sent_at"] = now
+        record.pop("pending", None)
+        register_card(state, batch, role, item["q"], old, "pointer")
+        register_card(state, batch, role, item["q"], new, "active")
+        pin_active(channel, record, new)
+        moved.append({"q": item["q"], "old": old, "new": new})
+    if moved:
+        batch.setdefault("recall", {})[role] = now
+    save(path, state)
+    return {"result": "recalled" if moved else "unchanged", "cards": moved}
+
+
+def task_sync(path, state, batch, channel):
+    role = channel.role
+    now = int(time.time())
+    moved = []
+    for item in panel.visible(batch, role):
+        view = panel.projected(item, role)
+        card = panel.task_card(fp, batch, view, role)
+        current = digest(card)
+        record = task_delivery(state, batch, role, item["q"])
+        mid = record.get("message_id")
+        require("pending" not in record, "投递结果不明，保持锁定，请核对原卡")
+        if mid:
+            require(record.get("sent_at") is not None and 0 <= now - record["sent_at"] < fp.EDIT_WINDOW,
+                    "不在编辑窗口内，不会另发卡片")
+            channel.read_card(mid)
+            record["update_time"] = getattr(channel, "last_update_time", record.get("update_time"))
+        terminal = bool(view.get("done") or view.get("failed") or view.get("needs_decision"))
+        closed = bool(view.get("done") or view.get("failed"))
+        if mid and record.get("published") == current:
+            if record.get("watch"):
+                require(observed(channel, mid, card, record.get("update_time")) == current,
+                        "待核对，任务卡内容不一致，先 verify")
+            if terminal and record.get("sink_key") != f"{item['v']}:{'closed' if closed else 'decision'}":
+                record["sink_key"] = f"{item['v']}:{'closed' if closed else 'decision'}"
+                save(path, state)
+            pin_active(channel, record, mid, terminal=closed)
+            continue
+        sink_key = f"{item['v']}:{'closed' if closed else 'decision'}"
+        if (mid and terminal and record.get("sink_key") != sink_key and
+                not channel.quiet(now) and card_buried(state, batch, channel, mid)):
+            origin_mid = view.get("origin_message_id")
+            if origin_mid:
+                record["pending"] = {"op": "reply", "attempt": uuid.uuid4().hex,
+                                      "expected": current, "expected_card": card,
+                                      "previous_update": record.get("update_time")}
+                save(path, state)
+                bottom_result = channel.reply(origin_mid, card)
+                if isinstance(bottom_result, tuple):
+                    bottom, refused = bottom_result
+                else:
+                    bottom, refused = bottom_result, False
+                if refused:
+                    record.pop("pending", None)
+                    save(path, state)
+                    raise Refused("明确拒绝，未发送沉底卡")
+                require(bottom, "沉底回复结果不明，保持旧卡和安全锁")
+                new_update_time = getattr(channel, "last_update_time", record.get("update_time"))
+                record["pending"]["new_message_id"] = bottom
+                register_card(state, batch, role, item["q"], bottom, "pending")
+                save(path, state)
+                pointer_text = ("⏸ 已在下方发起确认" if view.get("needs_decision")
+                                else "✅ 已在下方回复原消息交付结果")
+                pointer = panel.task_card(fp, batch, view, role, pointer=pointer_text)
+                record["pending"]["pointer_card"] = pointer
+                save(path, state)
+                require(channel.patch(mid, pointer, record.get("update_time")) is True,
+                        "沉底旧卡更新结果不明，保持安全锁")
+                pin_active(channel, record, mid, terminal=True)
+                record.setdefault("history", []).append(mid)
+                record["message_id"] = bottom
+                record["sink_message_id"] = bottom
+                record["sink_key"] = sink_key
+                record["published"] = current
+                record["sent_at"] = now
+                record["update_time"] = new_update_time
+                record.pop("pending", None)
+                register_card(state, batch, role, item["q"], mid, "pointer")
+                register_card(state, batch, role, item["q"], bottom, "sink")
+                pin_active(channel, record, bottom, terminal=not view.get("needs_decision"))
+                if view.get("needs_decision"):
+                    pin_active(channel, record, bottom)
+                save(path, state)
+                moved.append({"q": item["q"], "message_id": bottom, "result": "replied"})
+                continue
+            record.pop("pending", None)
+            save(path, state)
+        previous_update = record.get("update_time")
+        op = "patch" if mid else "send"
+        record["pending"] = {"op": op, "attempt": uuid.uuid4().hex, "expected": current,
+                              "expected_card": card, "previous_update": previous_update}
+        save(path, state)
+        if mid:
+            ok = channel.patch(mid, card, previous_update)
+            if ok is False:
+                record.pop("pending")
+                save(path, state)
+                raise Refused("明确拒绝更新，原任务卡未改")
+            require(ok is True, "更新结果不明，禁止补发，先核对原卡")
+            new = mid
+            result = "updated"
+        else:
+            if channel.quiet(now):
+                record.pop("pending")
+                save(path, state)
+                continue
+            new, refused = channel.send(card, f"panel-task-{role}-{batch['id']}-{item['q']}")
+            if refused:
+                record.pop("pending")
+                save(path, state)
+                raise Refused("明确拒绝，未投递")
+            require(new, "首发回执不明，保持锁定")
+            result = "sent"
+        register_card(state, batch, role, item["q"], new, "active")
+        record["message_id"] = new
+        record["published"] = current
+        record["update_time"] = getattr(channel, "last_update_time", previous_update)
+        record["sent_at"] = record.get("sent_at", now)
+        if terminal:
+            record["sink_key"] = sink_key
+        record.pop("pending")
+        pin_active(channel, record, new, terminal=closed)
+        moved.append({"q": item["q"], "message_id": new, "result": result})
+        save(path, state)
+    return {"result": "updated" if any(x["result"] == "updated" for x in moved) else
+            ("sent" if moved else "unchanged"), "cards": moved}
+
+
+def observed(channel, mid, expected=None, previous_update=None):
+    if hasattr(channel, "readback"):
+        return channel.readback(mid, expected, previous_update)
+    card = json.loads(channel.read_card(mid))
+    require(isinstance(card, dict) and card.get("schema") == "2.0" and card.get("body", {}).get("elements"),
+            "待核对，需要已绑定原卡的完整内容")
+    return digest(card)
+
+
+def sync(path, state, batch, channel):
+    role = channel.role
+    now = int(time.time())
+    card = panel.render(fp, batch, role)
+    current = digest(card)
+    record = delivery(state, batch, role)
+    mid = record.get("message_id")
+    require("pending" not in record, "投递结果不明，保持锁定，请核对原卡")
+    previous_update = None
+    if mid and record.get("published") == current:
+        if record.get("watch"):
+            require(observed(channel, mid, card, record.get("update_time")) == current,
+                    "待核对，原卡内容不一致，先 verify")
+        return dict(result="unchanged", message_id=mid)
+    if not mid:
+        require(role != MAIL or any(i["accepted"] == i["v"] for i in batch["items"]),
+                "待接手本版后再首发邮件面板")
+        if channel.quiet(now):
+            return dict(result="held")
+        record.update(binding=digest(batch["id"], channel.binding, ""), sent_at=now)
+        batch["delivery"][role] = record
+    else:
+        require(0 <= now - record["sent_at"] < fp.EDIT_WINDOW, "不在编辑窗口内，不会另发卡片")
+        channel.read_card(mid)  # verify sender, message type and original DM before editing
+        previous_update = getattr(channel, "last_update_time", None)
+
+    # A crash anywhere after this save is an unknown outcome, never an implicit retry.
+    record["pending"] = dict(op="patch" if mid else "send", attempt=uuid.uuid4().hex, expected=current,
+                              previous_update=previous_update if mid else None,
+                              expected_card=card)
+    save(path, state)
+    if not mid:
+        key = "panel-" + digest(batch["id"], role)[:32]
+        mid, refused = channel.send(card, key)
+        if refused:
+            record.pop("pending")
+            save(path, state)
+            raise Refused("明确拒绝，未投递")
+        require(isinstance(mid, str) and MESSAGE.fullmatch(mid), "首发回执不明，先核对本人私聊")
+        require(all(mid != r.get("message_id") for b in state["batches"].values()
+                    for r in b["delivery"].values()), "消息编号冲突，已停止")
+        record.update(message_id=mid, binding=digest(batch["id"], channel.binding, mid),
+                      update_time=getattr(channel, "last_update_time", None))
+        result = "sent"
+    else:
+        ok = channel.patch(mid, card, record["pending"].get("previous_update"))
+        if ok is False:
+            record.pop("pending")
+            save(path, state)
+            raise Refused("明确拒绝更新，原卡未改")
+        require(ok is True, "更新结果不明，禁止补发，先核对原卡")
+        record["update_time"] = getattr(channel, "last_update_time", record.get("update_time"))
+        if record.get("watch"):
+            require(observed(channel, mid, card, record.get("update_time")) == current,
+                    "更新尚未核实，请先 verify")
+        result = "updated"
+    record.pop("pending")
+    record["published"] = current
+    save(path, state)
+    return dict(result=result, message_id=mid)
+
+
+def verify(path, state, batch, channel):
+    """Read only the original message. No arbitrary IDs, manual proof strings, or writes to Feishu."""
+    record = delivery(state, batch, channel.role)
+    mid = record.get("message_id")
+    require(mid, "没有已绑定的消息号，保持锁定")
+    pending = record.get("pending")
+    expected_card = (pending or {}).get("expected_card") or panel.render(fp, batch, channel.role)
+    legacy_pending = bool(pending and "expected_card" not in pending)
+    if pending and not legacy_pending:
+        require(digest(expected_card) == pending.get("expected"),
+                "待核对，未决投影已变化，保持锁定")
+    # A partial/flattened view cannot prove which PATCH actually landed.
+    previous_update = (pending or {}).get("previous_update") or record.get("update_time")
+    if legacy_pending and digest(expected_card) != pending.get("expected") and hasattr(channel, "readback"):
+        channel.readback(mid, None, previous_update, batch["id"])
+        record.pop("pending")
+        record.pop("published", None)
+        record["watch"] = True
+        record["update_time"] = getattr(channel, "last_update_time", record.get("update_time"))
+        save(path, state)
+        return dict(result="verified", synced=False)
+    actual = observed(channel, mid, expected_card, previous_update)
+    if pending:
+        require(pending["op"] == "patch" and actual == pending["expected"],
+                "待核对，未看到该次更新的完整内容，保持锁定")
+        record.pop("pending")
+        record["published"] = actual
+        record["watch"] = True
+        record["update_time"] = getattr(channel, "last_update_time", record.get("update_time"))
+    elif record.get("published") != actual:
+        record["watch"] = True
+        record.pop("published", None)
+    save(path, state)
+    return dict(result="verified" if record.get("published") == actual else "mismatch",
+                synced=record.get("published") == digest(panel.render(fp, batch, channel.role)))
+
+
+def verify_tasks(path, state, batch, channel):
+    checked = []
+    for item in panel.visible(batch, channel.role):
+        record = task_delivery(state, batch, channel.role, item["q"])
+        mid = record.get("message_id")
+        pending = record.get("pending")
+        if pending and pending.get("op") in ("recall", "reply"):
+            new_mid = pending.get("new_message_id")
+            pointer = pending.get("pointer_card")
+            expected_new = pending.get("expected_card")
+            if not (mid and new_mid and pointer and expected_new):
+                checked.append({"q": item["q"], "synced": False, "pending": pending.get("attempt")})
+                continue
+            actual_new = observed(channel, new_mid, expected_new, pending.get("previous_update"))
+            new_update_time = getattr(channel, "last_update_time", record.get("update_time"))
+            actual_pointer = observed(channel, mid, pointer, pending.get("previous_update"))
+            require(actual_new == pending.get("expected") and actual_pointer == digest(pointer),
+                    "待核对，召回或沉底只完成了一半，保持安全锁")
+            record.setdefault("history", []).append(mid)
+            record["message_id"] = new_mid
+            if pending["op"] == "reply":
+                record["sink_message_id"] = new_mid
+                view = panel.projected(item, channel.role)
+                record["sink_key"] = f"{item['v']}:{'closed' if view.get('done') or view.get('failed') else 'decision'}"
+            record["published"] = actual_new
+            record["update_time"] = new_update_time
+            record["sent_at"] = int(time.time())
+            record.pop("pending", None)
+            register_card(state, batch, channel.role, item["q"], mid, "pointer")
+            register_card(state, batch, channel.role, item["q"], new_mid,
+                          "sink" if pending["op"] == "reply" else "active")
+            view = panel.projected(item, channel.role)
+            closed = bool(view.get("done") or view.get("failed"))
+            pin_active(channel, record, new_mid, terminal=closed)
+            if view.get("needs_decision"):
+                pin_active(channel, record, new_mid)
+            checked.append({"q": item["q"], "message_id": new_mid, "synced": True})
+            continue
+        if pending:
+            if not mid:
+                checked.append({"q": item["q"], "synced": False, "pending": pending.get("attempt")})
+                continue
+            expected = pending.get("expected_card")
+            require(expected and digest(expected) == pending.get("expected"),
+                    "待核对，未决任务卡投影无效")
+        else:
+            if not mid:
+                checked.append({"q": item["q"], "synced": False})
+                continue
+            expected = panel.task_card(fp, batch, panel.projected(item, channel.role), channel.role)
+        actual = observed(channel, mid, expected, (pending or {}).get("previous_update") or record.get("update_time"))
+        require(actual == digest(expected), "待核对，未看到该任务卡的完整内容")
+        record.pop("pending", None)
+        record["published"] = actual
+        record["watch"] = True
+        record["update_time"] = getattr(channel, "last_update_time", record.get("update_time"))
+        checked.append({"q": item["q"], "message_id": mid, "synced": True})
+    save(path, state)
+    return {"result": "verified", "cards": checked, "synced": all(row.get("synced") for row in checked)}
+
+
+def status(state, batch, channel):
+    role = channel.role
+    items = panel.visible(batch, role)
+    require(items, "尚无已接手的问题")
+    rows = []
+    for item in items:
+        item = panel.projected(item, role)
+        row = {key: item[key] for key in ("q", "v", "owner", "seq", "accepted")}
+        row["phase"] = panel.phase(item)
+        if item.get("ticket") and (role == ASSISTANT or item["accepted"] == item["v"]):
+            row["ticket"] = item["ticket"]
+        rows.append(row)
+    receipts = {}
+    for side in ROLES if role == ASSISTANT else (MAIL,):
+        if panel.visible(batch, side):
+            record = delivery(state, batch, side)
+            if batch.get("card_mode") == "task":
+                cards = []
+                for item in panel.visible(batch, side):
+                    card_record = record.get("cards", {}).get(str(item["q"]), {})
+                    projected = panel.projected(item, side)
+                    expected = digest(panel.task_card(fp, batch, projected, side))
+                    cards.append({"q": item["q"], "message_id": card_record.get("message_id"),
+                                  "pin_state": card_record.get("pin_state"),
+                                  "uncertain": card_record.get("pending", {}).get("attempt"),
+                                  "synced": ("pending" not in card_record and
+                                             card_record.get("published") == expected)})
+                receipts[side] = {"cards": cards,
+                                  "synced": all(c["synced"] for c in cards) if cards else False}
+                continue
+            current = digest(panel.render(fp, batch, side))
+            synced = "pending" not in record and record.get("published") == current
+            if synced and record.get("watch"):
+                # Never use this Home's credentials to inspect the peer's private chat.
+                synced = (observed(channel, record["message_id"], panel.render(fp, batch, role),
+                                   record.get("update_time")) == current) if side == role else None
+            receipts[side] = {
+                "message_id": record.get("message_id"),
+                "uncertain": record.get("pending", {}).get("attempt"),
+                "operation": record.get("pending", {}).get("op"),
+                "synced": synced,
+            }
+    return dict(batch=batch["id"], items=rows, receipts=receipts)
+
+
+def pending_receipts(state, role):
+    entries = []
+    for batch in state["batches"].values():
+        for side, record in batch["delivery"].items():
+            if side != role and role != ASSISTANT:
+                continue
+            if "cards" in record:
+                for q, card_record in record["cards"].items():
+                    pending = card_record.get("pending")
+                    if pending:
+                        entries.append(dict(batch=batch["id"], role=side, q=int(q),
+                                            generation=batch["generation"],
+                                            message_id=card_record.get("message_id"),
+                                            operation=pending["op"], attempt=pending["attempt"]))
+                continue
+            pending = record.get("pending")
+            if pending:
+                entries.append(dict(batch=batch["id"], role=side, generation=batch["generation"],
+                                    message_id=record.get("message_id"), operation=pending["op"],
+                                    attempt=pending["attempt"]))
+    return {"pending": entries}
+
+
+def load_state(path):
+    state = json.loads(path.read_text()) if path.exists() else {
+        "format": 2, "bindings": {}, "generation": 0, "batches": {}, "seen": {},
+        "sources": {}, "homes": {}, "routes": {}, "since": {}, "card_routes": {},
+    }
+    state.setdefault("card_routes", {})
+    for batch in state.get("batches", {}).values():
+        # Existing persisted batches retain their aggregate layout on upgrade.
+        batch.setdefault("card_mode", "summary")
+    if state["format"] == 1:
+        # Old batches have no origin or edit fences. Keep them read-only, even on upgrade.
+        state.update(format=2, bindings={}, sources={}, homes={}, routes={}, since={}, card_routes={})
+        for batch in state["batches"].values():
+            for record in batch["delivery"].values():
+                if record.get("attempt") and not record.get("published"):
+                    record["pending"] = dict(op="legacy", attempt=record["attempt"])
+    require(state["format"] == 2, "状态版本不兼容")
+    return state
+
+
+def execute(channel, action, batch_id=None, data=None):
+    role = channel.role
+    require(role in ROLES)
+    root = channel.root
+    path = root / "panels.json"
+    if action != "enable" and not path.exists():
+        if action == "pending":
+            return {"pending": []}
+        if action in ("progress", "recall") and batch_id is None:
+            return {"result": "unchanged", "cards": []}
+        require(action in ("disable", "check"), "试用未启用")
+        return {"enabled": False}
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    require(not root.is_symlink() and root.stat().st_uid == os.getuid() and
+            not root.stat().st_mode & 0o077, "状态目录必须仅本人可访问")
+    with fp.locked(path):
+        state = load_state(path)
+        bindings = state["bindings"]
+        if action == "pending":
+            return pending_receipts(state, role)
+        if action == "disable":
+            require(role == ASSISTANT)
+            for batch in state["batches"].values():
+                for side, root in batch.get("delivery", {}).items():
+                    if side != role:
+                        continue
+                    for record in root.get("cards", {}).values() if isinstance(root, dict) else ():
+                        mid = record.get("pinned_message_id")
+                        if mid:
+                            pin_state = channel.unpin(mid)
+                            record["pin_state"] = pin_state
+                            if pin_state == "unpinned":
+                                record.pop("pinned_message_id", None)
+            state.update(bindings={}, homes={}, routes={}, since={})
+            save(path, state)
+            return {"enabled": False}
+        if action == "enable":
+            require(role == ASSISTANT or ASSISTANT in bindings, "请先由总助理开启试用")
+            if not bindings:
+                state["generation"] += 1
+                state["scope"] = uuid.uuid4().hex
+            bindings.setdefault(role, channel.binding)
+        if action == "check" and role not in bindings:
+            return {"enabled": False}
+        require(role in bindings, "请先启用本助手")
+        require(bindings[role] == channel.binding, "会话或收件人已变化，先停用旧试用")
+        channel.guard(state, action, data)
+        if action in ("recall",) or (action == "progress" and batch_id is None):
+            moved = []
+            outcomes = []
+            for current in state["batches"].values():
+                if current.get("generation") == state["generation"] and current.get("card_mode") == "task":
+                    outcome = task_recall(path, state, current, channel)
+                    outcomes.append(outcome.get("result"))
+                    moved.extend(outcome.get("cards", []))
+            result = "recalled" if moved else ("debounced" if "debounced" in outcomes else "unchanged")
+            return {"result": result, "cards": moved}
+        if action in ("enable", "check"):
+            if action == "enable":
+                state["since"].setdefault(role, getattr(channel, "since_ms", None) if getattr(channel, "since_ms", None) is not None
+                                          else int(time.time() * 1000))
+                save(path, state)
+            return dict(enabled=True, scope=state["scope"], since_ms=state["since"][role])
+        if action == "capture":
+            require(isinstance(data, dict) and data.get("scope") == state["scope"]
+                    and isinstance(data.get("id"), str) and MESSAGE.fullmatch(data["id"]),
+                    "待核对，缺少本期原消息")
+            at_ms, target, title, question = channel.original(data, state)
+            state["routes"][role] = channel.route
+            origin = state["sources"].get(digest("source", role, data["id"]))
+            result = panel.capture(state, role, data["scope"], data["id"], at_ms, target,
+                                   int(time.time() * 1000), parent_id=data.get("parent_id"),
+                                   root_id=data.get("root_id"))
+            result.update(title=title, question=question)
+            save(path, state)
+            return result
+        if action == "list":
+            return {"batches": [key for key, batch in state["batches"].items()
+                                if batch["generation"] == state["generation"] and panel.visible(batch, role)]}
+        if action in panel.ACTIONS:
+            result = panel.apply(state, role, action, batch_id, data, time.time())
+            if result["result"] == "applied":
+                batch = panel.active(state, result["batch"])
+                for side in ROLES:
+                    if panel.visible(batch, side):
+                        panel.render(fp, batch, side)  # reject oversize projections before commit
+            save(path, state)
+            return result
+        batch = panel.active(state, batch_id)
+        if action == "status":
+            return status(state, batch, channel)
+        if action == "preview":
+            if batch.get("card_mode") == "task":
+                return {"cards": [panel.task_card(fp, batch, panel.projected(item, role), role)
+                                  for item in panel.visible(batch, role)]}
+            return panel.render(fp, batch, role)
+        if action == "verify":
+            if batch.get("card_mode") == "task":
+                return verify_tasks(path, state, batch, channel)
+            return verify(path, state, batch, channel)
+        require(action == "sync")
+        if batch.get("card_mode") == "task":
+            return task_sync(path, state, batch, channel)
+        return sync(path, state, batch, channel)
+
+
+def main():
+    os.umask(0o077)
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
+                                 allow_abbrev=False)
+    where = ap.add_mutually_exclusive_group(required=True)
+    where.add_argument("--live", action="store_true")
+    where.add_argument("--sandbox", type=Path)
+    ap.add_argument("--as", dest="role", choices=ROLES, required=True)
+    ap.add_argument("--since-message", metavar="OM_ID", help="启用时纳管已核实的近 24 小时本人消息")
+    ap.add_argument("--target", metavar="TARGET", help="capture 时显式指定 new 或批次/题号/版本")
+    ap.add_argument("action", choices=GLOBAL + PER_BATCH + tuple(sorted(set(panel.ACTIONS) - {"start"})))
+    ap.add_argument("batch", nargs="?")
+    a = ap.parse_args()
+    require((a.batch is None) == (a.action in GLOBAL) or
+            (a.action == "progress" and a.batch is None), "请核对是否需要批次编号")
+    require(a.target is None or a.action == "capture", "--target 仅用于 capture")
+    data = None
+    recall_progress = a.action == "progress" and a.batch is None
+    if (a.action in panel.ACTIONS and not recall_progress) or a.action == "capture" or (a.live and a.action == "enable" and not a.since_message):
+        no_event_enable = a.live and a.action == "enable" and not a.since_message
+        if not (no_event_enable and sys.stdin.isatty()):
+            raw = sys.stdin.buffer.read(32769)
+            require(len(raw) <= 32768, "输入过长")
+            if raw.strip():
+                data = json.loads(raw)
+            else:
+                require(no_event_enable, "待核对，缺少操作 JSON")
+    if a.target is not None:
+        data = data or {}
+        if "target" in data:
+            require(data["target"] == a.target, "命令行目标与输入目标不一致")
+        data["target"] = a.target
+    channel = Live(a.role, a.since_message) if a.live else Sandbox(a.sandbox, a.role)
+    out = execute(channel, a.action, a.batch, data)
+    print(json.dumps(out, ensure_ascii=False))
+    return 3 if out.get("result") == "held" else 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except Refused as exc:
+        sys.exit(str(exc))
+    except (OSError, ValueError, TypeError, KeyError, sqlite3.Error, AttributeError, RecursionError, subprocess.TimeoutExpired):
+        sys.exit("输入、会话校验或状态异常，已停止。请先查 status 和原私聊")

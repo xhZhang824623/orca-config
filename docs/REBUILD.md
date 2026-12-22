@@ -153,6 +153,26 @@ Orca 的 SQLite 工作记录在快照的 `~/.cache/partner-backup/db/` 里（一
 `git config core.hooksPath .githooks`（换机后在本仓库里跑一次），然后 `bin/card-render --check` 应该全部 ok。进度卡的步骤图标是每个飞书应用各自上传的图片：新机器第一次发卡时自动画好并上传（需要 `python3-pil` 和已恢复的 lark-cli profile）。
 
 
+### 本人双私聊试用
+
+默认关闭。保留同版隔离检出的 `bin/dm-panel`、`lib/dm_panel.py`、原 `bin/feishu-push`、`bin/lark-bot-profiles` 的应用映射和 `lib/partnerlib/`。无需运行 profile 安装脚本。在仓库根用 `/usr/bin/python3 -B tests/automation/test_dm_panel.py` 跑合成回归，再走[沙盒与手动试用步骤](DM_PANEL.md)。示例用到 `jq`。不注册服务、定时任务或回调。
+
+第二轮 live 入口使用 `messages.get`、同聊天号 `chats.get` 和 `lark-cli profile list` 联合核验。单条消息回包缺少 `chat_type` 或 `app_id` 时由聊天详情和 profile 补齐，仍要求内部 `p2p`、`external=false`、本人 `owner_id`、文本未编辑未删除。执行方可属于当前飞书私聊话题，不能用其他 bot 或其他会话。启用既可接收旧五字段事件，也可用 `--since-message om_...` 让程序重新读取并纳管近 24 小时的本人文本消息，消息号未经 API 核实不会改变启用起点。真实演练仍须由总助理在审查后手动执行，工作区内离线测试禁止调用飞书、发卡或 PATCH。
+
+Schema 2.0 卡片读回按 app sender、本人私聊、删除状态、header 摘要和单调 `update_time` 核验，允许 PATCH 后 `updated=true` 的服务端回包。卡片交互只保留 `collapsible_panel` 与受控 `open_url` 跳转，禁止 callback 按钮，因为 Orca 会吞掉未注册的 callback。
+
+旧机先查两侧 `status` 和 `pending`，能读回时由发送方 `verify` 核对原卡，再由总助理停用。旧格式升级时冻结旧批次，停用后的 `pending` 仅用于核对。不要把 `~/.local/state/feishu-push/dm-panel/` 的启用状态带到新机，不重放旧批次。新机分别 `check`，核实当前 Home、既有应用、本人私聊入站事件、按号读回和协调设备资格，经授权再启用。仅接收本期新消息。不能核实时保持关闭，原回复流程照常。
+
+### 方案 B 一事一卡增量
+
+`bin/dm-panel` 与 `lib/dm_panel.py` 通过 `card_mode:"task"` 保留一事一卡路径，旧汇总卡仍以 `summary` 模式运行。任务模式为每题维护独立消息回执和 `card_routes` 历史映射，引用任意旧卡的 `parent_id` 会沿用当前题目版本。`sync` 只 PATCH 当前卡，`recall` 在三分钟内防抖地重发未完结卡并把旧卡缩成指引，完成、失败或停用会取下 Pin。原卡被刷走时使用原消息 reply 发送底部结果卡，旧卡仍保留只读路由。
+
+真实环境的 Pin、reply 和消息列表读取仍需要对应飞书权限，权限不足记录 `unsupported` 并继续交付。所有任务模式回归使用 `Sandbox` 合成传输，未调用真实飞书写接口。
+
+消息读回还区分正文编辑与 reaction 造成的 `updated=true`，live 进程仅在正文 hash 基线或明确 reaction 元数据可核实的情况下接受；无法恢复基线时停在待核对。
+
+复核增量还修正了角色隔离的 Pin 清理、reaction 独立接口核验、同批卡片沉底判断、邮件新版投影、半程 recall/reply 的 verify 安全锁和捕获原文不落盘。`parent_id`/`root_id` 只从真实 `messages.get` 回包取值，外部命令字段不能伪造引用。
+
 ## 设备和现场接力
 
 两台机器都装好 age、age-keygen、Git 和 OpenSSH。选一个已获准存放这些世界的专用同步目录。
