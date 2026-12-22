@@ -187,6 +187,17 @@ class Acceptance(unittest.TestCase):
             self.assertNotIn("private-ref", str(view))
         self.assertRaises(state.Refused, c.queue, "life", "juan")
 
+    def test_metrics(self):
+        with state.Store("company", "ds") as s:
+            x = c.record(s, "layout", "列清依据", "demo", ["ds"], "this", issue="one")
+            c.acknowledge(s, x, "ds", "verified", "已核验第一份", "one")
+        report = c.sweep()
+        self.assertEqual(report["verified"], 1)
+        self.assertEqual(report["recovery_verified"], 0)
+        c.sweep()
+        with state.Store("life", "assistant") as s:
+            self.assertEqual(len(s.find("v14_snapshot")), 1)
+
     def test_late(self):
         b.plan("study", "assistant", "test", "medair", "论文", "w")
         b.guard("test", fault=self.now)

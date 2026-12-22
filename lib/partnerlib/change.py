@@ -298,12 +298,34 @@ def sweep():
     metrics = summary(since=state.now() - 7 * DAY)
     from . import branch
 
-    metrics.update(branch.stats())
+    runs = branch.stats()
+    metrics.update({"recovery_" + key: val for key, val in runs.items()})
+    cutoff = state.now() - 7 * DAY
+    requests = 0
+    delivered = 0
+    for w in sorted(state.WORLDS):
+        with state.Store(w, "v14") as s:
+            requests += len(s.history(action="asked_background", since=cutoff))
+            delivered += s.db.execute(
+                "SELECT count(*) FROM receipts WHERE action='gate' AND state='done' AND updated>=?",
+                (cutoff,),
+            ).fetchone()[0]
+    metrics.update(asked_background=requests, notification_batches=delivered)
     # Only aggregate counts are retained outside the per-world ledgers.
-    stamp = int(state.now() // DAY)
+    from datetime import datetime
+
+    stamp = datetime.fromtimestamp(state.now()).date().toordinal()
     with state.Store("life", "v14") as s:
-        if not s.find("v14_snapshot", day=stamp):
+        # Migrate the first deployment's epoch-day key to a local calendar date in place.
+        current = [
+            item
+            for item in s.find("v14_snapshot")
+            if datetime.fromtimestamp(item["created"]).date().toordinal() == stamp
+        ]
+        if not current:
             s.add("v14_snapshot", "近七天验收统计", "sample", day=stamp, metrics=metrics)
+        elif current[-1].get("metrics") != metrics or current[-1].get("day") != stamp:
+            s.update(current[-1], "refresh", day=stamp, metrics=metrics)
     return metrics
 
 
