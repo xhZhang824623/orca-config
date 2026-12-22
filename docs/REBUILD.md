@@ -245,3 +245,43 @@ Docker 或镜像不可用时使用 bubblewrap，临时家目录，网络隔离�
 在新环境用 `bin/quota-recovery scan` 只读核对原话题、工作区和派工关系。先确认原助手的运行时支持带目标模型的消息，备份 SOUL，执行 `bin/partner-rules apply --dry-run` 核对差异。按批准的版本发布共同规则并检查 `bin/partner-rules check`。
 
 定时服务包括 `model-policy.timer`、`quota-recovery.timer`、`partner-tick.timer` 和 `task-relay.timer`，同时安装各自对应的 service。新环境保持只读，直到确认旧协调端停止并核对未决回执。恢复时一并带回 `~/.local/state/quota-recovery/state.json`。用 `bin/quota-recovery brief` 查看巡检是否按时运行。
+
+### 单模型复核
+
+只迁移世界库和原回执。工单仍由原协调者按 [V14](V14.md) 核实本人原话、范围、最新要求、隐私和每一路派工。所有命令都只登记或核验证据，只有定时跟进会唤醒原协调对话。不得凭 CLI 身份参数推定本人授权。本人审批、发布、合并和发送限制保持原样。
+
+#### 先用授权演练核实证据来源
+
+以下是代码要求的证据格式。**仅通过合成样本验证，尚未确认本地 Orca 提供这些字段或操作。** 重建时用脱敏演练核实字段来源、单位、实际执行者与调度回执。未能映射真实来源时保持例外关闭，不手工补数据库、不用助手自述或启动配置填空。已授权的开发、测试、修复继续，正式分工保留。
+
+- 只读核对 orchestration 库的 dispatch_contexts、worker_dispatches、tasks、runs，task_id 可在前两表之一。通过派工和任务唯一确定执行会话及原协调对话，后者须对应本领域助手的本地目录。执行记录取本地 session 的 lastTurn 与 journal_items 中唯一匹配的完成轮次，毫秒时间。轮次 `body.execution` 要有实际 provider、model、profileId，工作任务还要有派工 dispatchId 及规范 workspaceId。入口和运行记录不能冲突，路径别名不当作独立工作区。
+- 本实现限本机默认额度池。Claude 取 model-policy 默认总周用量，必须有有效过期时间、近期读数及策略记录。只有实际已用 100% 才能排除，95% 或预测用尽都不行。Gemini 要求新鲜 `agy usage` 成功返回五小时和周两窗，其中至少一窗为零，并有同池最新结构化限额失败。限额事件须归属同一可见完成轮次的 session、epoch、turn，不能只按毫秒时间匹配。Codex 不读余额，仅用同池最近成功或结构化 usageLimitReached。近期记录取原协调者或同域绑定分支，窗口 600 秒，其他池、超时、过期、缺失等均不能作耗尽凭据。
+- 工具证据要求同 session、epoch、turn 的 tool-call、tool-result，按 observedAt 排序。调用 body 含 name、arguments、callId。成功结果带同 callId、非空 executionId、零 exitCode、outcome、原始 output。复测用 retest，参数为 artifact 和 counterexample，结果为 observed。其余操作均需带本版 scope（order_id、input_rev、artifact、digest），另加下表的参数。执行编号不得在同世界复用。实际工具结果必须与该轮独立一行 JSON 中的 observation 一致。表中名称描述核验协议，不是可以凭空调用的平台工具。
+
+|操作|额外参数|结果|登记命令|
+|---|---|---|---|
+|rollback-drill|decision、rollback|restored|trial 的 --rollback-proof 填演练任务号|
+|trial-run|decision、op_id、epoch|exercised|trial-run --task 实际试用任务|
+|trial-stop|decision、op_id、epoch、run_id、run_epoch、run_turn、impact、rollback|restored|trial-stop --impact 影响核实结果 --task 停试回退任务|
+|trial-unused|decision、op_id、epoch、impact|not_started|trial-unused --impact 影响核实结果 --task 未启动核实任务|
+|acceptance|line|passed|evidence --line 序号 --source 实测结果 --task 验收任务|
+
+#### 工单与复核顺序
+
+以下命令省略前缀 `bin/partner work` 和每单参数 `工单号 --world 所属世界`。每个动作按 `--help` 传参，变更时带上最新 `--rev`。每一路由原助手在同世界登记与绑定 branch，输出行按原文放入 progress 或 done 的 --note。
+
+1. 本人确认时用 `clarify --confirmed-by neal --quote '本人原话' --risk low|medium|high`，明确要求异模型时追加 `--require-cross`。原 `start` 始终指定另一厂商作正式审查方。风险未知不能先试。交接时 --commit 用产物提交号或摘要（7 至 64 位小写十六进制），作者完成轮次输出与 branch done 一致且含该摘要。提交审查前后分别 handoff。
+2. 多模型可用优先正式独立审查。只剩作者模型可用，`blind --owner 负责人 --author-task 作者任务` 核实授权范围内的记录。执行 `show --json`，只传 packet 字符串给同模型全新会话及独立工作区。输入只含固定指令、需求、验收标准和产物，核实内容与工作区没有作者结论。没有可信封装边界时拒绝任何额外前后缀。
+3. 复核人首轮先单独输出反例原文，执行复测，再单独输出含 counterexample、retest 的 JSON。保存 branch progress 后执行 `retest --task 复核任务`。随后才传入作者结论原文，后一轮单独输出 comparison、verdict，登记 branch done 和 `compare --task 复核任务`。以输出事件时间核实先后，失败返工，超限等本人。旧路须有 stopped 停止证据，或已确认 done 的对照输入顺序无效，才可另开新会话和新工作区复测。已有有效结论必须先处置，不能跳过 compare 换人。
+4. 同模型复核通过保留 review 和待补审记录。仅在本人已授权的低风险、可立即回退的内部试用，按原决定用 `decide record --kind internal_trial --what '工单号@输入版号 产物摘要'` 登记，选项为「允许低风险、可立即回退的内部试用」。`decide choose --by neal` 只记已核实的本人选择。本人选择后在独立工作区对这一决定演练回退。执行 `trial --decision 决定号 --quote '授权原话' --rollback '立即回退步骤' --rollback-proof 演练任务号` 再核额度，trial_state 为 eligible。决定随资格登记一次性消费，撤回、暂停、失效、核实未启动和结束后均不可重用。新决定须在上轮处置完后重新演练。实际执行后另记 trial-run 才为 running。不得把资格当试用、把试用当验收。
+5. 本人撤回用 `revoke-trial --confirmed-by neal --quote '原话'`。替换原决定、暂停、取消、父事项停止、返工、正式失败或决定 outcome 为 bad 时，原负责人立即停试，核对影响、按原授权回退，已启动用 trial-stop 登记实际结果，未启动用 trial-unused 核实。bad 表示不良结果，需要暂停核查，不推定本人撤权。工单读取、修改和定时跟进复核外部状态。stop_required 不自动恢复，取消后仍能登记处置。last_same 仅为历史。正常试用也要核实结束后再关闭。
+6. `partner-tick` 每五分钟在可写端运行 `work follow-up`。follow_up 只列投递回执。仅明确拒绝后可重试或切换渠道，未知时保留阻塞。原协调者先核实最新要求、执行权和回执，不盲目重派。启动后 `track --task 补审任务` 绑定受理，tracking 区分 delivered、accepted、progress、awaiting_review、completed、blocked。进展用含 artifact 和 finding 的实际输出与 branch progress。受理无进展、租约变化、失败回执或未登记结论都要核实。连续 600 秒没有任务、协调轮次失败、已接手任务超时或执行异常时，限一次独立的核查提醒。已受理不重发原请求。此后仍逐轮核对和提示阻塞。接收端必须重读并核对版本，最后本地检查与远程收件无法原子提交。
+7. 正式审查用 show 的 formal_packet 作为任务输入，实际输出含 artifact、reason、verdict 的 JSON，登记 branch done。执行 `review --by 指定审查方 --task 审查任务 --reason '原文理由' --verdict pass|fail`。高风险通过另需 --second-task，两个家族、两个会话和两个隔离工作区。高风险、明确异模型、已走过同模型的工单即使当前无 same 也要实际任务，此时另传 --owner、--author-task。其他普通工单仍按原命令。本人拍板后 deliver，按项 evidence，再 verify、close。严格审查工单逐项核实执行回执。
+8. 审查、交付、验收均核同一工单、输入版本、摘要和需求范围。换产物按本人要求 `rework --confirmed-by neal --quote '原话'` 后重新交接提审。supersede 使旧审查和交付失效。缺少绑定信息的旧通过记录不能自动放行新版，重新审查。重建先跑 `python3 tests/automation/test_partner_single_review.py`，再检查 `bin/partner-tick list` 的 cross-review 注册项，不运行真实定时任务试探。仅按批准范围逐个预览和检查 Neal 的六个助手，不改其他所有者。
+
+#### 试用、否决与投递恢复
+
+- 从 `show --json` 读取 trial_state 的 decision、op_id 和 epoch。epoch 是该工单取得资格时的修订号，另存的 run.epoch 和 run.turn_id 属于实际执行会话。停试参数 run_id、run_epoch、run_turn 分别取 run.execution.execution_id、run.epoch、run.turn_id。停试调用须晚于运行完成和最近一次停试要求。中断后已运行却未登记，可在 trial-stop 加 `--run-task 实际运行任务` 同时核实两份回执，直接记 stopped。trial-unused 只记 not_started，要求真实的未运行核实结果，发现同操作号运行调用时拒绝。缺原轮次的旧记录由原负责人核实，不自动结清。
+- 从已绑定会话的 `journal_items` 核对本版可见的已完成轮次。同模型对照须在独立复测登记后收到作者结论原文，正式审查须由本版 formal_packet 开局。即使未登记 branch done、已停止分支或出现后续轮次，发现有效 fail 仍先冻结本版并要求停试。已形成有效结论的分支不得换人跳过。正式 pass 待登记期间也不能取得或启动试用。日志只用于拦截，仍须按原流程登记正式结论。
+- 正式登记或 supersede 换版清掉旧版 pending_formal。已有否决继续保留，原负责人核对否决和处置，按本人原话 `rework --confirmed-by neal --quote '原话'`，交接新摘要、提审并重新独立复核。登记失败已自动转返工时同样需记录处置。否决原摘要不得重复提审。证据不可读时先核实，不能靠换人、调换登记顺序或跨版本继续。
+- 对本单的 same.op、alternate_op 或 reminder 执行 `wake-status --op 操作号 --json`，仅核对本地投递状态、尝试次数和平台回执。原协调者核对同号、原派工、租约和实际执行，禁止盲重派。先持久化 intent 和 attempt，再请求。无回执、pending、无效响应、断连、冲突或状态未知均保持锁定，所有渠道暂停。accepted 只证明受理。仅明确拒绝才释放。回执缺少 attempt 标识时，重试后的未知状态不能用旧拒绝解除。须先核实平台状态枚举、拒绝终态和幂等语义，无法核实时保持阻塞，不手改状态或靠超时放行。

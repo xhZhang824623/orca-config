@@ -28,6 +28,7 @@ JOBS = [        # name, minutes between good runs, Chinese name, command
     ("gate", 5, "空档交接", ["gate", "release"]),
     ("start", 30, "最晚开工提醒", ["start", "check"]),
     ("job", 5, "事项跟进", ["job", "check"]),
+    ("cross-review", 5, "异模型补审", ["work", "follow-up"]),
     ("cards", 5, "固定卡片", ["day", "cards"]),
     ("beat", 5, "外部心跳", ["beat", "ping"]),
 ]

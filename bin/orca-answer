@@ -166,14 +166,16 @@ def send_params(session, text, op, target=None, expected=None):
             **fields}
 
 
-def say(session, text, op=None, *, target=None, expected=None):
+def say(session, text, op=None, *, target=None, expected=None, still_valid=None):
     """Put one message in an Orca chat; it wakes the chat. True = Orca took it, False = refused, None = unknown.
     Works from a systemd service: `orca orchestration send` does not (it needs a calling terminal, and its status
     messages never wake a bot; found 2026-12-21 after every hand-over since 12-18 had been refused).
-    The same op is never delivered twice, so an unknown result can be checked with said()."""
+    For a supervised wake, reconcile an uncertain result by the exact operation with send_status()."""
     op = op or new_op()
     for attempt in (1, 2):
         try:
+            if still_valid is not None and not still_valid():
+                return None
             r = subprocess.run([str(HERE / "orca-rpc"), "agentSession.send",
                                 json.dumps(send_params(session, text, op, target, expected), ensure_ascii=False)],
                                capture_output=True, text=True, timeout=60)
@@ -182,11 +184,25 @@ def say(session, text, op=None, *, target=None, expected=None):
             return None
         except (OSError, sqlite3.Error, SystemExit) as e:
             print(f"send to {session} failed: {e}", file=sys.stderr)
-            return False
+            return None if still_valid is not None else False
         try:
             res = json.loads(r.stdout) if r.returncode == 0 else {}
         except ValueError:
             res = {}
+        if still_valid is not None:
+            # A supervised wake must survive an accepted request followed by a broken reply.
+            if not isinstance(res, dict) or res.get("ok") is not True or not isinstance(res.get("result"), dict):
+                return None
+            reply = res["result"]
+            statuses = {item["status"] for item in (res, reply) if isinstance(item.get("status"), str)}
+            if any("status" in item and not isinstance(item["status"], str) for item in (res, reply)):
+                return None
+            if reply.get("ok") is True and not reply.get("refusal") and statuses <= {"accepted"}:
+                return True
+            if (reply.get("ok") is False and isinstance(reply.get("refusal"), dict)
+                    and reply["refusal"] and statuses <= {"refused", "rejected"}):
+                return False
+            return None
         inner = res.get("result") if isinstance(res.get("result"), dict) else {}
         if res.get("ok") and inner.get("ok"):
             return True
@@ -195,6 +211,19 @@ def say(session, text, op=None, *, target=None, expected=None):
             continue  # the chat was (re)started between reading the fence and sending
         print(f"send to {session} refused: {why[:300]}", file=sys.stderr)
         return False
+
+
+def send_status(op):
+    """Read one operation only. Absence, conflicting rows and unreadable records are inconclusive."""
+    try:
+        with db() as c:
+            rows = c.execute("SELECT status FROM agent_session_command_receipts WHERE operation_id=? "
+                             "AND method='agentSession.send'", (op,)).fetchall()
+        if len(rows) == 1 and rows[0][0] in ("accepted", "refused", "rejected", "pending"):
+            return rows[0][0]
+    except (sqlite3.Error, OSError):
+        pass
+    return "unknown"
 
 
 def said(op):

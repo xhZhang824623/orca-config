@@ -171,8 +171,12 @@ with state.Store("company") as s:
 check("no obsolete citations or duplicate replacement", refuses(new + cite) and refuses(commitment)
       and refuses(replace + replacement))
 check("verified order must be checked against new inputs", blocked("close") and blocked("verify")
-      and edit("show")["input_rev"] == 2 and "复核" in work.turn_items("company")[0]["why"])
+      and edit("show")["input_rev"] == 2 and any(x["id"] == oid and "复核" in x["why"] for x in work.turn_items("company")))
 prove()
+check("new evidence cannot replace new review", blocked("verify") and blocked("deliver", confirm))
+edit("handoff", handoff)
+edit("review", review)
+edit("deliver", confirm)
 check("fresh evidence permits verification", not edit("verify").get("needs_recheck"))
 
 # Walk every branch from a real draft, including the return from rework.

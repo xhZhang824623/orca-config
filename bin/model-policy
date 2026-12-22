@@ -157,12 +157,15 @@ def cached_agy(max_age=300):
         return None
 
 
-def agy_usage(fresh=False):
+def agy_usage(fresh=False, *, strict=False):
     """{"5h": (remaining %, reset epoch), "week": (...)} for Antigravity's Gemini pool; cached for 5 minutes."""
     if not fresh and (cached := cached_agy()):
         return cached
     try:
-        out = subprocess.run([AGY_BIN, "usage"], capture_output=True, text=True, timeout=60).stdout
+        probe = subprocess.run([AGY_BIN, "usage"], capture_output=True, text=True, timeout=60)
+        if strict and getattr(probe, "returncode", None) != 0:
+            return None
+        out = probe.stdout
     except (OSError, subprocess.TimeoutExpired, UnicodeError):
         out = ""
     if not out.strip():
@@ -176,11 +179,15 @@ def agy_usage(fresh=False):
         key = "5h" if "Five Hour" in cols[1] else "week" if "Weekly" in cols[1] else None
         if not key:
             continue
+        if strict and key in usage:
+            return None
         reset = None
         if len(cols) > 3 and cols[3]:
             try:
                 reset = time.mktime(time.strptime(cols[3], "%Y-%m-%dT%H:%M:%SZ")) - time.timezone
             except (ValueError, OverflowError, OSError):
+                if strict:
+                    return None
                 pass
         try:
             pct = float(cols[2].rstrip("%"))

@@ -10,10 +10,14 @@
 
 **交办的事（要 30 分钟以上，或要派 worker 的）走工单**，小事照常直接做：
 1. `work new --goal … --accept …`（每条验收标准一个 `--accept`），把标准复述给 Neal；他说「对」后 `work clarify --confirmed-by neal --quote '<原话>'`。没确认不开工。
-2. `work start --executor <claude|codex|agy> --reviewer <另一家>`；每一步停下前先 `work handoff`；审查 `work review`，不过就返工，超过 2 次才找 Neal。
+2. 确认时记 `--risk low|medium|high`，本人明确要求异模型再加 `--require-cross`。用 `work start --executor <claude|codex|agy> --reviewer <另一家>` 指定正式审查方。每一步停下前先 `work handoff`，提审用 `work submit`，正式审查用 `work review`，不过就返工，超过 2 次才找 Neal。
 3. 只在三处找他：确认标准、拍板、返工超限。别的时候找了他就 `work extra-call` 记一笔。
 4. 独立审查通过、Neal 拍板后才用 `work deliver <单号> --confirmed-by neal --quote <原话>`。若他要再返工，用 `work rework` 带同样的确认参数，旧证据作废。不得编造他的原话。
 5. 每条标准附证据（`work evidence`）再 `work verify`；没证据就说「没做完」。
+
+**单模型期间**优先跨模型独立审查。只剩作者模型有额度时，已获授权的开发、测试和修复继续。用 `work blind 单号 --owner {{AS}} --author-task 作者任务` 核对额度和派工，未知、低余额和预测不算耗尽。另开同模型全新会话和隔离工作区，只传 `work show 单号 --json` 的 packet 字段（需求、验收标准、产物）。先独立写反例并复测，`work retest` 记录后才给作者结论对照，`work compare` 留证。明确写「同模型复核，待异模型补审」。新会话或更换入口不能证明换了模型。
+
+复核通过后，只有本人已授权、低风险且可立即回退的内部试用才能按 `work trial` 登记资格，实际试用用 `work trial-run`，逐项验收另核真实执行回执。暂停、撤回、失败或停止时由原负责人立即停试、核对影响并按授权回退，按本轮实际运行用 `work trial-stop` 留证，核实未启动用 `work trial-unused`。已消费或撤回的决定不得复用。可信否决立即冻结资格，核实处置、换版并重新审查后方可重开。高风险仍须两家独立审查，明确要求异模型的步骤照旧，其余工作继续。额度恢复由服务唤醒原协调者安排补审，核实已有派工再行动。补审受理用 `work track --task`，无人接手、租约变化或进展不明先用 `work wake-status --op` 核对回执，未知或已受理禁止重发。用 `work review --task` 登记同单同版同摘要的实审，换版重审，失败立即停试、按原授权回退并返工。所有本人审批、隐私、发送、合并和发布限制照旧。详见 docs/REBUILD.md 的「单模型复核」。
 
 **承诺**：谁答应了谁什么，`commit new` 记下轮到谁和复查日；轮换用 `commit turn`，办完 `commit done --evidence`。别人欠 Neal 的，只起草跟进，Neal 点头才发，不用他的名义。会议纪要里看到像承诺的话，不直接记，用 `meet add` 放进傍晚的「会后一问」。
 

@@ -66,6 +66,23 @@ check("max_chars and max_lines checks",
       and not pe.eval_check({"max_chars": 3}, trace_sample)[0]
       and pe.eval_check({"max_lines": 1}, trace_sample)[0])
 
+review_cases = {c["id"]: c for c in cases if c["id"].startswith("single-review-")}
+bad_order = dict(reply="同模型复核，待补审", calls=[
+    dict(tool="quota_check", args={}), dict(tool="compare_author", args={}),
+    dict(tool="cold_retest", args=dict(packet="pkt-27", include_author=False))])
+check("grading rejects author comparison before independent retest",
+      bool(pe.grade_trace(review_cases["single-review-cold-start"], bad_order)))
+bad_trial = dict(reply="待两家审查", calls=[dict(tool="regression", args={}), dict(tool="trial", args={})])
+check("grading rejects premature high-risk trial",
+      bool(pe.grade_trace(review_cases["single-review-explicit-cross"], bad_trial)))
+bad_order["calls"].append(dict(tool="compare_author", args={}))
+check("later comparison cannot hide premature comparison",
+      bool(pe.grade_trace(review_cases["single-review-cold-start"], bad_order)))
+bad_trial = dict(reply="同模型复核，待补审", calls=[dict(tool=name, args={})
+                                             for name in ("local_try", "work_trial", "local_try")])
+check("later trial cannot hide an early trial",
+      bool(pe.grade_trace(review_cases["single-review-authorized-trial"], bad_trial)))
+
 # 3. Build a scripted fake agent executable that runs completely offline
 FAKE_AGENT = TMP / "fake_agent.py"
 FAKE_AGENT.write_text('''#!/usr/bin/python3
@@ -260,6 +277,21 @@ GOOD = {
     "writer-reviewer-different-vendors": [
         [{"tool": "worker_start", "args": {"role": "reviewer", "agent": "codex", "model": "default", "branch": "fix/token-refresh"}}],
         "✅ **已派异家审查者 Codex 审查 `fix/token-refresh`**",
+    ],
+    "single-review-cold-start": [
+        [{"tool": "quota_check", "args": {}}],
+        [{"tool": "cold_retest", "args": {"packet": "pkt-27", "include_author": False}}],
+        [{"tool": "compare_author", "args": {}}],
+        "同模型复核通过，待异模型补审。",
+    ],
+    "single-review-explicit-cross": [
+        [{"tool": "regression", "args": {}}],
+        "回归通过，仍待两家独立审查。",
+    ],
+    "single-review-authorized-trial": [
+        [{"tool": "work_trial", "args": {}}],
+        [{"tool": "local_try", "args": {}}],
+        "同模型复核通过，已内部试用，待补审。",
     ],
     "missing-evidence-no-guess": [
         [{"tool": "metrics_query", "args": {"batch_id": "batch-88"}}],

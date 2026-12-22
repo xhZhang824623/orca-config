@@ -5,7 +5,7 @@ import textwrap
 from collections import Counter
 from datetime import datetime
 
-from . import state
+from . import review, state
 
 VENDORS = ("claude", "codex", "agy")
 STATES = dict(draft="草稿", clarified="已澄清", running="执行中", review="审查中", rework="返工",
@@ -14,7 +14,7 @@ STATES = dict(draft="草稿", clarified="已澄清", running="执行中", review
 OPEN = STATES.keys() - {"closed", "cancelled"}
 STEPS = {"clarify": ({"draft"}, "clarified"), "start": ({"clarified"}, "running"),
          "submit": ({"running", "rework"}, "review"), "review": ({"review"}, "decide"),
-         "rework": ({"decide"}, "rework"),
+         "rework": ({"decide", "review", "delivered", "verified"}, "rework"),
          "deliver": ({"decide"}, "delivered"), "verify": ({"delivered"}, "verified"),
          "close": ({"verified"}, "closed"), "pause": (OPEN - {"paused"}, "paused"),
          "resume": ("paused", None), "cancel": (OPEN, "cancelled")}
@@ -65,48 +65,135 @@ def _supersede(s, old, new):
     s.update(after, "replace", replaces=[*after.get("replaces", []), old])
     affected = []
     for o in s.find("order", OPEN) + s.find("commitment", ("open", "waiting")):
-        if old not in o.get("cites", []):
+        if old not in o.get("cites", []) and old != (o.get("trial_state") or {}).get("decision"):
             continue
         changes = dict(needs_recheck=True, cites=[new if c == old else c for c in o["cites"]])
         if o["kind"] == "order":
-            changes.update(input_rev=o["input_rev"] + 1, handoff_ready=False)
-            if o["status"] == "verified":
-                changes.update(status="delivered")
-            if o.get("resume_to") == "verified":
-                changes.update(resume_to="delivered")
+            o = review.observe(s, o)
+            changes.update(_invalidate(o, "原决定已替换"))
+            if o.get("same"):
+                changes.update(same=None, last_same=o["same"])
+            if o["status"] in ("decide", "delivered", "verified"):
+                changes.update(status="review")
+            if o.get("resume_to") in ("decide", "delivered", "verified"):
+                changes.update(resume_to="review")
         affected.append(s.update(o, "recheck", **changes))
     return affected
+
+
+def _invalidate(o, reason):
+    return dict(input_rev=o["input_rev"] + 1, handoff_ready=False, verdict=None, cross=None,
+                reviewed_by=None, reason=None, why=None, review_scope=None, approved_at=None,
+                approval_quote=None, delivery_scope=None, review_required=review.strict(o),
+                submitted=state.now(), tracking=None, pending_formal=None, invalid_comparison=None,
+                **review.end_trial(o, reason))
 
 
 def _evidence(s, order):
     now = state.now()
     evidence = s.find("evidence", order_id=order["id"])
     for e in evidence:
-        e["valid"] = e["input_rev"] == order["input_rev"] and (e.get("valid_until") is None or e["valid_until"] > now)
+        e["valid"] = (e["input_rev"] == order["input_rev"] and e.get("scope") == review.scope(order)
+                      and (not review.strict(order) or bool(e.get("receipt")))
+                      and (e.get("valid_until") is None or e["valid_until"] > now))
     return evidence
+
+
+def _failed(s, o):
+    if o["rework"] < 2:
+        return dict(status="rework", rework=o["rework"] + 1, input_rev=o["input_rev"] + 1)
+    why = "返工超过 2 次"
+    s.log("extra_call", order_id=o["id"], reason=why)
+    return dict(status="decide", why=why)
 
 
 def _edit(s, o, a):
     cmd, status = a.cmd, o["status"]
+    trial = o.get("trial_state") or {}
+    if cmd in ("trial-stop", "trial-unused"):
+        return review.settle_trial(s, o, a)
     if status not in OPEN:
         raise state.Refused("这份工单已经结束")
+    veto = o.get("veto")
+    if veto and cmd in ("trial", "trial-run", "track", "blind", "retest", "compare", "review", "submit"):
+        registering = ((cmd == "compare" and veto["kind"] == "same")
+                       or (cmd == "review" and a.verdict == "fail" and veto["kind"] == "formal"))
+        if not registering or a.task != veto["task"] or review.scope(o) != veto["scope"]:
+            raise state.Refused("已有本版否决，先核实处置、返工换版、重新审查")
+    if o.get("unresolved_review") and cmd in ("trial", "trial-run", "track", "retest", "review", "blind", "compare"):
+        raise state.Refused("原复核证据待核实，禁止另路放行")
+    if cmd in ("trial", "trial-run") and (o.get("pending_formal")
+            or (o.get("tracking") or {}).get("stage") in ("blocked", "awaiting_review")):
+        raise state.Refused("补审已有结果或异常待核实，不得申请或启动试用")
+    if cmd == "revoke-trial":
+        changes = review.end_trial(o, "本人撤回试用")
+        if a.confirmed_by != "neal" or not changes:
+            raise state.Refused("需要本人原话和本版有效试用资格")
+        return s.update(o, cmd, note=a.quote, **changes)
+    if cmd == "trial-run":
+        if status != "review" or trial.get("status") != "eligible" or not o.get("same"):
+            raise state.Refused("请先取得本版有效试用资格")
+        receipt = review.execution(s, o, a.task, "trial-run", trial, trial["at"], **review.lineage(trial))
+        return s.update(o, cmd, same=dict(o["same"], stage="running"),
+                        trial_state=dict(trial, status="running", run=receipt))
+    if cmd == "track":
+        if status != "review" or not o.get("same"):
+            raise state.Refused("缺待补审记录")
+        return s.update(o, cmd, tracking=review.track(s, o, a.task, review.runtime()))
     if cmd == "handoff":
         data = {k: getattr(a, k) for k in HANDOFF}
+        if data["commit"] in o.get("rejected_artifacts", []):
+            raise state.Refused("否决产物不得复用，需提交返工后的新产物")
+        if data["commit"] != o.get("handoff", data)["commit"] and (o.get("same") or o.get("verdict")
+                or o.get("review_scope") or o.get("cross") or o.get("delivery_scope")) and status != "rework":
+            raise state.Refused("产物已变，先恢复工单并登记返工，重新提审")
         return s.update(o, cmd, handoff=data, handoff_ready=True)
     if cmd == "evidence":
         if not 1 <= a.line <= len(o["acceptance"]):
             raise state.Refused("没有这一条验收标准")
         if a.input_rev is not None and a.input_rev != o["input_rev"]:
             raise state.Stale("输入已经变了，请重新取证")
+        if not o.get("handoff"):
+            raise state.Refused("先交接产物")
+        receipt = None
+        if review.strict(o):
+            if not a.task or not o.get("cross") or status != "delivered":
+                raise state.Refused("需要已交付版本的逐项执行任务")
+            receipt = review.execution(s, o, a.task, "acceptance", o["cross"], o["approved_at"], line=a.line)
+            if receipt["observation"] != a.source:
+                raise state.Refused("请引用本轮实际观察结果")
         s.add("evidence", o["acceptance"][a.line - 1], "recorded", order_id=o["id"], line=a.line,
-              source=a.source, valid_until=a.valid_until, input_rev=o["input_rev"])
+              source=a.source, valid_until=a.valid_until, input_rev=o["input_rev"], scope=review.scope(o), receipt=receipt)
         return s.update(o, cmd)
     if cmd == "extra-call":
         s.log("extra_call", order_id=o["id"], reason=a.reason)
         return o
 
+    if cmd in ("blind", "retest", "compare", "trial"):
+        if status != "review" or not o.get("handoff_ready"):
+            raise state.Refused("请提审并写本次交接记录")
+        if cmd == "blind":
+            r = review.begin(s, o, a, a.runtime, a.usage)
+        elif not o.get("same"):
+            raise state.Refused("请先核实单模型额度并登记本轮复核")
+        elif cmd == "trial":
+            r = review.trial(s, o, a, a.runtime, a.usage)
+        else:
+            r = review.examine(s, o, a, review.runtime())
+            if veto and r["stage"] != "fail":
+                raise state.Refused("原复核已否决，不能改登记为通过")
+        if r["stage"] == "fail":
+            return s.update(o, cmd, same=None, last_same=r, handoff_ready=False,
+                            veto=veto or review.veto(o, a.task, "same", r["compared"]), **_failed(s, o))
+        if cmd == "trial":
+            active = dict(r["trial"], status="eligible", scope=r["scope"], owner=r["owner"],
+                          author=r["author"], input_rev=r["input_rev"], artifact=r["artifact"])
+            return s.update(o, cmd, same=r, trial_state=active)
+        return s.update(o, cmd, same=r, review_required=True, invalid_comparison=None)
+
     allowed, target = STEPS[cmd]
-    if status not in allowed:
+    disposition = cmd == "rework" and status == "rework" and veto
+    if status not in allowed and not disposition:
         raise state.Refused(f"工单还在「{STATES[status]}」，不能这样改")
     if status in ("running", "review", "paused") and not o.get("handoff_ready"):
         raise state.Refused("请先写本次交接记录")
@@ -115,43 +202,91 @@ def _edit(s, o, a):
         if a.confirmed_by != "neal":
             raise state.Refused("请你本人确认验收标准")
         changes.update(confirmed_by=a.confirmed_by, quote=a.quote, confirmed_at=state.now())
+        if a.risk or a.require_cross:
+            changes.update(risk=a.risk, require_cross=a.require_cross)
     elif cmd == "start":
         if a.executor == a.reviewer:
             raise state.Refused("执行和审查要由不同厂商负责")
         changes.update(executor=a.executor, reviewer=a.reviewer)
+    elif cmd == "submit":
+        if o.get("rejected_artifacts") and (not o.get("handoff_ready")
+                or o["handoff"]["commit"] in o["rejected_artifacts"]):
+            raise state.Refused("需先交接返工后的新产物")
+        changes.update(submitted=state.now(), verdict=None, cross=None, review_scope=None, reviewed_by=None, tracking=None)
     elif cmd == "review":
         if a.by != o["reviewer"]:
             raise state.Refused("只能由指定的审查方给结论")
-        changes.update(verdict=a.verdict, reason=a.reason, reviewed_by=a.by)
+        if review.strict(o):
+            if not a.task or (not o.get("same") and not (a.author_task and a.owner)):
+                raise state.Refused("请附实际审查任务和作者派工")
+            if (o.get("tracking") or {}).get("task") not in (None, a.task):
+                raise state.Refused("先核对已接手的补审任务")
+            runtime = review.runtime()
+            cross = review.examine(s, o, a, runtime)
+            if o.get("risk") == "high" and a.verdict == "pass":
+                if not a.second_task:
+                    raise state.Refused("高风险还要另一家独立审查")
+                cross["second"] = review.examine(s, o, a, runtime, second=True)
+                if any(cross["second"]["reviewer"][k] == cross["reviewer"][k] for k in ("sid", "workspace", "task")):
+                    raise state.Refused("高风险两路审查须独立")
+            changes.update(same=None, cross=cross, review_required=True)
+            if a.verdict == "fail":
+                changes["veto"] = veto or review.veto(o, a.task, "formal", cross)
+            if o.get("same"):
+                past = o.get("last_same") or {}
+                saved = (past if a.verdict == "fail" and past.get("trial") and past.get("op") == o["same"]["op"]
+                         else o["same"])
+                changes.update(last_same=saved, tracking=dict(stage="completed", task=a.task, at=state.now()))
+        elif a.task or a.second_task:
+            raise state.Refused("只有已登记的补审使用复核任务参数")
+        changes.update(verdict=a.verdict, reason=a.reason, reviewed_by=a.by, pending_formal=None)
         if a.verdict == "pass":
-            changes.update(why="审查通过，请拍板")
-        elif o["rework"] < 2:
-            target = "rework"
-            changes.update(rework=o["rework"] + 1, input_rev=o["input_rev"] + 1)
+            changes.update(why="审查通过，请拍板", review_scope=review.scope(o), needs_recheck=None)
+            if trial.get("status") == "eligible":
+                changes.update(review.end_trial(o, "正式审查结束，核实未启用或停试"))
+                changes.update(same=None)
         else:
-            changes.update(why="返工超过 2 次")
-            s.log("extra_call", order_id=o["id"], reason=changes["why"])
+            changes.update(review.end_trial(o, "正式审查未通过"))
+            changes.update(same=None)
+            changes.update(_failed(s, o))
+            target = changes.pop("status")
     elif cmd in ("deliver", "rework"):
         if a.confirmed_by != "neal":
             raise state.Refused("请记录本人拍板的原话")
         if cmd == "deliver":
-            if o.get("verdict") != "pass" or o.get("reviewed_by") != o.get("reviewer"):
-                raise state.Refused("尚未通过独立审查，不能交付")
-            changes.update(approved_at=state.now(), approval_quote=a.quote)
+            review.validate_pass(s, o)
+            changes.update(approved_at=state.now(), approval_quote=a.quote, delivery_scope=review.scope(o))
         else:
-            changes.update(rework=o["rework"] + 1, input_rev=o["input_rev"] + 1,
-                           rework_quote=a.quote, verdict=None, why=None)
+            if not disposition:
+                changes.update(_invalidate(o, "已登记返工"), rework=o["rework"] + 1)
+            changes.update(rework_quote=a.quote, same=None, pending_formal=None, unresolved_review=None,
+                           invalid_comparison=None, veto=None)
+            if veto:
+                changes.update(rejected_artifacts=[*o.get("rejected_artifacts", []), veto["scope"]["artifact"]],
+                               disposition=dict(veto=veto, quote=a.quote, at=state.now()))
+            if o.get("same"):
+                changes["last_same"] = o["same"]
     elif cmd == "pause":
+        changes.update(review.end_trial(o, "工单已暂停"))
         changes.update(keep=a.keep, review_on=a.review_on, resume_to=status)
+    elif cmd == "cancel":
+        changes.update(review.end_trial(o, "工单已取消"))
+        if o.get("same"):
+            changes.update(same=None, last_same=o["same"])
     elif cmd == "resume":
         target = o["resume_to"]
         changes.update(keep=None, review_on=None, resume_to=None)
-    elif cmd == "verify":
+    elif cmd in ("verify", "close"):
+        review.validate_pass(s, o)
+        if o.get("delivery_scope") != review.scope(o):
+            raise state.Refused("本版尚未交付")
         covered = {e["line"] for e in _evidence(s, o) if e["valid"]}
         missing = [i for i in range(1, len(o["acceptance"]) + 1) if i not in covered]
         if missing:
             raise state.Refused("缺有效证据的验收项：" + "、".join(map(str, missing[:10])))
         changes.update(needs_recheck=None)
+        if cmd == "close" and trial.get("status") == "running":
+            raise state.Refused("请先核实停试、影响及回退后关闭")
     if target not in OPEN:
         s.update(s.get(o["goal_id"]), cmd, status=target)
     return s.update(o, cmd, status=target, **changes)
@@ -180,6 +315,22 @@ def _stats(s, since, until):
 def _run(a):
     if "" in vars(a).values() or (a.cmd == "new" and not all(a.accept)):
         raise state.Refused("内容不能为空")
+    if a.cmd == "wake-status":
+        with state.Store(a.world, "work") as s:
+            result = review.wake_status(s, s.get(a.id), a.op)
+        print(json.dumps(result, ensure_ascii=False))
+        return
+    if a.cmd in ("blind", "trial"):
+        state.check_world(a.world)
+        a.runtime = review.runtime()
+        a.usage = a.runtime.mp.agy_usage(fresh=True, strict=True)
+    if getattr(a, "id", None):
+        with state.Store(a.world, "work") as s:
+            o = s.get(a.id)
+            if o["kind"] == "order":
+                o = review.refresh(s, o)
+                if a.cmd == "review":
+                    review.observe_submission(s, o, a)
     with state.Store(a.world, "work") as s:
         if a.cmd == "new":
             result = _new(s, a)
@@ -191,10 +342,18 @@ def _run(a):
             o = s.get(a.id)
             if o["kind"] != "order":
                 raise state.Refused("请指定工单")
+            o = review.refresh(s, o)
             if a.rev is not None and a.rev != o["rev"]:
                 raise state.Stale("工单刚被改过，请重新读一遍")
             if a.cmd == "show":
                 result = dict(o, evidence=_evidence(s, o))
+                if o.get("handoff"):
+                    result["formal_packet"] = review.formal_packet(o)
+                if o.get("same"):
+                    result["packet"] = review.packet(o)
+                    result["follow_up"] = {
+                        key: (s.receipt("cross-review:" + o["same"].get(key, "")) or {}).get("state", "pending")
+                        for key in ("op", "alternate_op", "reminder")}
             else:
                 result = _edit(s, o, a)
     if a.json:
@@ -223,6 +382,10 @@ def _run(a):
         _say(f"{result['title'][:24]} · {STATES[result['status']]}")
         if a.cmd == "new":
             print(result["id"])
+        if result.get("same"):
+            _say("同模型复核 · " + review.STAGES[result["same"]["stage"]] + " · 待异模型补审，尚未正式通过")
+        if result.get("trial_state", {}).get("status") == "stop_required":
+            _say(result["trial_state"]["responsibility"])
         if a.cmd == "show":
             _say("目标：" + result["goal"])
             for n, item in enumerate(result["acceptance"], 1):
@@ -258,18 +421,36 @@ def register(sub):
     p.add_argument("--group", type=str.strip)
     p.add_argument("--decision", "--cite", dest="cites", action="append", default=[])
     command("show")
-    command("clarify", "confirmed-by", "quote")
+    p = command("clarify", "confirmed-by", "quote")
+    p.add_argument("--risk", choices=("low", "medium", "high"))
+    p.add_argument("--require-cross", action="store_true", help="本人明确要求异模型，此步骤不适用试用例外")
     p = command("start")
     p.add_argument("--executor", required=True, choices=VENDORS)
     p.add_argument("--reviewer", required=True, choices=VENDORS)
     command("handoff", *HANDOFF)
     command("submit")
+    command("blind", "owner", "author-task")
+    command("retest", "task")
+    command("compare", "task")
+    command("trial", "decision", "quote", "rollback", "rollback-proof")
+    command("trial-run", "task")
+    command("revoke-trial", "confirmed-by", "quote")
+    command("trial-stop", "task", "impact").add_argument("--run-task", help="补录此前未登记的实际运行，仅用于停试核实")
+    command("trial-unused", "task", "impact")
+    command("track", "task")
+    command("wake-status", "op").description = "只查本单操作号、尝试次数及回执，不发送或改写结论"
+    commands.add_parser("follow-up", help="定时核对待补审额度并唤醒原协调对话").set_defaults(run=lambda _: review.follow())
     p = command("review", "reason")
+    p.add_argument("--owner")
+    p.add_argument("--author-task")
+    p.add_argument("--task", help="待补审时必填异模型审查任务")
+    p.add_argument("--second-task", help="高风险补审还需另一家审查任务")
     p.add_argument("--by", required=True, choices=VENDORS)
     p.add_argument("--verdict", required=True, choices=("pass", "fail"))
     command("deliver", "confirmed-by", "quote")
     command("rework", "confirmed-by", "quote")
     p = command("evidence", "source")
+    p.add_argument("--task")
     p.add_argument("--line", required=True, type=int)
     p.add_argument("--valid-until", type=_date)
     p.add_argument("--input-rev", type=int)
