@@ -53,6 +53,9 @@ def brief():
         turn += [{"world": label, "what": c["title"], "why": f"答应了 {c['to']}"} for c in commit.mine(w)]
         waiting += [{"world": label, "what": c["title"], "who": c["owner"]} for c in commit.due(w, now) if c["turn"] != "neal"]
     due = sorted(deadlines.upcoming(now + 7 * DAY), key=lambda d: d["at"])
+    from . import change
+    for d in due:
+        change.date_result(d, "brief", f"早报已采用 {d['at']}，未核实送达", "tested")
     soon = [{"world": state.WORLDS[d["world"]], "what": d["title"], "at": when(d["at"])} for d in due]
     out = {"mode": mode["name"], "mode_until": mode["until"] and when(mode["until"]), "turn": turn, "due": soon,
            "jobs": [job.line(j) for j in job.listing()[0]], "chase": waiting, "held": sum(1 for _ in gate._pending())}
@@ -83,6 +86,13 @@ def friday():
     part = [("**这周的变化**\n" + "\n".join(lines)) if lines else "",
             ("**可以交给别人的**（只是草稿）\n" + "\n".join(drafts)) if drafts else "",
             ("**可以少问你的**\n" + "\n".join(ladder)) if ladder else "", version.friday()]
+    from . import change, branch
+    recent = change.summary(since=state.now()-7*DAY)
+    runs = branch.stats()
+    if recent.get("targets") or recent.get("proposed") or runs["total"]:
+        part.append(f"本周有更新的要求中，已有 {recent.get('verified',0)}/{recent.get('targets',0)} 处核验。"
+                    f"待批 {recent.get('proposed',0)} 项。登记分支十分钟内核验 {runs['verified']}/{runs['total']}，"
+                    f"超时 {runs['late']}，待查检查点 {runs['checkpoints_due']}。")
     return "\n\n".join(p for p in part if p)
 
 

@@ -87,9 +87,14 @@ class Store:
         return self
 
     def __exit__(self, kind, exc, tb):
-        with contextlib.suppress(sqlite3.Error):
-            self.db.execute("ROLLBACK" if kind else "COMMIT")
-        self.db.close()
+        try:
+            if kind:
+                with contextlib.suppress(sqlite3.Error):
+                    self.db.execute("ROLLBACK")
+            else:
+                self.db.execute("COMMIT")
+        finally:
+            self.db.close()
 
     # --- objects
     def _row(self, r):

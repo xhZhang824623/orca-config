@@ -170,6 +170,12 @@ def check(dry):
         if age is None or (age < t["stale"] and not quota_stopped(t)) or finished(t):
             print(f"{name}: came back to life, no round")
             continue
+        if (Path(__file__).resolve().parents[1]/"lib/partnerlib/branch.py").exists():
+            sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"lib"))
+            from partnerlib import branch
+            if branch.lookup(name):
+                print(f"{name}: supervised by original owner, no second worker")
+                continue
         stamp = time.strftime("%H:%M")
         prompt = (f"Read {t['brief']} and {t['journal']}. The agent that was doing this task has gone quiet "
                   f"({int(age // 60)} minutes without a journal entry). Do exactly ONE round of the task as the brief "

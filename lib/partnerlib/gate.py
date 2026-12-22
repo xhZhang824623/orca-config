@@ -93,7 +93,7 @@ def _last(t, by, *, start=False):
     return start if cursor is None else by - cursor < 600
 
 
-def _route(r, mode, t):
+def _route(r, mode, t, store=None):
     kind, closes = r["category"], r.get("closes")
     if kind in URGENT and (kind != "deadline_24h" or closes is None or t < closes <= t + 86400):
         return "urgent"
@@ -102,6 +102,18 @@ def _route(r, mode, t):
         return "urgent"
     if closes is not None and closes <= t:
         return "gap"
+    if not r["urgent"] and (closes is None or closes > t + 3600):
+        from .change import usable
+        def quiet(s):
+            return any(usable(c,t) and (not closes or c["until"] < _decide_by(r))
+                       for c in s.find("change","active",key="quiet"))
+        if store is not None:
+            held = quiet(store)
+        else:
+            with state.Store(r["world"],"gate") as s:
+                held = quiet(s)
+        if held:
+            return "wait"
     available = windows.reachable(t)
     if kind == "latest_start":
         # No lead time means the work must begin immediately.
@@ -190,7 +202,7 @@ def offer(world, key, text, *, kind, bot, urgent=False, closes=None, prep_min=0,
                     return "held" if r["status"] == "held" else "dropped"
             data = dict(obj=obj, version=version, recipient=recipient, node=node, text=text, category=kind,
                         bot=bot, urgent=urgent, closes=closes, prep=prep_min, cost=cost)
-            route = _route(dict(data, world=world, created=t), mode, t)
+            route = _route(dict(data, world=world, created=t), mode, t, s)
             item = s.add("notice", text[:24], "held", deferred=route == "defer", **data)
         if route in ("urgent", "now") and _send([item], bot, ALARM if route == "urgent" else "请你看看", t):
             return "now"

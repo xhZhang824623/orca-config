@@ -158,8 +158,9 @@ with sqlite3.connect(q.oa.DB) as db:
 q.reconcile(1080, timeout, chats, one, active)
 check("timeout reconciles exact receipt without replay", q.oa.say.call_count == 1 and timeout["old0"]["phase"] == "accepted")
 q.reconcile(1420, timeout, chats, one, active)
+check("seven minute risk is recorded without an extra ping", timeout["old0"]["warned"] and not q.mp.push.called)
 q.reconcile(1601, timeout, chats, one, active)
-check("pre-deadline warning only once and missed window stays visible", q.mp.push.call_count == 1
+check("technical timeout stays visible without unsolicited pushes", q.mp.push.call_count == 0
       and timeout["old0"]["late"] and "closed" not in timeout["old0"])
 with sqlite3.connect(q.oa.DB) as db:
     db.execute("INSERT INTO journal_items VALUES ('topic',1,'ignored',NULL,?,'turn',0,NULL,6,'{}',NULL,'completed')",

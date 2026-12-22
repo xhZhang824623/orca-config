@@ -113,7 +113,15 @@ def main():
         return 0
 
     todo = {}
+    sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"lib"))
+    from partnerlib import branch
     for w in workers:
+        hit=branch.lookup(w.get("taskId"))
+        if hit:
+            if branch.guard(w["taskId"]):
+                todo.setdefault(hit[1]["owner"], []).append(
+                    f"任务 {w['taskId']} 待核实。先查 branch list 及原执行者，按最新版接续，禁止重复重派。")
+            continue
         path = w["workspace"].split("::")[-1]
         todo.setdefault(bot_of(w["workspace"]), []).append(
             f"worker {w['dispatchId']}（{Path(path).name}）进程没了，状态还是进行中")

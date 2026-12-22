@@ -59,6 +59,8 @@ def main():
     if not args or args[0] in ("-h", "--help"):
         print(__doc__)
         return 0
+    version = opt(args, "--partner-version")
+    args = drop_opt(args,"--partner-version")
     agent = opt(args, "--agent")
     extra = []
     given = opt(args, "--model")
@@ -89,6 +91,16 @@ def main():
         sys.exit("worker-start: Orca CLI shim missing or not executable")
     cmd = [str(shim), "orchestration", "worker-start", *args, *extra]
     print("worker-start: " + " ".join(extra or ["(model unchanged)"]), file=sys.stderr)
+    task = opt(args,"--task")
+    if task:
+        sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"lib"))
+        from partnerlib import branch, state
+        try:
+            if not branch.guard(task,opt(args,"--retry-of"),version,opt(args,"--worktree"),claim=True):
+                raise state.Refused("任务已停或已完成")
+        except state.Refused as exc:
+            print(exc,file=sys.stderr)
+            return 3
     os.execv(cmd[0], cmd)
 
 

@@ -1,6 +1,6 @@
 """总管的事项单：每个要求从收到到有结果，一件不混、一件不丢、只报一次
 
-  job take --world W --name 发票 --quote '…' --who me|bg|ds|tele|cuhk [--eta 10m] [--brief TEXT|@FILE]
+  job take --world W --name 发票 --quote '…' --who me|bg|ds|tele|cuhk|mail|medair [--eta 10m] [--brief TEXT|@FILE]
             one line per request, also when one message holds several. bg: a background worker starts right away
   job receipt                      the one short reply for everything taken or changed since the last receipt
   job amend [REF] --quote '…' [--change]    Neal added something (or, with --change, changed his mind) halfway
@@ -26,7 +26,7 @@ from pathlib import Path
 from . import state
 
 ROOT = Path(__file__).resolve().parents[2]
-WHO = {"me": "我来办", "bg": "后台在办", "ds": "交给 DigitalSurgery", "tele": "交给 TeleSurgery", "cuhk": "交给 CUHK-Assistant"}
+WHO = {"me": "我来办", "bg": "后台在办", "ds": "交给 DigitalSurgery", "tele": "交给 TeleSurgery", "cuhk": "交给 CUHK-Assistant", "mail": "交给 Mail-Assistant", "medair": "交给 MedAir-Assistant"}
 OPEN = ("doing", "waiting", "stopping", "checking")
 WORD = {"doing": "在办", "waiting": "等你", "stopping": "正在停", "checking": "有结果了，我在核对",
         "done": "做完了", "notdone": "没做完", "stopped": "停了"}
@@ -76,7 +76,19 @@ def pick(ref=None):
 
 def write(j, action, **changes):
     with state.Store(j["world"], "job") as s:
-        return s.update(s.get(j["id"]), action, **changes)
+        cur = s.get(j["id"])
+        if action in ("change","add","back","done","notdone","stopped","told"):
+            if cur["rev"]!=j["rev"]:
+                raise state.Stale("事项已经更新，重读后再操作")
+            branches=s.find("branch",job=j["id"])
+            if action in ("done","stopped") and any(b["status"] not in ("stopped","done") for b in branches):
+                raise state.Refused("先核验各分支的交付或停止凭据")
+            if action in ("change","add"):
+                for b in branches:
+                    if b["status"] not in ("done","stopped","stopping"):
+                        s.update(b,"requirement",version=b["version"]+1,instruction=changes["changes"][-1]["quote"],
+                                 status="changed",proof=None)
+        return s.update(cur, action, **changes)
 
 
 def hm(t):
@@ -110,6 +122,8 @@ def take(world, name, quote, who, eta=None, brief=None):
     if same:
         raise state.Refused(f"已经有一件「{name}」在办。是补充就用 job amend；真是另一件事，换个分得开的名字")
     with state.Store(world, "job") as s:
+        if any(x["title"] == name for x in s.find("job",OPEN)):
+            raise state.Refused("其他入口已经登记，请继续原事项")
         j = s.add("job", name, "doing", who=who, quote=quote.strip(), eta=mins and state.now() + mins * 60, mins=mins,
                   say=["new"], untold=[], moved=state.now())
     if who == "bg":
@@ -159,7 +173,15 @@ def stop(ref, quote):
     need_quote(quote)
     if j["who"] == "me":
         return finish(j, "stopped", text="按你说的停了")
-    return write(j, "stop", status="stopping", moved=state.now(), stop_quote=quote, untold=[*j.get("untold", []), "停下"])
+    with state.Store(j["world"],"job") as s:
+        obj=s.get(j["id"])
+        if obj["status"] not in OPEN or obj["status"]=="stopping":
+            return obj
+        for b in s.find("branch", job=obj["id"]):
+            if b["status"] not in ("done","stopped","stopping"):
+                s.update(b,"stop",status="stopping",version=b["version"]+1,instruction=quote)
+        return s.update(obj,"stop",status="stopping",moved=state.now(),stop_quote=quote,
+                        untold=[*obj.get("untold", []), "停下"])
 
 
 def finish(j, status, **data):
@@ -171,6 +193,9 @@ def told(ref):
     if j["who"] == "bg":
         raise state.Refused("后台执行的人会自己收到，不用转告")
     if j["status"] == "stopping":
+        with state.Store(j["world"],"job") as s:
+            if any(b["status"] not in ("done","stopped") for b in s.find("branch",job=j["id"])):
+                raise state.Refused("原执行者尚未核实停止")
         return finish(j, "stopped", text="已让对方停下")
     return write(j, "told", untold=[], moved=state.now())
 

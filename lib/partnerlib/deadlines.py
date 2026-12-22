@@ -122,6 +122,14 @@ def _read():
                                 broken.add(kind)
         except (*BAD_INPUT, sqlite3.Error):
             broken.add(world)
+    from .change import project_dates
+    for world in state.WORLDS:
+        if world not in broken:
+            try:
+                with state.Store(world, "deadlines") as ledger:
+                    project_dates(ledger, rows)
+            except (sqlite3.Error, OSError):
+                broken.add(world)
     return sorted(rows.values(), key=lambda d: d["at"]), broken
 
 
@@ -202,6 +210,12 @@ def check(verify=None):
     now = state.now()
     messages = [ALARM] if broken else []
     for d in rows:
+        from .change import current_date, date_result
+        if not current_date(d):
+            continue
+        date_result(d, "schedule", f"提醒按新时间排程 {d['at']}")
+        if d["source"] == "tasks.json":
+            date_result(d, "calendar", "外部任务日期须单独核对", "unsupported")
         active = [key for start, key in _nodes(d) if start <= now <= d["at"]]
         if not active:
             continue
@@ -292,7 +306,11 @@ def calendar(run=_lark):
             event = prev.get("event")
             if not d and (not event or prev["source"] in broken):
                 continue
+            from .change import current_date, date_result
+            if d and not current_date(d):
+                continue
             if d and event and (prev["at"], prev["title"]) == (d["at"], d["title"]):
+                date_result(d,"calendar","已有对应时间的日历回执")
                 continue
             op = "delete" if not d else "patch" if event else "create"
             target = d or prev
@@ -300,6 +318,8 @@ def calendar(run=_lark):
                                                                   target["at"], target["title"]])))
             primary = _calendar_call(world, "calendar:primary", ["calendars", "primary"], run)
             if not primary:
+                if d:
+                    date_result(d,"calendar","主日历不可用","blocked")
                 messages.append("主日历读不到")
                 break
             args = ["events", op, "--calendar-id", primary]
@@ -311,7 +331,12 @@ def calendar(run=_lark):
                                                   reminders=[{"minutes": m} for m in
                                                              ([120] if d["source"] == "NOW.md" else [1440, 120])]),
                                              ensure_ascii=False)]
+            if d and not current_date(d):
+                continue
             result = _calendar_call(world, token, args, run)
+            if d:
+                date_result(d, "calendar", "日历写入确认 "+token if result else "日历修改未确认",
+                            "verified" if result else "blocked")
             if not result:
                 messages.append("日历同步待核实，" + target["title"][:24])
                 continue

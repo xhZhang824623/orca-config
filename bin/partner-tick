@@ -19,6 +19,7 @@ sys.path.insert(0, str(BIN.parent / "lib"))
 from partnerlib import lease, state  # noqa: E402
 
 JOBS = [        # name, minutes between good runs, Chinese name, command
+    ("change", 5, "变更核对", ["change", "--by", "assistant", "sweep"]),
     ("sync", 30, "日历和任务同步", ["sync", "run"]),
     ("focus", 30, "整块时间统计", ["focus", "capture"]),
     ("deadlines", 15, "截止提醒", ["deadlines", "check"]),
