@@ -179,4 +179,38 @@ next_hit = {"d2": dict(chain["d1"], source="codex", at=1320)}
 q.reconcile(1360, chain, chats, next_hit, active)
 check("another provider failing cannot reset the original ten minutes",
       chain["d1"]["phase"] == "superseded" and chain["d2"]["at"] == 1000)
+# Two original owners, three supervised research tasks and one engineering task.
+os.environ["PARTNER_STATE"]=str(d/"p14")
+os.environ["PARTNER_NOW"]="1000"
+for i in range(4):
+    q.branch.plan("study" if i<3 else "company","assistant",str(i),"medair" if i<3 else "tele",
+                  "模拟任务","ws"+str(i),"old"+str(i))
+with sqlite3.connect(q.oa.DB) as db:
+    db.execute("INSERT INTO agent_session_records VALUES ('other',?)",(json.dumps(rec),))
+with sqlite3.connect(q.RUNS) as db:
+    db.execute("UPDATE tasks SET status='dispatched',completed_at=NULL")
+chats14={"topic":(bot,rec),"other":(dict(bot,folder="telesurgery",name="TeleSurgery"),rec)}
+hits14={"old"+str(i):dict(at=1000,sid="topic" if i<3 else "other",run="r",task=str(i),workspace="ws"+str(i),source="agy") for i in range(4)}
+q.oa.say.reset_mock()
+s14={}
+q.reconcile(1050,s14,chats14,hits14,{str(i):worker(i) for i in range(4)})
+check("four branches notify only two owners",q.oa.say.call_count==2 and all(("old3" in call.args[1])==(call.args[0]=="other") for call in q.oa.say.call_args_list))
+newrows={}
+for i in range(4):
+    w=worker(i,"working")
+    w["dispatchId"]="next"+str(i)
+    logs[w["dispatchId"]]=[dict(timestamp=1100000,role="assistant",blocks=[dict(type="tool-call")])]
+    newrows[str(i)]=w
+q.reconcile(1120,s14,chats14,{},newrows)
+check("ordinary tool activity is not delivery evidence",all(not x.get("closed") and x.get("first_activity") for x in s14.values()))
+for i in range(4):
+    os.environ["PARTNER_NOW"]=str(1200+i)
+    with q.branch.state.Store("study" if i<3 else "company","medair" if i<3 else "tele") as st:
+        q.branch.update(st,q.branch.row(st,str(i)),"released",1,"已核实旧派工退出","old"+str(i))
+    q.branch.guard(str(i),"old"+str(i),"1","ws"+str(i),claim=True)
+    with q.branch.state.Store("study" if i<3 else "company","medair" if i<3 else "tele") as st:
+        current=q.branch.update(st,q.branch.row(st,str(i)),"bound",1,"绑定原工作区","next"+str(i))
+        q.branch.update(st,current,"progress",1,"已核对新产出与原来的约定","next"+str(i))
+q.reconcile(1640,s14,chats14,{},newrows)
+check("four proof times survive a late poll",all(x.get("phase")=="verified" and not x["late"] for x in s14.values()))
 sys.exit(bool(bad))
