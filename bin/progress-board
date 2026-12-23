@@ -11,12 +11,14 @@ Usage:
                            ~/.local/state/feishu-push/board.json; later calls edit that card in place (silent).
                            Nothing is sent when the content has not changed.
   progress-board resend    send the card again at the bottom of the chat, old copy shrinks to 「已移到下方」
-                           (a second call within 3 minutes re-sends nothing; an old copy that could not be
+                           (after any card a resend delivered, a second call within 3 minutes re-sends
+                           nothing; an old copy that could not be
                            shrunk yet is retried first, without a new card)
   progress-board pause [--note TEXT]   stop the automatic updates (open=false), under the same lock as sync
-  progress-board resume                start them again
+  progress-board resume                start them again (refused while the card is lost or a send is unfinished)
   progress-board show      plain text in the terminal, sends nothing
-Options: --dry-run prints the card JSON instead of sending; --state-dir DIR reads tasks from DIR, board.json then
+Options: --dry-run prints the card JSON instead of sending (pause / resume: describes the change, writes nothing);
+--forget-pending (sync / resend) drops a send record older than 55 minutes, after checking the chat by hand; --state-dir DIR reads tasks from DIR, board.json then
 lives in DIR's parent. A DIR other than feishu-push's own only previews (unless PARTNER_FAKE simulates sending).
 
 feishu-push starts `progress-board sync --background` after it saves a task, when board.json is open. Only one
@@ -48,7 +50,10 @@ _loader.exec_module(fp)
 
 TITLE = "全部任务进展"
 RESEND_DEDUP = 180
-CARD_LIMIT = 28 * 1024        # bytes on the wire (see size()); Feishu refuses card messages over 30 KB
+PENDING_WINDOW = 55 * 60      # Feishu de-duplicates a send key for 1 hour; past this, retrying may send twice
+BACKOFF = (20, 60, 180)       # the background run retries a temporary failure after these many seconds
+TEMPFAIL = 75                 # a background edit failed for a temporary reason
+CARD_LIMIT = 28 * 1024        # bytes on the wire, upper bound (see size()); Feishu refuses requests over 30 KB
 BOARD_MAX = 64 * 1024         # a board.json bigger than this is not ours
 # who works on it, in Neal's words; juan is not the Assistant's to report
 NAMES = {"assistant": "总助理", "ds": "DS", "tele": "Tele", "cuhk": "港中文助手", "cuhk-medair": "港中文助手",
@@ -304,8 +309,13 @@ def render(items, now, failed=0, stamp=None, dense=False, shown=None):
 
 
 def size(card):
-    """Bytes on the wire: the card goes out as a JSON string inside the request body, so quotes are escaped."""
-    return len(json.dumps({"content": json.dumps(card, ensure_ascii=False)}, ensure_ascii=False).encode())
+    """An upper bound of the bytes on the wire, for the larger of the two requests (the send; an edit carries
+    less): the card goes out as a JSON string inside the request body, so quotes are escaped once more, and
+    lark-cli writes <, >, & and U+2028/2029 as \\u escapes (6 bytes)."""
+    body = json.dumps({"receive_id": "oc_" + "0" * 61, "msg_type": "interactive", "uuid": "0" * 36,
+                       "content": json.dumps(card, ensure_ascii=False)}, ensure_ascii=False)
+    return (len(body.encode()) + 5 * sum(body.count(c) for c in "<>&")
+            + 3 * (body.count("\u2028") + body.count("\u2029")))
 
 
 def layout(items, now, failed=0, stamp=None):
@@ -383,6 +393,13 @@ def read_board(path):
         b = json.loads(raw)
     except ValueError:
         raise Refused("board.json 内容损坏")
+    validate(b)
+    return "ok", b
+
+
+def validate(b):
+    """Raise Refused unless b is a board this program could have written: used on every read and on every
+    object about to be written, so a write can never leave a board the next run refuses."""
     if not isinstance(b, dict):
         raise Refused("board.json 不是对象")
     mid, chat, dm = b.get("message_id"), b.get("chat"), expected_chat()
@@ -408,15 +425,31 @@ def read_board(path):
             raise Refused("board.json 有待缩的旧卡，却没有绑定在总助理私聊的当前卡")
         if mid in olds:
             raise Refused("board.json 把当前卡列进了待缩的旧卡")
-    if "pending_send" in b:
-        ps = b["pending_send"]
-        ok = (isinstance(ps, dict) and isinstance(ps.get("key"), str) and re.fullmatch(r"[0-9a-f]{32}", ps["key"])
-              and num(ps.get("at")) and ps.get("op") in SEND_OPS and ps.get("chat") == dm
-              and ps.get("old") == mid and (ps.get("old") is None) == (ps["op"] == "first")
-              and isinstance(ps.get("digest", ""), str))
-        if not ok:
-            raise Refused("board.json 的 pending_send 不是一条可以接着完成的发送记录")
-    return "ok", b
+    if "pending_send" in b and not pending_ok(b, b["pending_send"]):
+        raise Refused("board.json 的 pending_send 不是一条可以接着完成的发送记录")
+
+
+PENDING_KEYS = {"key", "at", "op", "old", "chat", "digest"}
+
+
+def pending_ok(b, ps):
+    """A send record is complete and fits the state it was written in: every key present with its type; a first
+    send has "old": null and no card; a replacement names the current card, known lost; a re-send names the
+    current card, not lost, with no old copies waiting (re-send shrinks those instead of sending)."""
+    if not (isinstance(ps, dict) and PENDING_KEYS <= ps.keys() <= PENDING_KEYS | {"via"}):
+        return False
+    if not (isinstance(ps["key"], str) and re.fullmatch(r"[0-9a-f]{32}", ps["key"]) and num(ps["at"], lo=1.5e9)
+            and ps["op"] in SEND_OPS and ps["chat"] == expected_chat() and isinstance(ps["digest"], str)
+            and ps.get("via", "sync") in ("sync", "resend")):
+        return False
+    mid, old, op = b.get("message_id"), ps["old"], ps["op"]
+    if op == "first":
+        return old is None and mid is None and "message_id" not in b
+    if not (isinstance(old, str) and old == mid):
+        return False
+    if op == "replace":
+        return b.get("needs_resend") in LOST
+    return "needs_resend" not in b and "pending_shrink" not in b
 
 
 def write_board(path, b):
@@ -425,10 +458,11 @@ def write_board(path, b):
     tmp.replace(path)
 
 
-def commit(path, expect_mid, updates=None, drop=(), create=False):
+def commit(path, expect_mid, updates=None, drop=(), create=False, expect_key=None):
     """Write sync results onto the board as it is now (call under the lock). Human fields are kept; a deleted
-    board is recreated only with create (a first send); a board whose message id changed, or that became
-    unreadable, is left alone. True when written."""
+    board is recreated only with create (a first send); a board whose message id changed, whose send record is
+    no longer the one this run made (expect_key), or that became unreadable, is left alone. The object about to
+    be written is checked like a read, so nothing the next run would refuse is written. True when written."""
     try:
         status, cur = read_board(path)
     except Refused:
@@ -439,9 +473,16 @@ def commit(path, expect_mid, updates=None, drop=(), create=False):
         cur = {"open": True}
     elif cur.get("message_id") != expect_mid:
         return False
+    if expect_key is not None and (cur.get("pending_send") or {}).get("key") != expect_key:
+        return False
     for k in drop:
         cur.pop(k, None)
     cur.update(updates or {})
+    try:
+        validate(cur)
+    except Refused as e:
+        print(f"没有写入 board.json：写入后的状态会不可信（{e}）", file=sys.stderr)
+        return False
     write_board(path, cur)
     return True
 
@@ -486,8 +527,9 @@ def classify(err, age=None):
         return "temporary"
     if re.search(r"recall|withdr", err, re.I):
         return "recalled"
-    if re.search(r"deleted|not.?exist|not.?found", err, re.I):
-        return "deleted"
+    if re.search(r"\bmessage\b[^\n]{0,40}?\b(?:deleted|removed|not.?exist|not.?found)|"
+                 r"\b(?:deleted|removed)\b[^\n]{0,20}?\bmessage\b", err, re.I):
+        return "deleted"  # only when the text says this message is gone: "chat not found" keeps the card
     return "error"
 
 
@@ -515,10 +557,11 @@ def shrink_note(shrunk, gone, left):
     return "旧卡：" + "，".join(p for p in parts if p) if any(parts) else ""
 
 
-def start_send(path, b, card, d, now, op, create=False):
-    """Record the send (idempotency key, operation, the card it replaces, the content), then send."""
+def start_send(path, b, card, d, now, op, create=False, via="sync"):
+    """Record the send (idempotency key, operation, the card it replaces, the content, the command that asked
+    for it), then send."""
     pending = {"key": uuid.uuid4().hex, "at": now, "op": op, "old": b.get("message_id"), "chat": expected_chat(),
-               "digest": d}
+               "digest": d, "via": via}
     if not commit(path, b.get("message_id"), {"pending_send": pending}, create=create):
         print("总卡状态在处理中被改动或删除，没有发送", file=sys.stderr)
         return 1
@@ -542,12 +585,13 @@ def do_send(path, pending, card, d, now, resumed):
     sent_digest = pending.get("digest", "") if resumed else d
     updates = {"message_id": mid, "chat": chat, "sent_ts": now, "digest": sent_digest, "updated_ts": now}
     status, cur = read_board(path)
+    if pending.get("via") == "resend" or pending["op"] == "resend":
+        updates["resent_ts"] = now  # any card a resend delivered starts the 3-minute quiet time
     if pending["op"] == "resend":
-        updates["resent_ts"] = now
         updates["pending_shrink"] = [x for x in cur.get("pending_shrink") or [] if x != mid] + [pending["old"]]
-    if not commit(path, pending["old"], updates, ("pending_send", "needs_resend")):
-        print(f"new board {mid} sent, but board.json changed or was deleted meanwhile; nothing recorded",
-              file=sys.stderr)
+    if not commit(path, pending["old"], updates, ("pending_send", "needs_resend"), expect_key=pending["key"]):
+        print(f"new board {mid} sent, but board.json changed, was deleted or no longer fits it meanwhile; nothing "
+              f"recorded. 核对总助理私聊里的 {mid} 后再处理 board.json", file=sys.stderr)
         return 1
     rc = 0
     if sent_digest != d:
@@ -569,6 +613,28 @@ def do_send(path, pending, card, d, now, resumed):
     return rc
 
 
+def pending_gate(path, b, now, forget):
+    """None when the send record (if any) may be finished now, else the exit code. A record older than
+    PENDING_WINDOW is kept and nothing is sent: Feishu may have delivered it already. --forget-pending drops it."""
+    ps = b.get("pending_send")
+    if not ps:
+        if forget:
+            print("没有未完成的发送记录，--forget-pending 不起作用", file=sys.stderr)
+        return None
+    if forget:
+        if not commit(path, b.get("message_id"), drop=("pending_send",), expect_key=ps["key"]):
+            print("总卡状态在处理中被改动或删除，没有改动", file=sys.stderr)
+            return 1
+        b.pop("pending_send")
+        print(f"已放弃 {fp.hm(ps['at'])} 那次没有回执的发送记录", file=sys.stderr)
+        return None
+    if now - ps["at"] > PENDING_WINDOW:
+        print(f"{fp.hm(ps['at'])} 那次发送一直没有回执，已超过飞书去重的一小时窗口，再试可能多发一张：没有发送。"
+              "先在总助理私聊里看看那张卡到了没有（到了就撤回多余的），再加 --forget-pending 重跑", file=sys.stderr)
+        return 1
+    return None
+
+
 def refused(e, what):
     print(f"总卡状态不可信，停止发送和编辑：{e}。核对后修好或删掉 board.json 再 {what}。", file=sys.stderr)
     return 1
@@ -576,7 +642,7 @@ def refused(e, what):
 
 # ---------------------------------------------------------------- commands
 
-def sync(sd, dry, background=False):
+def sync(sd, dry, background=False, forget=False):
     path = board_file(sd)
     if dry:
         now = time.time()
@@ -595,27 +661,34 @@ def sync(sd, dry, background=False):
             return 0  # paused, gone, never sent, known lost or mid-send: the background run only edits
         items, failed = collect(sd, now)
         card, d = fit(items, now, failed), digest(items, now, failed)
+        gate = pending_gate(path, b, now, forget)
+        if gate is not None:
+            return gate
         if b.get("pending_send"):
             return do_send(path, b["pending_send"], card, d, now, resumed=True)
-        note = ""
+        note, left = "", 0
         if b.get("pending_shrink") and not b.get("needs_resend"):  # with a lost card, shrink after the new one
-            note = shrink_note(*retry_shrinks(path, now))
+            shrunk, gone, left = retry_shrinks(path, now)
+            note = shrink_note(shrunk, gone, left)
+        partial = 1 if left else 0  # an old copy still unshrunk is a partial failure, whatever the main card did
+        if left:
+            print(f"{note}（已记下，再跑 resend 只补这一步）", file=sys.stderr)
         if mid and not b.get("needs_resend"):
             if b.get("digest") == d:
                 print(f"unchanged, nothing sent ({mid})" + (f"；{note}" if note else ""))
-                return 0
+                return partial
             ok, err = fp.patch(bot(), mid, card, expected_chat())
             if ok:
                 if not commit(path, mid, {"digest": d, "updated_ts": now}):
                     print(f"board {mid} edited, but board.json changed or was deleted meanwhile; not written",
                           file=sys.stderr)
-                    return 0
+                    return partial
                 print(f"board edited in place {mid}" + (f"；{note}" if note else ""))
-                return 0
+                return partial
             kind = classify(err)
             if kind not in LOST:
                 print(f"edit failed ({kind}), board unchanged:\n{err}", file=sys.stderr)
-                return 1
+                return TEMPFAIL if background and kind == "temporary" else 1
             commit(path, mid, {"needs_resend": kind})
             if background:
                 print(f"board card {kind}; the background run sends no new card, run sync by hand", file=sys.stderr)
@@ -627,7 +700,7 @@ def sync(sd, dry, background=False):
         return start_send(path, b, card, d, now, "replace" if mid else "first", create=status == "missing")
 
 
-def resend(sd, dry):
+def resend(sd, dry, forget=False):
     path = board_file(sd)
     with fp.locked(path):
         now = time.time()
@@ -641,6 +714,9 @@ def resend(sd, dry):
             print(f"[dry-run] would re-send the board at the bottom, old {b.get('message_id')} -> pointer")
             print(json.dumps(card, ensure_ascii=False, indent=1))
             return 0
+        gate = pending_gate(path, b, now, forget)
+        if gate is not None:
+            return gate
         if b.get("pending_send"):
             return do_send(path, b["pending_send"], card, d, now, resumed=True)
         mid, lost = b.get("message_id"), b.get("needs_resend")
@@ -657,12 +733,28 @@ def resend(sd, dry):
             print(f"already re-sent at {fp.hm(resent)} ({mid}); nothing sent again")
             return 0
         op = "replace" if lost else "resend" if mid else "first"
-        return start_send(path, b, card, d, now, op, create=status == "missing")
+        return start_send(path, b, card, d, now, op, create=status == "missing", via="resend")
 
 
-def control(sd, command, note):
-    """pause / resume under the board lock, so a running sync cannot write over them."""
+def control(sd, command, note, dry=False):
+    """pause / resume under the board lock, so a running sync cannot write over them. With dry only the change
+    is described; board.json is not touched."""
     path = board_file(sd)
+    if dry:
+        status, b = read_board(path)
+        if status == "missing":
+            print("[dry-run] 还没有总卡（board.json 不存在），没有可暂停或恢复的；没有改动")
+            return 0
+        if command == "pause":
+            word = f"，说明改为「{note}」" if note is not None else ""
+            print(f"[dry-run] 会暂停总卡自动更新（现在 open={b.get('open')}）{word}；没有改动")
+        else:
+            print(f"[dry-run] 会恢复总卡自动更新（现在 open={b.get('open')}，卡 {b.get('message_id')}）"
+                  + (f"，清掉说明「{b['paused_note']}」" if b.get("paused_note") else "") + "；没有改动")
+            why = resume_blocker(b)
+            if why:
+                print(f"[dry-run] 但现在不能恢复：{why}")
+        return 0
     with fp.locked(path):
         try:
             status, b = read_board(path)
@@ -679,8 +771,9 @@ def control(sd, command, note):
             write_board(path, b)
             print("总卡自动更新已暂停" + (f"：{b['paused_note']}" if b.get("paused_note") else ""))
             return 0
-        if not b.get("message_id"):
-            print("board.json 里没有消息 id：先用 progress-board resend 发一张卡，再恢复", file=sys.stderr)
+        why = resume_blocker(b)
+        if why:
+            print(f"没有恢复：{why}", file=sys.stderr)
             return 1
         b.update(open=True, resumed_ts=now)
         b.pop("paused_note", None)
@@ -689,11 +782,22 @@ def control(sd, command, note):
         return 0
 
 
+def resume_blocker(b):
+    """Why turning the automatic updates on would not update anything (the background run only edits)."""
+    if not b.get("message_id"):
+        return "board.json 里没有消息 id，先用 progress-board resend 发一张卡，再恢复"
+    if b.get("pending_send"):
+        return "上一次发送还没有完成，先跑 progress-board sync 补完，再恢复"
+    if b.get("needs_resend"):
+        return f"当前卡已失效（{b['needs_resend']}），先跑 progress-board sync 换一张新卡，再恢复"
+    return ""
+
+
 def background_runner(sd):
     """One background sync at a time: later starts only leave a mark, the running one loops while marked."""
     runner, mark_file = sd.parent / "board.runner.lock", sd.parent / "board.dirty"
     mark_file.touch()
-    rc = 0
+    rc, tries = 0, 0
     while True:
         with open(runner, "a") as fh:
             try:
@@ -705,8 +809,15 @@ def background_runner(sd):
                     break
                 mark_file.unlink(missing_ok=True)
                 rc = sync(sd, False, background=True)
+                if rc == TEMPFAIL and tries < len(BACKOFF):
+                    time.sleep(BACKOFF[tries])  # a temporary failure is retried a few times, so the last
+                    tries += 1                  # update does not wait for a save that may never come
+                    mark_file.touch()
+                    rc = 0
+                    continue
                 if rc:
-                    break  # a failure waits for the next save instead of retrying at once
+                    mark_file.touch()  # still to do: the next start picks it up
+                    break  # other failures wait for the next save or a person
         if rc or not mark_file.exists():
             return rc
 
@@ -717,6 +828,8 @@ def main(argv=None):
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--background", action="store_true", help=argparse.SUPPRESS)  # from feishu-push's hook
     ap.add_argument("--note", help="pause: why, shown to whoever looks at board.json")
+    ap.add_argument("--forget-pending", action="store_true",
+                    help="sync/resend: drop a send record too old to retry safely (check the chat first)")
     ap.add_argument("--state-dir")
     a = ap.parse_args(argv)
     sd = state_dir(a)
@@ -732,13 +845,16 @@ def main(argv=None):
         items, failed = collect(sd, now)
         print(text_view(items, now, failed))
         return 0
-    if a.command in ("pause", "resume"):
-        return control(sd, a.command, a.note)
-    if a.command == "sync":
-        if a.background and not dry:
-            return background_runner(sd)
-        return sync(sd, dry)
-    return resend(sd, dry)
+    try:
+        if a.command in ("pause", "resume"):
+            return control(sd, a.command, a.note, dry)
+        if a.command == "sync":
+            if a.background and not dry:
+                return background_runner(sd)
+            return sync(sd, dry, forget=a.forget_pending)
+        return resend(sd, dry, forget=a.forget_pending)
+    except Refused as e:  # board.json changed into something untrusted while a request was out
+        return refused(e, a.command)
 
 
 if __name__ == "__main__":

@@ -288,7 +288,7 @@ for raw, want in (("开发：Codex（ctx_2231e1a81507）task_107d809d31a9", "开
                   ("开发task_107d809d31a9", "开发"), ("审查ctx_2231e1a81507", "审查"),
                   ("开发：dispatch_2231e1a81507", "开发"), ("开发：TASK_107d809d31a9", "开发"),
                   ("task_xhZhang_824623", ""), ("开发：Codex · br-4d1c817a · or-7bdca200", "开发：Codex"),
-                  ("审查：orca_session_id:ce901d2f-d78e-4775 Codex", "审查： Codex".replace("  ", " ")),
+                  ("审查：orca_session_id:ce901d2f-d78e-4775 Codex", "审查：Codex"),
                   ("开发：Claude or Codex", "开发：Claude or Codex")):
     got = fp.crew_text(raw)
     shown = json.dumps(four(raw), ensure_ascii=False) if got else ""
@@ -306,6 +306,13 @@ for raw, want in (("开发：Codexctx_2231e1a81507", "开发：Codex"), ("审查
 for word in ("context", "multitask", "dispatcher", "subtask", "task force", "multitask_runner", "or-review",
              "Codex or Claude", "ctx", "task"):
     check(f"R3 boundary: {word!r} stays", fp.crew_text(f"开发：{word}") == f"开发：{word}")
+# RECHECK-2 names.log: model names that only look like ids stay whole; an id glued to a name goes with its dash
+for word in ("multitask_runner_v2", "multitask_bert-base-v2", "LongCtx_128k", "Code-ctx_face", "taskforce",
+             "Codex-deadbeef", "GPT-4.1", "CtxMixer", "abc123deadbeef", "task_force"):
+    check(f"RECHECK-2 model name {word!r} stays whole", fp.crew_text(f"开发：{word}") == f"开发：{word}")
+for raw, want in (("开发：task_123456789abc-GPT-4.1", "开发：GPT-4.1"), ("开发：Codex_task_107d809d31a9_v2", "开发：Codex v2"),
+                  ("开发： Codex", "开发：Codex")):
+    check(f"RECHECK-2 {raw!r} -> {fp.crew_text(raw)!r}", fp.crew_text(raw) == want)
 # the CLI path: saved state, a later update without --crew, and every card type read the cleaned value
 fp.save(path, dict(live, message_id="om_example", chat="oc_example"))
 args = ["feishu-push", "--as", "assistant", "--task", "seating", "--crew", "开发：Codexctx_2231e1a81507"]

@@ -592,6 +592,230 @@ check("digest uses the same layout as the card", dense and pb.digest(items, now,
       .sha256(json.dumps(pb.render(items, now, failed, "", dense, shown), ensure_ascii=False,
                          sort_keys=True).encode()).hexdigest())
 
+# ---------- RECHECK-2 F1: pause / resume with --dry-run change nothing
+def hook_attempts():
+    """How many background syncs the next task save would start."""
+    n = []
+    orig = os.posix_spawn
+    os.posix_spawn = lambda *a, **kw: n.append(a)
+    fp.STATE_DIR = sd
+    try:
+        fp._board_start(sd)
+    finally:
+        os.posix_spawn = orig
+    return len(n)
+
+
+for command, start, extra in (("resume", {"open": False, "paused_note": "hold", "paused_ts": now - 100}, []),
+                              ("pause", {"open": True, "resumed_ts": now - 100}, ["--note", "要暂停"])):
+    set_board(chat=DM, message_id="om_live1", sent_ts=now - 200, digest="x", **start)
+    before, hooks = board.read_bytes(), hook_attempts()
+    reset()
+    rc, out, err = quiet(pb.main, [command, "--dry-run", "--state-dir", str(sd)] + extra)
+    b = saved()
+    check(f"F1 {command} --dry-run: reports only; switch, note, times and file bytes unchanged",
+          rc == 0 and "[dry-run]" in out and "没有改动" in out and board.read_bytes() == before
+          and b["open"] is start["open"] and b.get("paused_note") == start.get("paused_note")
+          and b.get("paused_ts") == start.get("paused_ts") and b.get("resumed_ts") == start.get("resumed_ts")
+          and not calls)
+    check(f"F1 {command} --dry-run: the next save starts the same number of background syncs ({hooks})",
+          hook_attempts() == hooks)
+board.unlink()
+rc, out, err = quiet(pb.main, ["resume", "--dry-run", "--state-dir", str(sd)])
+check("F1 resume --dry-run without board: nothing created", rc == 0 and not board.exists())
+for name, extra in (("known lost", {"needs_resend": "expired"}),
+                    ("mid-send", {"pending_send": {"key": "a" * 32, "at": now, "op": "resend", "old": "om_live1",
+                                                   "chat": DM, "digest": "x"}})):
+    set_board(open=False, chat=DM, message_id="om_live1", sent_ts=now, digest="x", **extra)
+    before = board.read_bytes()
+    rc, out, err = quiet(pb.main, ["resume", "--state-dir", str(sd)])
+    check(f"F1 resume refused while the card is {name} (the background run would not update it)",
+          rc == 1 and "没有恢复" in err and board.read_bytes() == before)
+
+
+# ---------- RECHECK-2 F2: every card a resend delivers starts the 3-minute quiet time
+class Clock:
+    def __init__(self, t):
+        self.t = t
+
+    def time(self):
+        return self.t
+
+    def sleep(self, s):
+        self.t += s
+
+
+real_time = pb.time
+clear()
+task("ds", "f2", title="冷却测试任务")
+PS = {"key": "b" * 32, "op": "first", "old": None, "chat": DM, "digest": "x", "via": "resend"}
+cases = (("first send", {}), ("open without id", {"open": True}),
+         ("replace a lost card", {"open": True, "chat": DM, "message_id": "om_live1", "needs_resend": "recalled",
+                                  "sent_ts": now - 900, "digest": "x"}),
+         ("lost card plus an old copy", {"open": True, "chat": DM, "message_id": "om_live1", "needs_resend": "deleted",
+                                         "pending_shrink": ["om_older1"], "sent_ts": now - 900, "digest": "x"}),
+         ("normal resend", {"open": True, "chat": DM, "message_id": "om_live1", "sent_ts": now - 900, "digest": "x"}),
+         ("first send timed out, then resumed", None))
+for name, start in cases:
+    for gap, want in ((179, 0), (180, 1)):
+        clock = Clock(now)
+        pb.time = clock
+        try:
+            if board.exists():
+                board.unlink()
+            if start:
+                set_board(**start)
+            if start is None:  # the first try times out: the record stays, the next resend finishes it
+                reset(send=lambda chat: (None, '{"network": "timeout"}'))
+                quiet(pb.resend, sd, False)
+                clock.t += 30
+            reset()
+            rc1, out1, err1 = quiet(pb.resend, sd, False)
+            first = [c for c in calls if c[0] == "send"]
+            clock.t += gap
+            reset(send=lambda chat: ({"message_id": f"om_later{gap}", "chat_id": chat}, ""))
+            rc2, out2, err2 = quiet(pb.resend, sd, False)
+            second = [c for c in calls if c[0] == "send"]
+        finally:
+            pb.time = real_time
+        check(f"F2 {name}: one card, then {'nothing' if not want else 'another'} {gap} s later",
+              rc1 == 0 and len(first) == 1 and rc2 == 0 and len(second) == want
+              and (want or "already re-sent" in out2))
+
+# ---------- RECHECK-2 F3: a broken send record stops before any request, file untouched
+GOOD = {"key": "c" * 32, "at": now - 5, "chat": DM, "digest": "x"}
+LIVE = {"open": True, "chat": DM, "message_id": "om_live1", "sent_ts": now - 900, "digest": "x"}
+bad_records = {
+    "first without old": ({"open": True}, dict(GOOD, op="first")),
+    "first without digest": ({"open": True}, {"key": "c" * 32, "at": now - 5, "chat": DM, "op": "first", "old": None}),
+    "replace of a live card": (LIVE, dict(GOOD, op="replace", old="om_live1")),
+    "resend of a lost card": (dict(LIVE, needs_resend="expired"), dict(GOOD, op="resend", old="om_live1")),
+    "resend with old copies waiting": (dict(LIVE, pending_shrink=["om_older1"]), dict(GOOD, op="resend", old="om_live1")),
+    "first with a card": (LIVE, dict(GOOD, op="first", old=None)),
+    "wrong old": (dict(LIVE, needs_resend="expired"), dict(GOOD, op="replace", old="om_other1")),
+    "boolean time": ({"open": True}, dict(GOOD, op="first", old=None, at=True)),
+    "1970 time": ({"open": True}, dict(GOOD, op="first", old=None, at=1)),
+    "unknown via": ({"open": True}, dict(GOOD, op="first", old=None, via="cron")),
+    "extra key": ({"open": True}, dict(GOOD, op="first", old=None, extra=1)),
+    "digest not text": ({"open": True}, dict(GOOD, op="first", old=None, digest=3)),
+}
+for name, (start, ps) in bad_records.items():
+    for fn_name, fn in (("sync", pb.sync), ("resend", pb.resend)):
+        board.write_text(json.dumps(dict(start, pending_send=ps)))
+        before = board.read_bytes()
+        reset()
+        rc, out, err = quiet(fn, sd, False)
+        check(f"F3 {name} ({fn_name}): exit 1, no request, file unchanged",
+              rc == 1 and not calls and board.read_bytes() == before and "pending_send" in err)
+board.write_text(json.dumps(dict(LIVE, needs_resend="expired", pending_shrink=["om_new1"])))
+reset()
+rc, out, err = quiet(pb.sync, sd, False)
+b = saved()
+check("F3 a receipt naming an old copy waiting to shrink is not written (the board stays readable)",
+      rc == 1 and b["message_id"] == "om_live1" and "pending_send" in b and pb.read_board(board)[0] == "ok")
+board.write_text(json.dumps(dict(LIVE, needs_resend="expired",
+                                 pending_send=dict(GOOD, op="replace", old="om_live1", at=now - 3500))))
+before = board.read_bytes()
+reset()
+rc, out, err = quiet(pb.sync, sd, False)
+check("F3 a send record past Feishu's 1-hour key window is kept, nothing sent",
+      rc == 1 and not calls and board.read_bytes() == before and "--forget-pending" in err)
+reset()
+rc, out, err = quiet(pb.main, ["sync", "--forget-pending", "--state-dir", str(sd)])
+b = saved()
+check("F3 --forget-pending drops it and replaces the lost card with a new key",
+      rc == 0 and len([c for c in calls if c[0] == "send"]) == 1 and calls[0][3] != "c" * 32
+      and b["message_id"] == "om_new1" and "pending_send" not in b)
+
+# ---------- RECHECK-2 should-fix: external change of the send record, partial failure, wording of errors
+set_board(open=True, chat=DM)
+reset()
+
+
+def swap_key(chat):
+    b = saved()
+    b["pending_send"]["key"] = "d" * 32
+    board.write_text(json.dumps(b))
+    return {"message_id": "om_new1", "chat_id": chat}, ""
+
+
+reset(send=swap_key)
+rc, out, err = quiet(pb.resend, sd, False)
+check("should-fix: a send record replaced while the request was out is not overwritten by this receipt",
+      rc == 1 and saved()["pending_send"]["key"] == "d" * 32 and "message_id" not in saved() and "核对" in err)
+set_board(**LIVE)
+reset(patch=lambda mid: (True, ""))
+
+
+def turn_untrusted(chat):
+    board.write_text(json.dumps(dict(saved(), chat="oc_wrong")))
+    return {"message_id": "om_new9", "chat_id": chat}, ""
+
+
+reset(send=turn_untrusted)
+pb.time = Clock(now + 3600)  # past the resend quiet time
+try:
+    rc, out, err = quiet(pb.main, ["resend", "--state-dir", str(sd)])
+finally:
+    pb.time = real_time
+check("should-fix: board turned untrusted while a resend was out: exit 1 with a message, no traceback",
+      rc == 1 and "不是总助理私聊" in err and "Traceback" not in err)
+set_board(**dict(LIVE, pending_shrink=["om_older1"]))
+reset(patch=lambda mid: (False, '{"code": 429}') if mid == "om_older1" else (True, ""))
+rc, out, err = quiet(pb.sync, sd, False)
+check("should-fix: an old copy that could not be shrunk makes sync exit 1 even when the card was edited",
+      rc == 1 and "还有 1 张待处理" in err)
+for text in ("credential profile not found", "proxy server not found", "chat not found", "404 Not Found"):
+    check(f"should-fix: '{text}' does not count as the message being gone", pb.classify(text) == "error")
+check("should-fix: 'message has been deleted' still does", pb.classify("the message has been deleted") == "deleted")
+
+# ---------- RECHECK-2 should-fix: a temporary background failure is retried, so the last update is not stuck
+set_board(**LIVE)
+clear()
+task("ds", "bg", title="后台重试任务")
+attempts = []
+
+
+def flaky(mid):
+    attempts.append(mid)
+    return (False, '{"code": 429}') if len(attempts) < 3 else (True, "")
+
+
+reset(patch=flaky)
+clock = Clock(now)
+pb.time = clock
+try:
+    rc = quiet(pb.background_runner, sd)[0]
+finally:
+    pb.time = real_time
+check("should-fix: background retries a temporary edit failure with backoff until it goes through",
+      rc == 0 and len(attempts) == 3 and saved()["digest"] != "x" and clock.t == now + sum(pb.BACKOFF[:2])
+      and not (sd.parent / "board.dirty").exists())
+reset(patch=lambda mid: (False, '{"code": 429}'))
+set_board(**LIVE)
+pb.time = Clock(now)
+try:
+    rc = quiet(pb.background_runner, sd)[0]
+finally:
+    pb.time = real_time
+check("should-fix: after the last retry the mark stays for the next start",
+      rc == pb.TEMPFAIL and len(calls) == len(pb.BACKOFF) + 1 and (sd.parent / "board.dirty").exists())
+(sd.parent / "board.dirty").unlink()
+
+# ---------- RECHECK-2 should-fix: the size bound covers the larger request with lark-cli's escapes
+clear()
+for i in range(180):
+    task("ds", f"many{i}", title=f"很多任务之{i}号 <b>&", crew="开发：Claude Fable 5.2 · 审查：Codex",
+         eta_ts=now - 60)
+items, failed = pb.collect(sd, now)
+c = pb.fit(items, now, failed)
+content = json.dumps(c, ensure_ascii=False)
+post = json.dumps({"receive_id": DM, "msg_type": "interactive", "uuid": "e" * 32, "content": content}, ensure_ascii=False)
+go_like = post.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+check("should-fix: the chosen layout keeps a Go-escaped send request under 30 KB",
+      len(go_like.encode()) <= pb.size(c) <= pb.CARD_LIMIT < 30 * 1024)
+clear()
+
 # ---------- A3 / A4: the feishu-push hook never blocks, never changes the command's result, fires only on saves
 work = Path(tmp.name) / "hook"
 work.mkdir()

@@ -289,9 +289,16 @@ CREW_CAP = 40
 # prefix must be followed by "_" (":" for the session id) and the rest must hold a digit or be pure hex, so
 # 「context」「multitask」「dispatcher」「multitask_runner」 stay. The short
 # partner ids (br-/jo-/or-/ch-) need a standalone 8-hex-digit form, so 「or-review」 stays.
-CREW_IDS = re.compile(r"(?:orca_session_id:[0-9A-Za-z-]+|[_-]?(?:ctx|task|dispatch|msg)_"
-                      r"(?=[0-9A-Za-z_-]*[0-9]|[0-9a-fA-F]+(?![0-9A-Za-z_-]))[0-9A-Za-z]+(?:[_-][0-9A-Za-z]+)*"
-                      r"|(?<![A-Za-z0-9])(?:br|jo|or|ch)-[0-9a-f]{8}(?![0-9A-Za-z]))", re.I)
+# Orca ids. A hex id of 8-32 digits with at least one number is cut even glued to a name ("Codexctx_…",
+# "Codex_task_…", "Fable 5.2msg_…"), with one separator on each side. Anything else only as a word of its own
+# with a number in it or all hex ("task_abc", "task_xhZhang_824623"), so names like "multitask_runner_v2",
+# "LongCtx_128k" or "Code-ctx_face" stay whole.
+CREW_IDS = re.compile(r"orca_session_id:[0-9A-Fa-f-]+"
+                      r"|[_-]?(?i:ctx|task|dispatch|msg)_(?=[a-f]*[0-9])[0-9a-f]{8,32}"
+                      r"(?:(?![0-9A-Za-z_-])|[_-](?=[0-9A-Za-z]))"
+                      r"|(?<![0-9A-Za-z_-])(?i:ctx|task|dispatch|msg)_"
+                      r"(?:[0-9a-f]+|(?=[0-9A-Za-z_]*[0-9])[0-9A-Za-z]+(?:_[0-9A-Za-z]+)*)(?![0-9A-Za-z_-])"
+                      r"|(?<![A-Za-z0-9])(?:br|jo|or|ch)-[0-9a-f]{8}(?![0-9A-Za-z])")
 GLUE = re.compile(r"[\u200d\ufe00-\ufe0f\U0001f3fb-\U0001f3ff\u0300-\u036f\U000e0020-\U000e007f]")
 
 
@@ -301,7 +308,7 @@ def crew_text(raw):
     Saving and reading old values both go through here. Shown only as plain_text (crew_div), never as markdown."""
     s = CREW_IDS.sub(" ", str(raw or ""))
     s = re.sub(r"[（(]\s*[）)]", " ", s)
-    s = " ".join(s.split()).strip(" ·:：")
+    s = " ".join(s.split()).replace("： ", "：").strip(" ·:：")
     if len(s) <= CREW_CAP:
         return s
     cut = CREW_CAP - 1
