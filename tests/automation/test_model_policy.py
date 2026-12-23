@@ -11,7 +11,7 @@ sp=importlib.util.spec_from_loader("mp",L); mp=importlib.util.module_from_spec(s
 now=time.time(); iso=lambda t: time.strftime('%Y-%m-%dT%H:%M:%S.000Z', time.gmtime(t))
 def setup(sender="someone (your owner)", msg="把测线页改成手机优先", tier="opus"):
     root=Path(tempfile.mkdtemp()); mp.CLAUDE_LOGS=root; mp.STATE=root/'state.json'
-    mp.AGY_CACHE=root/'agy.json'
+    mp.AGY_CACHE=root/'agy.json'; mp.READINGS=root/'readings.json'   # never the real readings
     mp.fp_mod().EVENTS=root/'events.jsonl'
     mp.oa_mod().DB=root/'orca.db'
     with sqlite3.connect(mp.oa_mod().DB) as db:
@@ -44,7 +44,9 @@ mp.fp_mod().quiet_now=lambda n, *_: False
 mp.push=lambda args:calls.append(("push",args[args.index("--title")+1])) or True
 real_agy_usage=mp.agy_usage
 mp.agy_usage=lambda:{"week":(60, None)}
+real_quota=mp.quota; real_claude_live=mp.claude_live
 mp.quota=lambda k,n: None
+mp.claude_live=lambda refresh=False: None   # Orca's own usage sample: stubbed, asked for only in the tests below
 class R: pass
 def sent(cmd):
     """The stub sits at the process boundary: this is the exact call the real Orca accepted on 2026-12-21.
@@ -237,6 +239,208 @@ def down(cmd,**k):
 mp.subprocess.run=down
 check("Orca down: refused, not lost silently", oa.say("home-telesurgery","x") is False)
 mp.subprocess.run=run
+
+
+# ---- 事项 87 (2026-12-23): a quota that comes back before its reset time ends the lock; an older reading never does
+from unittest.mock import patch
+import contextlib, io
+T=lambda s: time.mktime(time.strptime("2026-"+s, "%Y-%m-%d %H:%M:%S"))
+RESET=T("12-24 09:00:00")
+EIGHT=[("TeleSurgery","telesurgery"),("DigitalSurgery","digitalsurgery"),("Assistant","assistant"),
+       ("CUHK-Assistant","cuhk-assistant"),("MedAir-Assistant","medair-assistant"),("Mail-Assistant","mail-assistant"),
+       ("Juan-Assistant","juan-assistant"),("Social-Assistant","social-assistant")]
+LIVE=[]                                  # (refresh,) for every time the policy asked Orca for its own sample
+def world(state, tier, weekly, fable):
+    """Eight bots on `tier`, a saved state and the readings file, all in a fresh folder."""
+    root=Path(tempfile.mkdtemp()); mp.CLAUDE_LOGS=root/'logs'; mp.STATE=root/'state.json'
+    mp.AGY_CACHE=root/'agy.json'; mp.READINGS=root/'readings.json'
+    mp.fp_mod().EVENTS=root/'events.jsonl'; mp.oa_mod().DB=root/'orca.db'
+    with sqlite3.connect(mp.oa_mod().DB) as db:
+        db.execute('create table agent_session_command_receipts(operation_id text, method text, status text)')
+        db.execute('create table agent_session_records(session_id text, record_json text)')
+        db.executemany('insert into agent_session_records values (?,?)',
+                       [(f'home-{folder}', '{"lease":{"runtimeFence":7}}') for _, folder in EIGHT])
+    fleet[:]=[bot(name, folder, tier) for name, folder in EIGHT]
+    mp.STATE.write_text(json.dumps(state)); readings(weekly, fable)
+    mp.quota=real_quota; mp.agy_usage=lambda:{"week":(60, None)}; mp.subprocess.run=run
+    mp.fp_mod().quiet_now=lambda n, *_: False; MOVE_FAIL[0]=False; SEND_OK[0]=True; LIVE.clear()
+    mp.claude_live=lambda refresh=False: LIVE.append(refresh)
+def readings(weekly, fable):
+    """What Orca has written: [time, percent used, reset time] points, only when the value changed."""
+    mp.READINGS.write_text(json.dumps({"version":1,"series":{
+        "local|claude|default|weekly":{"windowMinutes":10080,"points":weekly},
+        "local|claude|default|fableWeekly":{"windowMinutes":10080,"points":fable}}}))
+def refuse(folder, when, what="weekly limit"):
+    d=mp.CLAUDE_LOGS/f'-home-nealzhang--orca-bots-{folder}'; d.mkdir(parents=True, exist_ok=True)
+    lines=[{"type":"user","timestamp":iso(when-30),"message":{"content":"[Orca: Feishu / Lark · direct message · from someone (your owner)]\nx\n[Orca: their message]\n<<<\n继续\n>>>"}},
+           {"type":"assistant","timestamp":iso(when),"message":{"model":"<synthetic>","content":[{"type":"text","text":f"You've hit your {what} · resets Dec 24, 9am (Asia/Singapore)"}]}}]
+    with (d/f's-{int(when)}.jsonl').open("a") as f:
+        f.write("\n".join(json.dumps(x,ensure_ascii=False) for x in lines)+"\n")
+    os.utime(d/f's-{int(when)}.jsonl', (when, when))
+def at(when, *args):
+    """One timer run at `when`: (return code, calls, saved state)."""
+    calls.clear(); LIVE.clear()
+    with patch.object(time,"time",return_value=T(when) if isinstance(when,str) else when), \
+            patch.object(sys,"argv",["model-policy","apply",*args]):
+        rc=mp.main()
+    return rc, list(calls), json.loads(mp.STATE.read_text())
+def tiers(): return sorted({mp.tier_of(b) for b in fleet})
+def moves(c): return sorted(x[1] for x in c if x[0]=="move")
+
+# ① the day itself. The state is the one the old policy left behind: no locks, one `until`.
+OLD={"tier":"agy","why":"Claude 周额度 100%，AGY 额度也不够","until":RESET,"scanned":T("12-23 10:51:00"),
+     "at":T("12-23 10:51:00"),"model":mp.OPUS,"retry":[],
+     "resumed":{f"s-old:{T('12-22 10:44:57')}":T("12-22 10:45:30"), f"s-fable:{T('12-17 19:18:06')}":T("12-17 19:19:00")}}
+W=[[T("12-21 15:39:55"),96,RESET],[T("12-22 09:50:29"),100,RESET]]
+F=[[T("12-17 18:58:26"),91,RESET],[T("12-17 20:39:01"),100,RESET]]
+world(OLD, "agy", W, F)
+rc,c,st=at("12-23 10:52:00")
+check("①a 12-23 10:52, no new reading: stays on AGY", tiers()==["agy"] and not moves(c) and st["tier"]=="agy", (c, st))
+check("①a the old state becomes two locks dated at the 12-22 10:44:57 refusal",
+      st["locks"]=={"claude":{"at":T("12-22 10:44:57"),"until":RESET},"fable":{"at":T("12-22 10:44:57"),"until":RESET}}, st)
+readings(W+[[T("12-23 10:53:16"),0,RESET]], F+[[T("12-23 10:53:16"),0,RESET]])
+rc,c,st=at("12-23 10:59:00")
+check("①b 10:53 readings 0% / 0%, reset still 12-24 09:00: all eight back on Fable at once",
+      rc==0 and tiers()==["fable"] and moves(c)==sorted(n for n,_ in EIGHT) and st["tier"]=="fable"
+      and st["locks"]=={} and st["until"] is None, (c, st))
+check("①b Neal is told, every bot gets its hand-over", ("push","助手默认模型已切换") in c
+      and sum(x[0]=="send" and "【模型切换】" in x[2] and mp.NAMES["fable"] in x[2] for x in c)==8, c)
+check("①b reason on record", st["why"]=="Claude 周额度回到 0%" and set(st["early"])=={"claude","fable"}, st)
+rc,c,st=at("12-23 11:01:00")
+check("①b next run: nothing more", not moves(c) and not [x for x in c if x[0] in ("send","push")], c)
+# ①c what the upgrade meets on the real machine: old state, the 0% readings already in the file
+world(OLD, "agy", W+[[T("12-23 10:53:16"),0,RESET]], F+[[T("12-23 10:53:16"),0,RESET]])
+out=io.StringIO()
+with contextlib.redirect_stdout(out), patch.object(time,"time",return_value=T("12-23 11:24:00")), patch.object(sys,"argv",["model-policy","status"]):
+    mp.main()
+check("①c status shows the lock and what the next run does", "lock claude: since 12-22 10:44, until 12-24 09:00" in out.getvalue()
+      and "next apply: agy -> fable (Claude 周额度回到 0%)" in out.getvalue(), out.getvalue())
+before=mp.STATE.read_text()
+with contextlib.redirect_stdout(out):
+    rc,c,st=at("12-23 11:24:00","--dry-run")
+check("①c dry run: says so, changes nothing", out.getvalue().count("[dry-run]")>=8 and not moves(c)
+      and not [x for x in c if x[0]=="send"] and mp.STATE.read_text()==before and tiers()==["agy"] and True not in LIVE, (c, LIVE))
+rc,c,st=at("12-23 11:24:00")
+check("①c first run of the new policy at 11:24: straight back to Fable", tiers()==["fable"] and st["tier"]=="fable" and len(moves(c))==8, (c, st))
+
+# ② a reading from before the refusal never ends the lock
+NEW={"tier":"fable","scanned":T("12-23 10:04:00"),"at":T("12-23 10:04:00"),"until":None,"locks":{},"retry":[],"resumed":{}}
+W=[[T("12-23 10:00:00"),20,RESET]]; F=[[T("12-23 10:00:00"),15,RESET]]
+world(NEW, "fable", W, F)
+refuse("telesurgery", T("12-23 10:05:00"), "limit")
+rc,c,st=at("12-23 10:06:00")
+check("② 10:00 reading 20%, 10:05 refusal: down to AGY, lock dated 10:05", tiers()==["agy"] and len(moves(c))==8
+      and st["locks"]["claude"]=={"at":T("12-23 10:05:00"),"until":RESET}, st)
+check("② the refused turn is continued on AGY", sum(x[0]=="send" and "额度打断后自动接着做" in x[2] and x[3]=="home-telesurgery" for x in c)==1, c)
+for when in ("12-23 10:08:00","12-23 10:16:00","12-23 11:30:00","12-23 15:59:00"):
+    rc,c,st=at(when)
+    check(f"② {when[6:11]}: newest reading is still the 10:00 one, stays on AGY", tiers()==["agy"] and not moves(c) and st["tier"]=="agy", (c, st))
+readings(W+[[T("12-23 10:04:40"),21,RESET]], F)     # taken before the refusal, written after it (Orca writes up to 5 min late)
+rc,c,st=at("12-23 10:30:00")
+check("② a reading taken at 10:04:40 and written after the refusal: stays on AGY", tiers()==["agy"] and not moves(c), c)
+readings(W+[[T("12-23 10:05:00"),21,RESET]], F)     # the same second as the refusal
+rc,c,st=at("12-23 10:30:00")
+check("② a reading of the same second as the refusal: stays on AGY", tiers()==["agy"] and not moves(c), c)
+readings(W+[[T("12-23 10:14:59"),21,RESET]], F)     # inside the 10 minutes after the refusal
+rc,c,st=at("12-23 13:00:00")
+check("② a reading 9:59 after the refusal, however long ago: stays on AGY", tiers()==["agy"] and not moves(c), c)
+readings([[T("12-23 10:20:00"),91,RESET]], F)       # late enough, not low enough
+rc,c,st=at("12-23 10:30:00")
+check("② a later reading at 91%: stays on AGY, lock still dated 10:05", tiers()==["agy"] and not moves(c)
+      and st["locks"]["claude"]["at"]==T("12-23 10:05:00"), (c, st))
+readings(W+[[T("12-23 10:20:00"),22,RESET]], F)
+rc,c,st=at("12-23 10:30:00")
+check("② only a low reading from after the refusal ends it", tiers()==["fable"] and st["locks"]=={} and st["early"]=={"claude":RESET}, st)
+# ④ (after ②) refused again: down as usual, continued, and this time the unchanged kind of reading is not believed
+refuse("assistant", T("12-23 11:00:00"))
+rc,c,st=at("12-23 11:01:00")
+check("④ refused again after the early return: down to AGY again", tiers()==["agy"] and len(moves(c))==8 and st["tier"]=="agy"
+      and st["locks"]["claude"]=={"at":T("12-23 11:00:00"),"until":RESET,"floor":22}, st)
+check("④ Neal is told and the refused bot is continued", ("push","助手默认模型已切换") in c and ("push","额度打断，正在接手") in c
+      and sum(x[0]=="send" and "额度打断后自动接着做" in x[2] and x[3]=="home-assistant" for x in c)==1, c)
+readings(W+[[T("12-23 10:20:00"),22,RESET],[T("12-23 11:40:00"),23,RESET]], F)
+rc,c,st=at("12-23 11:45:00")
+check("④ no ping-pong: a reading that again does not show the limit keeps AGY", tiers()==["agy"] and not moves(c), c)
+readings(W+[[T("12-23 10:20:00"),22,RESET],[T("12-23 11:40:00"),23,RESET],[T("12-23 12:30:00"),0,RESET]], F)
+rc,c,st=at("12-23 12:35:00")
+check("④ a real drop (23% → 0%) ends that lock too", tiers()==["fable"] and st["locks"]=={}, st)
+# ④ on the day itself: back on Fable since 10:59, then the limit again
+world(OLD, "agy", [[T("12-22 09:50:29"),100,RESET],[T("12-23 10:53:16"),0,RESET]], [[T("12-17 20:39:01"),100,RESET],[T("12-23 10:53:16"),0,RESET]])
+at("12-23 10:59:00")
+refuse("digitalsurgery", T("12-23 14:00:00"))
+mp.agy_usage=lambda:{"week":(2, None)}
+rc,c,st=at("12-23 14:01:00")
+check("④ refused after the early return, AGY low too: Codex", tiers()==["codex"] and st["tier"]=="codex"
+      and st["why"].endswith("AGY 额度也不够") and st["until"]==RESET, st)
+mp.agy_usage=lambda:{"week":(60, None)}
+rc,c,st=at("12-23 14:03:00")
+check("④ AGY has quota again: AGY, still locked", tiers()==["agy"] and "claude" in st["locks"], st)
+rc,c,st=at(RESET+60)
+check("④ at the reset time every lock ends, with or without readings", tiers()==["fable"] and st["locks"]=={} and st["early"]=={}, st)
+world(OLD, "agy", [[T("12-22 09:50:29"),100,RESET],[T("12-23 10:53:16"),0,RESET]], [[T("12-17 20:39:01"),100,RESET],[T("12-23 10:53:16"),0,RESET]])
+at("12-23 10:59:00")
+readings([[T("12-23 10:53:16"),0,RESET],[T("12-23 16:00:00"),96,RESET]], [[T("12-23 10:53:16"),0,RESET],[T("12-23 16:00:00"),40,RESET]])
+rc,c,st=at("12-23 16:02:00")
+check("④ 96% reading after the early return: down again, dated at that reading", tiers()==["agy"]
+      and st["locks"]=={"claude":{"at":T("12-23 16:00:00"),"until":RESET}}, st)
+
+# ③ Claude is back, Fable is not: Opus
+LOCKED={"tier":"agy","why":"Claude 额度用完（12-22 10:44 被拒）","until":RESET,"scanned":T("12-23 10:51:00"),"at":T("12-23 10:51:00"),
+        "retry":[],"resumed":{},"locks":{"claude":{"at":T("12-22 10:44:57"),"until":RESET}}}
+world(LOCKED, "agy", [[T("12-22 09:50:29"),100,RESET],[T("12-23 10:53:16"),10,RESET]],
+      [[T("12-17 20:39:01"),100,RESET],[T("12-23 10:53:16"),98,RESET]])
+rc,c,st=at("12-23 10:59:00")
+check("③ Claude weekly 10%, new Fable reading 98%: Opus, not Fable", tiers()==["opus"] and len(moves(c))==8 and st["tier"]=="opus"
+      and st["locks"]=={"fable":{"at":T("12-23 10:53:16"),"until":RESET}} and st["until"]==RESET, st)
+check("③ the reason names both", st["why"]=="Claude 周额度回到 10%，Fable 周额度 98%", st["why"])
+readings([[T("12-23 10:53:16"),10,RESET]], [[T("12-23 10:53:16"),98,RESET],[T("12-23 12:00:00"),5,RESET]])
+rc,c,st=at("12-23 12:02:00")
+check("③ then Fable comes back as well: Fable", tiers()==["fable"] and st["locks"]=={} and st["why"]=="Fable 周额度回到 5%", st)
+# ③ the Fable lock is newer than the last Fable reading: a refusal on Fable at 10:57, Fable readings low
+LOCKED2=dict(LOCKED, locks={"claude":{"at":T("12-22 10:44:57"),"until":RESET},"fable":{"at":T("12-23 10:57:00"),"until":RESET}})
+world(LOCKED2, "agy", [[T("12-22 09:50:29"),100,RESET],[T("12-23 10:53:16"),10,RESET]], [[T("12-23 10:53:16"),30,RESET]])
+rc,c,st=at("12-23 10:59:00")
+check("③ Fable lock newer than its reading: Opus", tiers()==["opus"] and set(st["locks"])=={"fable"}
+      and st["why"]=="Claude 周额度回到 10%，Fable 额度还没恢复", st)
+# ③ old state, Fable's last reading is the 100% of 12-17 and nothing newer
+world(OLD, "agy", [[T("12-22 09:50:29"),100,RESET],[T("12-23 10:53:16"),10,RESET]], [[T("12-17 20:39:01"),100,RESET]])
+rc,c,st=at("12-23 10:59:00")
+check("③ old state, no new Fable reading: Opus", tiers()==["opus"] and set(st["locks"])=={"fable"}, st)
+
+# readings that Orca cannot write: it stores a value only when it changes, so 0% that stays 0% looks stale after 6 hours
+world(OLD, "agy", [[T("12-22 09:50:29"),100,RESET],[T("12-23 10:53:16"),0,RESET]], [[T("12-17 20:39:01"),100,RESET],[T("12-23 10:53:16"),0,RESET]])
+rc,c,st=at("12-23 18:00:00")
+check("7-hour-old 0% and Orca silent: not believed", tiers()==["agy"] and LIVE==[False,True] and st["refreshed"]==T("12-23 18:00:00"), (LIVE, st))
+rc,c,st=at("12-23 18:02:00")
+check("Orca is asked to read again at most every 30 minutes", LIVE==[False], LIVE)
+mp.claude_live=lambda refresh=False: LIVE.append(refresh) or {"at":T("12-23 18:03:00"),"weekly":(40,RESET),"fableWeekly":(0,RESET)}
+rc,c,st=at("12-23 18:04:00")
+check("Orca's own sample differs from the file (40%): wait for the file", tiers()==["agy"] and LIVE==[False], LIVE)
+mp.claude_live=lambda refresh=False: LIVE.append(refresh) or {"at":T("12-23 18:05:00"),"weekly":(0,RESET),"fableWeekly":(0,RESET)}
+rc,c,st=at("12-23 18:06:00")
+check("Orca's own sample from 18:05 still says 0%: the 10:53 reading counts, back to Fable", tiers()==["fable"] and LIVE==[False], (LIVE, st))
+rc,c,st=at("12-23 18:08:00")
+check("not locked: Orca is not asked at all", LIVE==[], LIVE)
+world(NEW, "fable", W, F); refuse("telesurgery", T("12-23 10:05:00"), "limit"); at("12-23 10:06:00")
+mp.claude_live=lambda refresh=False: LIVE.append(refresh) or {"at":T("12-23 17:00:00"),"weekly":(20,RESET),"fableWeekly":(15,RESET)}
+rc,c,st=at("12-23 17:01:00")
+check("Orca's sample only vouches for a reading; one from before the refusal stays too old", tiers()==["agy"] and not moves(c), c)
+def reply(claude): return lambda method, params=None, timeout=60: RPC.append((method, params)) or {"rateLimits":{"claude":claude}}
+RPC=[]; live_fn=real_claude_live
+src=(BIN/"model-policy").read_text()
+check("the only usage call is accounts.list (a read); the policy never spends a reset grant", src.count('orca_rpc("accounts.list"')==1
+      and "useClaudeResetGrant" not in src)
+mp.orca_rpc=reply({"status":"ok","updatedAt":1797996500309,"weekly":{"usedPercent":0,"resetsAt":1798074000000},"fableWeekly":{"usedPercent":3,"resetsAt":None},"session":None})
+check("Orca's reply is read as {at, weekly, fableWeekly}", live_fn()=={"at":1797996500.309,"weekly":(0,1798074000.0),"fableWeekly":(3,None)}
+      and RPC==[("accounts.list",{"refreshUsage":False})], RPC)
+RPC.clear(); live_fn(refresh=True)
+check("a refresh asks for Claude only", RPC==[("accounts.list",{"refreshProvider":"claude"})], RPC)
+mp.orca_rpc=reply({"status":"error","updatedAt":1797996500309,"weekly":None,"error":"Claude usage is rate limited right now."})
+check("Orca could not read the usage: no sample", live_fn(refresh=True) is None)
+def broken(*a, **k): raise RuntimeError("orca-rpc: Orca is not running")
+mp.orca_rpc=broken
+check("Orca down: no sample, no error", live_fn() is None and live_fn(refresh=True) is None)
+mp.orca_rpc=update; mp.quota=lambda k,n: None; mp.claude_live=lambda refresh=False: None
 
 # agy is found without PATH (the unit's PATH has no ~/.local/bin); no reading falls back to a recent cached one
 check("agy CLI resolved by full path", mp.AGY_BIN.startswith("/"), mp.AGY_BIN)

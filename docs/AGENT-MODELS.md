@@ -31,8 +31,12 @@
 | Claude 总周额度同上，或 bot 被拒「hit your limit」（非 Fable） | 切 Antigravity · Gemini 4 Carbon |
 | 该切 AGY，但 Gemini 剩余 < 5% | 切 Codex（默认模型） |
 | 额度重置时刻（读数或拒绝消息里的 resets 时间） | **所有** bot 不论当时用什么，一律切回 Claude · Fable 5.2 · high |
+| 额度提前恢复：最后一次拒绝或 95%+ 读数之后 10 分钟以上，出现一条低于 90% 的新读数 | 不等重置时刻，立即切回。Claude 总周额度和 Fable 都恢复切 Fable；只有 Claude 总周额度恢复、Fable 仍受限切 Opus |
 
 - 每 2 分钟检查一次。Orca 写读数不规律（12-17 18:58 到 20:39 没有任何读数），所以另外扫 bot 的 Claude 聊天记录，一出现「hit your … limit」就立刻切，这是兜底。
+- 提前恢复只认「限额之后」的读数。Orca 最多晚 5 分钟才把读数写进文件，所以文件里最新的一条可能比拒绝还早，这种读数不算（例：10:00 读数 20%，10:05 被拒，之后看到的仍是 10:00 那条，继续留在 AGY）。
+- 提前切回后又被拒，照常降档并接手。这把新锁要等读数比被拒时更低（真的重置过）或到重置时刻才解开，避免来回切换。
+- Orca 不保证一直在读 Claude 用量。锁定期间如果 Orca 自己的最近一次读取超过 30 分钟，`model-policy` 请 Orca 重读一次（`accounts.list` 带 `refreshProvider`，是对 Anthropic 用量接口的一次 GET，不调用模型、不耗 token），最多每 30 分钟一次。不会为了探测额度去发真实对话。
 - 只在换档时动 bot；中间手动改的模型保留到下一次换档。
 - 换模型只改变默认选择。新助手先读工作现场、原进度卡和已执行动作。切换提示只报告默认配置，消息送达只报告已请求接手。
 - 额度中断按每一路首次失败时间计时，上限 **10 分钟**。原话题由原助手接手，后台派工由原协调对话逐项核实。健康的任务继续，用户不用另开话题。详细流程见 [伙伴方案](PARTNER.md)。
@@ -104,7 +108,7 @@ Codex 没有可读的额度，固定用它自己的默认（gpt-6-astra · high�
 | 派 worker | `bin/worker-start`：bot 一律用它，自动补模型；直接调 `orca orchestration worker-start` 不带 `--model` 时，Orca 会用默认的 opus + medium，绕过本策略 |
 | 定时器 | `systemd/model-policy.timer`（装在 `~/.config/systemd/user`，每 2 分钟跑 `apply`） |
 | 当前状态 | `bin/model-policy status`：Claude 选了什么、为什么，Antigravity 现在用什么，每个 bot 的模型 |
-| 状态文件 | `~/.orca/model-policy.json`（当前档位、为什么、何时切回、上次扫描时间）、`~/.orca/model-policy-agy.json`（Antigravity 额度缓存） |
+| 状态文件 | `~/.orca/model-policy.json`（当前档位、为什么、何时切回、上次扫描时间；`locks` 记 Claude 总额度和 Fable 各自从何时起受限、何时重置）、`~/.orca/model-policy-agy.json`（Antigravity 额度缓存） |
 | Claude 额度读数 | `~/.config/orca/orca-usage-readings.json` → `series["local|claude|default|fableWeekly"]` 和 `["…|weekly"]` |
 | Antigravity 额度 | `agy usage` |
 | 派 worker 的剧本 | `skills/multi-agent-collab/SKILL.md` 第 2 节 |

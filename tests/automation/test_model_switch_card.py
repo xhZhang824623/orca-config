@@ -27,7 +27,7 @@ mp.fp_mod().quiet_now = lambda now: False
 now = time.mktime(time.strptime("2026-12-21 10:00", "%Y-%m-%d %H:%M"))
 reset = now + 3 * 86400 - 3600
 names = ["Assistant", "DigitalSurgery", "TeleSurgery", "CUHK-Assistant", "MedAir-Assistant", "Mail-Assistant",
-         "Juan-Assistant"]
+         "Juan-Assistant", "Social-Assistant"]
 bad = []
 
 
@@ -111,10 +111,10 @@ check("partial switch retains the previous tier and retry target", json.loads(mp
 text = apply({"tier": "agy", "until": reset}, ["agy"], cli="\n")
 check("failed collection explains fallback without claiming exhaustion",
       "AGY（Gemini 4 Carbon） → Codex" in text and "未读到 AGY 额度" in text and "额度也不够" not in text)
-text = apply({"tier": "opus"}, ["opus"] * 7, week=[[now, 99, reset]], agy={"5h": [4, now + 3600]})
-check("Claude and AGY low together, all seven names fit the card",
+text = apply({"tier": "opus"}, ["opus"] * 8, week=[[now, 99, reset]], agy={"5h": [4, now + 3600]})
+check("Claude and AGY low together, all eight names fit the card",
       "Claude 总周额度已用 99%" in text and "AGY 剩余额度低于 5%" in text
-      and "成功（7）" + "、".join(names) in text)
+      and "成功（8）" + "、".join(names) in text)
 text = apply({"tier": "codex", "until": reset, "why": "AGY 额度也不够"}, ["codex"], agy=gemini)
 check("AGY recovery supersedes old failure reason", "AGY 剩余额度已恢复" in text and "也不够" not in text)
 text = apply({"tier": "opus"}, [None], [[now, 25, None]])
@@ -122,4 +122,16 @@ check("unknown source and recovery without reset time", "未知模型 → Claude
 text = apply({}, ["fable"], [[now - 600, 82], [now, 90]], errors={"Assistant": TimeoutError()})
 check("projected exhaustion and no verified changes", "预计 15 分钟内用完" in text and "成功（0）" in text
       and "Assistant（更新超时）" in text)
+# 2026-12-23: the quota came back a day before its reset time
+locked = {"tier": "agy", "until": reset, "why": "Claude 额度用完（12-20 10:44 被拒）",
+          "locks": {"claude": {"at": now - 86400, "until": reset}}}
+text = apply(locked, ["agy"] * 8, [[now - 1800, 0, reset]], [[now - 1800, 0, reset]], gemini)
+check("early return to Fable: transition, measured reason, no future return, all eight",
+      "AGY（Gemini 4 Carbon） → Claude Fable 5.2" in text and "Claude 总周额度已用比例降至 0%，低于 90% 恢复线" in text
+      and "预计" not in text and "Claude 总周额度剩 100% · 12-24 09:00 重置" in text
+      and "成功（8）" + "、".join(names) in text)
+text = apply(locked, ["agy"] * 8, [[now - 1800, 98, reset]], [[now - 1800, 10, reset]], gemini)
+check("Claude back, Fable still out: Opus, both reasons in full, return time",
+      "AGY（Gemini 4 Carbon） → Claude Opus 5.5" in text and "Claude 周额度回到 10%，Fable 周额度已用 98%，达到 95% 切换线" in text
+      and "预计 12-24 09:00 自动切回 Fable" in text and "…" not in text and "成功（8）" in text)
 sys.exit(bool(bad))

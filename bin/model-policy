@@ -12,10 +12,20 @@ No other Claude model (Sonnet, Haiku) is ever used.
   tier "codex"  same, but Antigravity is low too: Codex + its default model
 At the Claude reset time (from the readings or the limit message) every bot goes back to claude + Fable,
 whatever agent or model it is on (Neal: 「不论当时的是啥 Agent 和模型，都切回去 Fable」).
+The bots also go back before that time when the quota itself comes back early (2026-12-23: Claude was reset a
+day early, the readings said 0% and the bots still sat on AGY until Neal noticed). What is out of quota is
+kept as two locks, "claude" (every Claude model) and "fable" (Fable only), each with the time of its last
+refusal or low reading. A lock ends at its reset time, or as soon as a reading taken at least 10 minutes after
+that time shows the quota under 90%. A reading from before the refusal never ends it: Orca stores a reading up
+to 5 minutes late, so the newest one in the file can still be older than the refusal. Fable still locked when
+Claude comes back: Opus. A bot refused again after such an early return goes down as usual, and that lock then
+needs a reading lower than the one that failed to see the refusal coming.
 
 Each run (model-policy.timer, every 2 minutes):
   1. reads Orca's usage readings (~/.config/orca/orca-usage-readings.json) and projects them 15 min ahead,
-     because Orca writes them irregularly (none from 18:58 to 20:39 on 2026-12-17);
+     because Orca writes them irregularly (none from 18:58 to 20:39 on 2026-12-17). While a lock is on and
+     Orca's own last Claude sample is over 30 minutes old, it asks Orca to read the usage again (accounts.list
+     with refreshProvider: one GET to Anthropic's usage endpoint, no model call, no tokens);
   2. scans the bots' Claude chat logs for the refusal "You've hit your … limit" written since the last run:
      the backstop when the readings were too late. Each refused turn is continued automatically on the new
      model: the bot is woken with what it was doing and told to check what is already done first (Neal
@@ -59,6 +69,9 @@ AGY_BOT_MODEL = "gemini-4-carbon"                      # bots (orca agent models
 AGY_BEST, AGY_LIGHT = "gemini-4-carbon-high", "gemini-4-neon-xhigh"   # workers (worker-start ids)
 AGY_LIGHT_BELOW, AGY_SKIP_BELOW = 20, 5    # percent of Gemini quota REMAINING (lower of 5-hour and weekly)
 SWITCH_AT = 95                             # percent used
+RECOVER_BELOW = 90                         # percent used: a locked quota is back only under this
+RECOVER_MARGIN = 10 * 60                   # ... in a reading taken this long after the last refusal or low reading
+REFRESH_AFTER = 30 * 60                    # locked, and Orca's last Claude sample is older: have Orca read again
 LOOKAHEAD = 15 * 60                        # switch now if the trend reaches 100% within this
 STALE = 6 * 3600                           # older readings say nothing about now
 TIERS = ("fable", "opus", "agy", "codex")
@@ -69,6 +82,8 @@ LAUNCH = {
     "codex": ("codex", None),              # Codex's default model
 }
 SHORT = {"fable": "Fable", "opus": "Opus", "agy": "AGY", "codex": "Codex"}
+# lock -> (readings series, name in the state's "why", name on the Feishu card)
+LOCKS = {"claude": ("weekly", "Claude 周额度", "Claude 总周额度"), "fable": ("fableWeekly", "Fable 周额度", "Fable 周额度")}
 NAMES = {"fable": "Claude Fable 5.2", "opus": "Claude Opus 5.5", "agy": "AGY（Gemini 4 Carbon）", "codex": "Codex"}
 USER_RE = re.compile(r'"type":\s*"user"')
 FEISHU_RE = re.compile(r"\[Orca: Feishu / Lark · ([^·\]]+?) · from ([^\]]*)\][\s\S]*?<<<\n([\s\S]*?)\n>>>")
@@ -303,9 +318,9 @@ def refusals(since, now):
 
 # ---------------------------------------------------------------- bots
 
-def orca_rpc(method, params=None):
+def orca_rpc(method, params=None, timeout=60):
     args = [str(HERE / "orca-rpc"), method] + ([json.dumps(params)] if params is not None else [])
-    r = subprocess.run(args, capture_output=True, text=True, timeout=60)
+    r = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
     if r.returncode:
         raise RuntimeError((r.stderr or r.stdout).strip())
     out = json.loads(r.stdout)
@@ -323,6 +338,158 @@ def tier_of(bot):
     if agent == "claude":
         return {FABLE: "fable", OPUS: "opus"}.get(launch.get("model"), "other-claude")
     return {"antigravity": "agy", "codex": "codex"}.get(agent, agent)
+
+
+# ---------------------------------------------------------------- locks: what is out of quota, and since when
+
+def claude_live(refresh=False):
+    """Orca's own latest Claude usage sample, {"at", "weekly": (pct, reset), "fableWeekly": (pct, reset)}, or
+    None when Orca cannot say. refresh=True has Orca read the usage first: one GET to Anthropic's usage endpoint
+    (api.anthropic.com/api/oauth/usage), no model call and no tokens (read in Orca's code, 2026-12-23).
+    Never raises: without it the policy works from the readings file alone."""
+    try:
+        params = {"refreshProvider": "claude"} if refresh else {"refreshUsage": False}
+        claude = orca_rpc("accounts.list", params, timeout=30)["rateLimits"]["claude"]
+        def seconds(ms):                              # Orca's times are in milliseconds
+            return timestamp(ms / 1000) if type(ms) in (int, float) else None
+        if claude.get("status") != "ok" or not seconds(claude.get("updatedAt")):
+            return None
+        live = {"at": seconds(claude["updatedAt"])}
+        for key in ("weekly", "fableWeekly"):
+            window = claude.get(key)
+            if isinstance(window, dict) and valid_pct(window.get("usedPercent")):
+                live[key] = (window["usedPercent"], seconds(window.get("resetsAt")))
+        return live
+    except Exception:  # noqa: BLE001 - Orca down, an older Orca without the method, a changed reply
+        return None
+
+
+def confirmed(key, now, live):
+    """quota(key), also when its last reading is older than STALE but Orca's own sample from the last hour still
+    shows the same value: Orca stores a reading only when the value changes, so a quota that stays at 0% looks
+    stale in the file. The reading keeps its own time; `live` only says it is still true."""
+    q = quota(key, now)
+    if q or not live or key not in live or not 0 <= now - live["at"] <= 3600:
+        return q
+    pts = series(key)
+    if not pts:
+        return None
+    (ts, pct, reset), (live_pct, live_reset) = pts[-1], live[key]
+    same_reset = reset == live_reset or (reset and live_reset and abs(reset - live_reset) <= 60)
+    if abs(live_pct - pct) < 1 and same_reset and live["at"] >= ts:
+        return {"pct": pct, "projected": pct, "reset": reset, "at": ts}
+    return None
+
+
+def legacy_locks(state, now):
+    """Locks for a state saved before 2026-12-23, which had only the tier and one `until`. The time of the lock is
+    the newest refusal or 95%+ reading the state and the readings still show. With none of them: the state's last
+    run, so only a reading from after the upgrade ends the lock."""
+    tier = state.get("move_target") or state.get("tier") or ("opus" if state.get("model") == OPUS else "fable")
+    if tier == "fable":
+        return {}
+    seen = [h.get("at") for h in state.get("retry") or [] if isinstance(h, dict)]
+    for rid in state.get("resumed") or {}:           # "<session>:<time of the refusal>"
+        try:
+            seen.append(float(rid.rsplit(":", 1)[1]))
+        except (IndexError, ValueError):
+            pass
+    seen = [t for t in seen if timestamp(t) and t <= now]
+    locks = {}
+    for kind, (key, _, _) in LOCKS.items():
+        pts = series(key)
+        still_high = bool(pts) and pts[-1][1] >= SWITCH_AT and (not pts[-1][2] or now < pts[-1][2])
+        if kind == ("fable" if tier == "opus" else "claude"):
+            until = timestamp(state.get("until"))
+        elif still_high:                              # on AGY or Codex, and Fable's last reading is 95%+ as well
+            until = pts[-1][2] or timestamp(state.get("until"))
+        else:
+            continue
+        high = [p[0] for p in pts if p[1] >= SWITCH_AT][-1:]
+        locks[kind] = {"at": max(seen + high, default=timestamp(state.get("at")) or 0), "until": until}
+    return locks
+
+
+def saved_locks(state, now):
+    locks = state["locks"] if isinstance(state.get("locks"), dict) else legacy_locks(state, now)
+    result = {}
+    for kind, lock in locks.items():
+        if kind in LOCKS and isinstance(lock, dict):
+            result[kind] = {"at": timestamp(lock.get("at")) or 0, "until": timestamp(lock.get("until"))}
+            if valid_pct(lock.get("floor")):
+                result[kind]["floor"] = lock["floor"]
+    return result
+
+
+def recovered(q, lock):
+    """Reading `q` proves the quota behind `lock` is back before its reset time."""
+    return (q is not None and q["at"] > lock["at"] + RECOVER_MARGIN and not low(q)
+            and q["pct"] < min(lock.get("floor", RECOVER_BELOW), RECOVER_BELOW))
+
+
+def decide(state, fable, week, fable_hit, claude_hit, now, live=None):
+    """The locks after this run's refusals and readings: {"locks", "early", "why", "reason", "until", "fresh"}.
+
+    A lock is {"at": time of its last refusal or low reading, "until": its reset time, "floor": optional}.
+    "early" remembers a lock that ended before its reset time, until that time: a refusal in between means the
+    readings did not see the limit, so the new lock gets a "floor" and only a reading below it ends that lock
+    early. Without it the bots would go back and forth for as long as the readings stay low."""
+    locks = saved_locks(state, now)
+    early = {k: v for k, v in (state.get("early") or {}).items() if k in LOCKS and timestamp(v) and now < v}
+    quotas, hits = {"claude": week, "fable": fable}, {"claude": claude_hit, "fable": fable_hit}
+    fresh = set()
+    for kind in LOCKS:
+        q, hit = quotas[kind], hits[kind]
+        if not hit and not low(q):
+            continue
+        fresh.add(kind)
+        old = locks.get(kind, {})
+        lock = {"at": max([h["at"] for h in hit] + ([q["at"]] if low(q) else []) + [old.get("at") or 0]),
+                "until": max([h["reset"] for h in hit if h.get("reset")]
+                             + [(q or {}).get("reset") or 0, old.get("until") or 0]) or None}
+        if hit and kind in early and not low(q):
+            lock["floor"] = min(q["pct"] if q else 0, old.get("floor", RECOVER_BELOW))
+        elif "floor" in old:
+            lock["floor"] = old["floor"]
+        locks[kind] = lock
+    back = {}                                         # kind -> (why, reason on the card) for a lock that ended
+    for kind, (key, short, long) in LOCKS.items():
+        lock = locks.get(kind)
+        if not lock or kind in fresh:
+            continue
+        q = confirmed(key, now, live)
+        if not lock["until"] and q and q["reset"] and q["reset"] > now:
+            lock["until"] = q["reset"]                # a refusal without a readable reset time
+        if lock["until"] and now >= lock["until"]:
+            back[kind] = (f"额度已在 {hm(lock['until'])} 重置",) * 2
+        elif recovered(q, lock):
+            back[kind] = (f"{short}回到 {q['pct']:g}%",
+                          f"{long}已用比例降至 {q['pct']:g}%，低于 {RECOVER_BELOW}% 恢复线")
+            early[kind] = lock["until"] or q["reset"] or now + 7 * 86400
+        else:
+            continue
+        del locks[kind]
+    why, reason = state.get("why", ""), None
+    if "claude" in locks:
+        if "claude" in fresh:
+            q = week or {}
+            why = (f"Claude 额度用完（{hm(claude_hit[-1]['at'])} 被拒）" if claude_hit
+                   else f"Claude 周额度 {trend(q)}")
+            reason = why if claude_hit else quota_reason("Claude 总周额度", q)
+    elif "fable" in locks:
+        if "fable" in fresh:
+            q = fable or {}
+            why = (f"Fable 额度用完（{hm(fable_hit[-1]['at'])} 被拒）" if fable_hit
+                   else f"Fable 周额度 {trend(q)}")
+            reason = why if fable_hit else quota_reason("Fable 周额度", q)
+        elif "claude" in back:
+            why = reason = "Fable 额度还没恢复"
+        if "claude" in back:                          # Claude is back, Fable is not: Opus
+            why, reason = f"{back['claude'][0]}，{why}", f"{back['claude'][0]}，{reason or why}"
+    elif back:
+        why, reason = back.get("claude") or back["fable"]
+    until = max((lock["until"] or 0 for lock in locks.values()), default=0) or None
+    return {"locks": locks, "early": early, "why": why, "reason": reason, "until": until, "fresh": fresh}
 
 
 def push_key(name):
@@ -591,6 +758,14 @@ def main():
         return 0
     if cmd == "status":
         print(f"tier: {tier} ({state.get('why', '')}); back to Fable at {hm(state.get('until'))}")
+        for kind, lock in saved_locks(state, now).items():
+            print(f"lock {kind}: since {hm(lock['at'])}, until {hm(lock['until'])}"
+                  + (f"; ends early only on a reading under {lock['floor']:g}%" if "floor" in lock else "")
+                  + ("" if "locks" in state else " (worked out from a state saved before 2026-12-23)"))
+        d = decide(state, fable, week, [], [], now, claude_live())
+        ahead = "agy or codex" if "claude" in d["locks"] else "opus" if "fable" in d["locks"] else "fable"
+        if tier not in ahead.split(" or "):           # by the readings alone; apply also scans for refusals
+            print(f"next apply: {tier} -> {ahead} ({d['why']})")
         for k, q in (("Fable weekly", fable), ("Claude weekly", week)):
             print(f"{k}: " + (f"{q['pct']}% (trend {q['projected']}% in 15 min; reading {hm(q['at'])}, "
                               f"resets {hm(q['reset'])})" if q else "no fresh reading"))
@@ -611,41 +786,33 @@ def main():
     fable_hit = [h for h in signals if h["kind"] == "fable"]
     claude_hit = [h for h in signals if h["kind"] == "claude"]
 
-    # 1 + 2 -> the tier this run wants
-    until = state.get("until")
-    agy = reason = None
-    if tier != "fable" and not until and fable and fable.get("reset"):
-        until = fable["reset"]                     # state from the old policy: it never stored one
-    want, why = state.get("move_target", tier), state.get("why", "")
-    if want != "fable" and until and now >= until:
-        want, why, until = "fable", f"额度已在 {hm(until)} 重置", None
-    elif want != "fable" and not until and fable and fable["pct"] < 90 and not low(week) and not retry:
-        want, why = "fable", f"Fable 周额度回到 {fable['pct']}%"
-        reason = f"Fable 周额度已用比例降至 {fable['pct']:g}%，低于 90% 恢复线"
-    claude_out = claude_hit or low(week)
-    if claude_out or want in ("agy", "codex"):
+    # 1 + 2 -> what is out of quota now, and the tier that follows from it
+    live, refreshed = None, timestamp(state.get("refreshed"))
+    if state.get("locks") or ("locks" not in state and state.get("move_target", tier) != "fable"):
+        live = claude_live()
+        if (not live or now - live["at"] > REFRESH_AFTER) and now - (refreshed or 0) > REFRESH_AFTER:
+            if DRY_RUN:
+                print("[dry-run] would ask Orca to read the Claude usage again (no tokens)")
+            else:
+                refreshed = now
+                live = claude_live(refresh=True) or live
+    d = decide(state, fable, week, fable_hit, claude_hit, now, live)
+    locks, why, reason, until = d["locks"], d["why"], d["reason"], d["until"]
+    agy = None
+    if "claude" in locks:
         agy = agy_usage()
         want = "agy" if agy_choice(agy, now)[0] != "codex" else "codex"
-    if claude_out:
-        q = week or {}
-        why = (f"Claude 额度用完（{hm(claude_hit[-1]['at'])} 被拒）" if claude_hit
-               else f"Claude 周额度 {trend(q)}")
-        reason = why if claude_hit else quota_reason("Claude 总周额度", q)
-        if want == "codex":
+        if "claude" in d["fresh"] and want == "codex":
             why += "，AGY 额度也不够"
-        until = max([h["reset"] for h in claude_hit if h["reset"]] + [q.get("reset") or 0, until or 0]) or None
-    elif want == "fable" and (fable_hit or low(fable)):
-        q = fable or {}
-        want = "opus"
-        why = (f"Fable 额度用完（{hm(fable_hit[-1]['at'])} 被拒）" if fable_hit
-               else f"Fable 周额度 {trend(q)}")
-        reason = why if fable_hit else quota_reason("Fable 周额度", q)
-        until = max([h["reset"] for h in fable_hit if h["reset"]] + [q.get("reset") or 0, until or 0]) or None
+    else:
+        want = "opus" if "fable" in locks else "fable"
 
     # A partial switch leaves the global tier unchanged. Keep the target until every move is verified.
     moved, failed, handed = {}, {}, {}
     if want != tier:
-        moved, failed, handed = move(want, why, every_bot=(want == "fable"))
+        # Back up the chain (to Fable, or from AGY/Codex to Opus while Fable is still out): every bot.
+        up = want == "fable" or (want == "opus" and tier in ("agy", "codex"))
+        moved, failed, handed = move(want, why, every_bot=up)
     elif retry or hits:
         # A failed or manually reverted bot may still be on the refused model.
         folders = {h["folder"] for h in retry + hits if not h.get("pending")}
@@ -656,8 +823,10 @@ def main():
 
     new_tier = tier if failed else want
     st = {"tier": new_tier, "why": why, "until": until, "scanned": now, "at": now,
-          "model": OPUS if new_tier != "fable" else FABLE,
+          "model": OPUS if new_tier != "fable" else FABLE, "locks": locks, "early": d["early"],
           "resumed": {k: v for k, v in (state.get("resumed") or {}).items() if now - v < 7 * 86400}}
+    if refreshed:
+        st["refreshed"] = refreshed
     if failed:
         st["move_target"] = want
     actual = {b["folder"]: (b["name"], tier_of(b)) for b in bots()} if retry or hits else {}

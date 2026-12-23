@@ -88,7 +88,7 @@ bot 用的 8 个 profile 不用手抄密钥：Orca 链接好各 bot 的飞书应
 |---|---|
 | `orca-snapshot.timer` | 每晚跑 `bin/backup-orca`：bot、Orca 设置、定时任务、systemd 单元、邮箱助手代码备份到私有仓库 `orca-backup` 并推送 |
 | `slot-lease-reap.timer` | 每小时回收孤儿槽位 |
-| `model-policy.timer` | 每 10 分钟按 Fable 额度把所有 Claude bot 切到 Fable 5.2 或 Opus 5.5（high） |
+| `model-policy.timer` | 每 2 分钟按 Claude 和 AGY 额度给所有 bot 换档（Fable 5.2 → Opus 5.5 → AGY → Codex），额度重置或提前恢复时切回；规则见 [AGENT-MODELS](AGENT-MODELS.md) |
 | `feishu-push-reap.timer` | 每 10 分钟：发出免打扰时段压着的卡、叫醒到点的默认决策、把超时的实时进度卡标红；再跑 `needs-you-relay`，把没上飞书的 Orca「Needs you」问题转到飞书 |
 | `feishu-trigger-morning-brief.timer` | 每天早报 |
 | `feishu-trigger-feedback-patrol.timer` | 每天 08:30 反馈巡检（结论写进 patrol/<日期>/summary.md 给早报） |
@@ -295,6 +295,17 @@ Docker 或镜像不可用时使用 bubblewrap，临时家目录，网络隔离�
 每日备份和离线备份都使用 `partner-backup`。它在 `~/.cache/partner-backup/db/` 下生成 `rebuild.json`、`tools/` 和 `worlds/`。各世界的记录数来自 SQLite 在线备份。换机请优先还原 `worlds/` 下的三份一致副本到 `~/.local/state/partner/`，不要带上旧库的 WAL 和 SHM 文件。
 
 演练核对助手目录、身份、规则、世界记录条数和工作记录库，运行快照中的 `bin/card-render --check` 和 `bin/selfcheck`。缺失、损坏或条数不符都会报错。保留对含 `partner/rebuild.json` 的旧样本的兼容。
+
+## Claude 额度读数从哪来，能刷新到什么程度
+
+`model-policy` 判断额度看两样：`~/.config/orca/orca-usage-readings.json` 和助手 Claude 聊天记录里的拒绝。Orca 手里的最近一次读取只用来确认「文件里那条旧读数现在还是这个值」，不单独当作恢复的依据。换机或升级 Orca 后按下面核对，对不上就先别指望提前切回。
+
+- 读数由 Orca 写。Orca 用登录凭据对 `https://api.anthropic.com/api/oauth/usage` 发 GET 读取 Claude 用量，不调用模型、不耗 token。
+- 数值变了（差 1 个百分点以上，或重置时间变了）才记一条，时间是读取的时刻；写进文件最多晚 5 分钟。所以「最后一条读数很旧」可能只是数值没变，文件里最新的一条也可能比刚发生的拒绝更早。
+- Orca 不保证一直在读（和界面上是否显示用量有关；2026-12-23 实测助手全在 AGY 时约 5 到 10 分钟读一次）。锁定期间，Orca 最近一次读取超过 30 分钟时，`model-policy` 请 Orca 重读一次，最多每 30 分钟一次：`bin/orca-rpc accounts.list '{"refreshProvider":"claude"}'`。只想看 Orca 手里的最近一次读取，用 `'{"refreshUsage":false}'`，看返回里的 `rateLimits.claude`（`updatedAt` 是毫秒）。
+- 这个刷新接口不在 Orca 的公开命令里，是 2026-12-23 从 Orca 12-22 的安装包里读出来并在本机试过的（1.3 秒返回，读数不变）。Orca 升级后可能改名或消失：那时刷新静默失败，`model-policy` 照常只靠读数文件工作，提前切回会慢到下一次 Orca 自己读数。
+- 没有零 token 的刷新可用时，不要用真实对话去探测额度。`accounts.useClaudeResetGrant` 会消耗一次重置机会，自动化不许调用。
+- 核对：`bin/model-policy status` 会列出当前的锁（`lock claude: since …, until …`）和下一次 `apply` 打算怎么切；`bin/model-policy apply --dry-run` 只打印不动手。
 
 ## 中断接手和七个助手的共同规则
 
