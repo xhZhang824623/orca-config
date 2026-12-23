@@ -284,11 +284,15 @@ def plain(what, raw, cap=None, min_cjk=0):
 
 
 CREW_CAP = 40
-# internal ids, also when glued to Chinese text or in capitals: ctx_…, task_…, dispatch_…, br-…, jo-…, or-…, msg_…,
-# orca_session_id:…; an id needs a digit, so plain words like 「or」 stay
-CREW_IDS = re.compile(r"(?<![A-Za-z0-9])(?:orca_session_id|dispatch|task|ctx|msg|br|jo|or)[_:-]"
-                      r"(?=[0-9A-Za-z_-]*[0-9])[0-9A-Za-z_-]+", re.I)
-GLUE = re.compile(r"[\u200d\ufe00-\ufe0f\U0001f3fb-\U0001f3ff\u0300-\u036f]")  # parts of one visible character
+# Internal ids. Fixed formats (ctx_…, task_…, dispatch_…, msg_…, orca_session_id:…) are removed whole wherever they
+# start, even glued to a model name (「Codexctx_…」) and without digits when the rest is hex (「task_abc」); the
+# prefix must be followed by "_" (":" for the session id) and the rest must hold a digit or be pure hex, so
+# 「context」「multitask」「dispatcher」「multitask_runner」 stay. The short
+# partner ids (br-/jo-/or-/ch-) need a standalone 8-hex-digit form, so 「or-review」 stays.
+CREW_IDS = re.compile(r"(?:orca_session_id:[0-9A-Za-z-]+|[_-]?(?:ctx|task|dispatch|msg)_"
+                      r"(?=[0-9A-Za-z_-]*[0-9]|[0-9a-fA-F]+(?![0-9A-Za-z_-]))[0-9A-Za-z]+(?:[_-][0-9A-Za-z]+)*"
+                      r"|(?<![A-Za-z0-9])(?:br|jo|or|ch)-[0-9a-f]{8}(?![0-9A-Za-z]))", re.I)
+GLUE = re.compile(r"[\u200d\ufe00-\ufe0f\U0001f3fb-\U0001f3ff\u0300-\u036f\U000e0020-\U000e007f]")
 
 
 def crew_text(raw):
@@ -302,6 +306,9 @@ def crew_text(raw):
         return s
     cut = CREW_CAP - 1
     while cut > 0 and (GLUE.match(s[cut]) or GLUE.match(s[cut - 1])):
+        cut -= 1
+    flags = len(s[:cut]) - len(s[:cut].rstrip("".join(chr(c) for c in range(0x1F1E6, 0x1F200))))
+    if flags % 2:
         cut -= 1
     return s[:cut].rstrip() + "…"
 
@@ -1061,7 +1068,7 @@ def progress_repost(bot_key, bot, task, raw, crew=None):
             if not has_live_card(t):
                 print(f"{key}: no progress card (lone question), nothing re-sent")
                 continue
-            changed = False
+            changed, before_crew = False, t.get("crew")
             if crew is not None and (crew_text(crew) or None) != crew_line(t):  # --crew with --progress --task
                 if crew_text(crew):
                     t["crew"] = crew_text(crew)
@@ -1080,8 +1087,14 @@ def progress_repost(bot_key, bot, task, raw, crew=None):
             old_id = t.pop("message_id", None)
             t.pop("held", None)
             if not publish(bot, t, now, path, hold=False):
-                if old_id:
-                    t["message_id"] = old_id
+                if changed:  # keep the last line that reached Neal, so a retry sees the change again
+                    if before_crew is None:
+                        t.pop("crew", None)
+                    else:
+                        t["crew"] = before_crew
+                if old_id or changed:
+                    if old_id:
+                        t["message_id"] = old_id
                     save(path, t)
                 rc = 1
                 continue

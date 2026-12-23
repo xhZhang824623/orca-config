@@ -294,6 +294,30 @@ for raw, want in (("开发：Codex（ctx_2231e1a81507）task_107d809d31a9", "开
     shown = json.dumps(four(raw), ensure_ascii=False) if got else ""
     check(f"B1 {raw!r} -> {got!r}", got == want and not any(x in shown.lower() for x in
           ("ctx_", "task_", "dispatch_", "br-4d", "or-7b", "orca_session")))
+# R3 (recheck): fixed-format ids go whole wherever they start; ordinary English words stay
+for raw, want in (("开发：Codexctx_2231e1a81507", "开发：Codex"), ("审查：task_deadbeefcafe", "审查"),
+                  ("开发：ctx_abcdefabcdef", "开发"), ("task_abc", ""), ("Codex task_abc", "Codex"),
+                  ("开发：Claude Fable 5.2msg_0a1b2c3d", "开发：Claude Fable 5.2"),
+                  ("开发：Codex_task_107d809d31a9", "开发：Codex")):
+    got = fp.crew_text(raw)
+    shown = json.dumps(four(raw), ensure_ascii=False) if got else ""
+    check(f"R3 {raw!r} -> {got!r}", got == want and not any(x in shown.lower() for x in
+          ("ctx_", "task_", "dispatch_", "msg_")))
+for word in ("context", "multitask", "dispatcher", "subtask", "task force", "multitask_runner", "or-review",
+             "Codex or Claude", "ctx", "task"):
+    check(f"R3 boundary: {word!r} stays", fp.crew_text(f"开发：{word}") == f"开发：{word}")
+# the CLI path: saved state, a later update without --crew, and every card type read the cleaned value
+fp.save(path, dict(live, message_id="om_example", chat="oc_example"))
+args = ["feishu-push", "--as", "assistant", "--task", "seating", "--crew", "开发：Codexctx_2231e1a81507"]
+with patch.object(fp.time, "time", return_value=now), patch.object(sys, "argv", args):
+    assert fp.main() == 0
+st = json.loads(path.read_text())
+check("R3 saved through the CLI without the id", st["crew"] == "开发：Codex")
+old_value = dict(live, crew="审查：task_deadbeefcafe")  # an old state file saved before this fix
+check("R3 old saved value is cleaned when read, on every card",
+      all("deadbeef" not in json.dumps(c, ensure_ascii=False) and "审查" in json.dumps(c, ensure_ascii=False)
+          for c in four(old_value["crew"]).values()))
+check("B5 a cut never leaves half a flag", "🇸" not in fp.crew_text("甲" * 38 + "🇸🇬开发"))
 long_id = "甲" * 38 + "ctx_2231e1a81507"
 check("B1 cleaned before cutting: a long id at the end leaves no fragment",
       fp.crew_text(long_id) == "甲" * 38 and "ctx" not in fp.crew_text(long_id))
@@ -342,6 +366,21 @@ for argv, want in ((["--crew", ""], None), (["--crew", "开发：Codex"], "开�
     st = json.loads(path.read_text())
     check(f"B3 --progress {argv}: saved and re-sent within the dedup window", rc == 0 and st.get("crew") == want
           and "re-sent at the bottom" in out.getvalue())
+# should-fix 5: a failed re-send with a new crew keeps the old one, so the retry is not skipped
+fp.save(path, dict(live, message_id="om_example", chat="oc_example", crew="开发：甲", progress_ts=now))
+fail_send = Mock(return_value=(None, '"network": timed out'))
+args = ["feishu-push", "--as", "assistant", "--task", "seating", "--progress", "--crew", "开发：乙"]
+with patch.object(fp.time, "time", return_value=now + 5), patch.object(sys, "argv", args), \
+        patch.dict(fp.main.__globals__, send=fail_send, patch=edited), contextlib.redirect_stdout(io.StringIO()), \
+        contextlib.redirect_stderr(io.StringIO()):
+    rc1 = fp.main()
+stored = json.loads(path.read_text()).get("crew")
+sent.reset_mock()
+with patch.object(fp.time, "time", return_value=now + 10), patch.object(sys, "argv", args), \
+        patch.dict(fp.main.__globals__, send=sent, patch=edited), contextlib.redirect_stdout(io.StringIO()):
+    rc2 = fp.main()
+check("S5 failed re-send keeps the old crew; the same retry goes out", rc1 == 1 and stored == "开发：甲"
+      and rc2 == 0 and sent.called and json.loads(path.read_text()).get("crew") == "开发：乙")
 args = ["feishu-push", "--as", "assistant", "--progress", "--crew", "开发：Codex"]
 with patch.object(sys, "argv", args), contextlib.redirect_stderr(io.StringIO()):
     try:
