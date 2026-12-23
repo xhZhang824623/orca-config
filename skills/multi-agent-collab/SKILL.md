@@ -1,6 +1,6 @@
 ---
 name: multi-agent-collab
-description: 项目开发经理的多 Agent 协作剧本：按风险等级定协作模式，按角色分配表（agent-roles.yaml）给 Claude / Codex / Antigravity 派角色和模型，组织方案会审、主写+交叉审、分模块、对抗测试、赛马，汇总裁决审查意见，并记录成绩。开发经理接到需求或 Bug、要派 worker 之前使用。
+description: 项目开发经理的多 Agent 协作剧本：按风险等级定协作模式，按角色分配表（agent-roles.yaml）给 Claude / Codex / Antigravity 派角色和模型。默认作者自测、经理核对后交主人拍板，不派另一家审查；主人明确要求时才组织方案会审、交叉审、对抗测试；另有分模块、赛马，汇总裁决审查意见，并记录成绩。开发经理接到需求或 Bug、要派 worker 之前使用。
 ---
 
 # 多 Agent 协作剧本
@@ -13,6 +13,12 @@ description: 项目开发经理的多 Agent 协作剧本：按风险等级定协
 - 成绩记录（只追加）：`/home/nealzhang/.orca/scorecard/<bot 名小写>.jsonl`
 
 角色分配表**只能由主人在决策卡上选择后修改**。我可以在月度复盘时提出修改建议，不能自己改。
+
+## 0.5 默认不派另一家审查（主人 2026-12-23 定）
+
+- 默认只派 author（以及 fixer、shipper；疑难 Bug 的 racer 照常）：作者自测、跑全量测试，我核对 diff、用例和 CI 后交主人拍板。不因为没有另一家审查而卡住。
+- 只有两种情况才按表里的 `on_request` 派另一家：主人明确说让另一家审查（`on_request.review`：reviewer、adversary），或主人让几家一起出方案（`on_request.plans`：planner、plan_review）。
+- **高风险开工前先请示主人**：「这件事要不要找两家审查？」主人说要，就按 `high.on_request.review` 派两个不同家族的审查者；主人说不要，就按默认走。把主人的原话写进计划，不自己决定加或不加。
 
 ## 1. 定风险等级
 
@@ -30,21 +36,21 @@ description: 项目开发经理的多 Agent 协作剧本：按风险等级定协
 - **派 worker 一律用 `/home/nealzhang/orca/projects/Orca环境搭建/bin/worker-start`**（参数和 `orca orchestration worker-start` 完全一样），它按角色分配表自动补模型，不要自己加 `--model`/`--effort`：
   - `--agent claude`：补上 `model-policy pick` 的结果（Fable 5.2 high；Fable 周额度用到 98% 时是 Opus 5.5 high）。用 Fable 启动失败（额度、限流）就加 `--model claude-opus-5-5 --effort high` 重派（显式写的 `--model` 会原样保留）。
   - `--agent codex`：不加，用 Codex 自己的默认。
-  - `--agent antigravity`：补上 `model-policy pick antigravity` 的结果（Gemini 剩余 ≥20% 是 `gemini-4-carbon-high`，5–20% 是 `gemini-4-neon-xhigh`）。剩不到 5% 时脚本拒绝启动（退出码 3）：轮换类角色（审查、对抗）这次给 Codex；高风险要两个不同家族审查者时，不能用 Codex 顶两份，等 Gemini 额度重置或出决策卡问 Neal；赛马就少一路。用 Carbon 启动失败就加 `--model gemini-4-neon-xhigh` 重派一次。Antigravity 永远不用 Claude 模型。
-- 逐条检查 `constraints`：作者 ≠ 审查者（agent 和模型家族都不能相同）；高风险至少 2 个不同家族的审查者；trial 不担任 author/fixer/shipper。
+  - `--agent antigravity`：补上 `model-policy pick antigravity` 的结果（Gemini 剩余 ≥20% 是 `gemini-4-carbon-high`，5–20% 是 `gemini-4-neon-xhigh`）。剩不到 5% 时脚本拒绝启动（退出码 3）：轮换类角色（审查、对抗）这次给 Codex；主人要了两家审查的高风险需要两个不同家族审查者时，不能用 Codex 顶两份，等 Gemini 额度重置或出决策卡问 Neal；赛马就少一路。用 Carbon 启动失败就加 `--model gemini-4-neon-xhigh` 重派一次。Antigravity 永远不用 Claude 模型。
+- 逐条检查 `constraints`：派了审查者时，作者 ≠ 审查者（agent 和模型家族都不能相同）；主人要了两家审查的高风险，至少 2 个不同家族的审查者；trial 不担任 author/fixer/shipper。
 - 某个 agent 启动失败（额度、限流、未登录）：按 `orchestration` skill 的恢复流程处理，换同角色的下一个候选，并在汇报里说明。
 
-计划里每个任务写成：`T3 审查 [codex/默认] ← 表 medium.reviewer（rotate，上次是 antigravity）`。
+计划里每个任务写成：`T3 审查 [codex/默认] ← 表 medium.on_request.review.reviewer（主人要求另一家审查；rotate，上次是 antigravity）`。
 
 ## 3. 五种协作模式
 
-### ① 方案会审（high 的前期）
+### ① 方案会审（主人让几家一起出方案时）
 1. `orca orchestration run-create --objective "<需求>"`
 2. 为每个 planner 建任务并派发，任务说明里写明「独立完成，不参考其他方案」，产出方案文档（影响面、拆分、接口约定、风险、回退）。
 3. plan_review 任务依赖两份方案（`--deps`），对比评审，指出各自漏洞。
 4. 我整理成对比表，`gate-create` 挂在实现任务上，同时给主人发决策卡；主人选择后 `gate-resolve`，实现任务才开始。
 
-### ② 主写 + 交叉审（medium 的默认）
+### ② 主写 + 交叉审（主人要求另一家审查时；默认只有第 1 步，作者交付后我核对再交主人）
 1. author 在新工作区实现并同步用例，完成后 `worker_done`，附分支名。
 2. reviewer 在基于作者分支的新工作区里审查（`--worktree new-top-level --repo id:<repo> --base-branch <作者分支>`），**只读不改**。任务说明给：需求原文、作者的分支、审查重点、问题分级要求（严重 / 一般 / 不影响运行时）。不给作者的思路，也不给其他审查者的意见。
 3. 进入第 4 节「裁决」，然后让 fixer（原作者）一次修完。
@@ -53,9 +59,9 @@ description: 项目开发经理的多 Agent 协作剧本：按风险等级定协
 1. 方案阶段先定**接口约定**，写进任务说明。
 2. 建需求主分支；每个模块的作者在基于主分支的子分支上开发。
 3. 我把子分支合进主分支（只做合并，冲突交给相关作者解决），整体只走一次 `/ship`（仓库规定一个需求一个 MR）。
-4. 交叉审：每个作者审另一个作者的模块，再加表里指定的独立审查者。
+4. 主人要求另一家审查时才交叉审：每个作者审另一个作者的模块，再加表里 `on_request.review` 的独立审查者。
 
-### ④ 对抗测试（high，或逻辑复杂、边界多）
+### ④ 对抗测试（主人要求另一家审查、且逻辑复杂或边界多时）
 - adversary 只拿到需求和接口约定，**拿不到实现**；先写反例用例，再拉作者分支来跑。
 - 跑出的失败按审查发现处理：是实现错了还是用例理解错了，由我裁决。
 

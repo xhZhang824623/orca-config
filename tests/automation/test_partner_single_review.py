@@ -383,7 +383,7 @@ with patch.object(review, "runtime", return_value=q):
     follow()
     check("settled order leaves schedule", q.oa.say.call_count == 1)
 
-    for flags in ("--risk high", "--risk medium", "--require-cross --risk low", ""):
+    for flags in ("--risk high --no-cross --cross-quote 不用两家", "--risk medium", "--require-cross --risk low", ""):
         prepare(flags)
         complete()
         check("cannot trial " + (flags or "unknown risk"), blocked("trial", authorization()))
@@ -417,7 +417,7 @@ with patch.object(review, "runtime", return_value=q):
     follow()
     check("cancelled does not wake", q.oa.say.call_count == 3)
 
-    prepare("--risk high")
+    prepare("--risk high --no-cross --cross-quote 不用两家")
     complete()
     supplement("high1")
     supplement("wrong")
@@ -588,15 +588,15 @@ with patch.object(review, "runtime", return_value=q):
             edit("handoff", handoff)
             edit("cancel")
 
-    for flags in ("--risk high --require-cross", "--require-cross"):
+    for flags in ("--risk high --require-cross --cross-quote 要两家", "--require-cross"):
         prepare(flags)
         check("E71 E72 no same-model route still requires task " + flags, blocked("review", cross))
         edit("cancel")
-    prepare("--risk high")
+    prepare("--risk high --no-cross --cross-quote 不用两家")
     check("high risk alone no longer forces another family: the executor's own check passes",
           edit("review", "--by codex --verdict pass --reason 自查通过")["status"] == "decide")
     edit("cancel")
-    prepare("--risk high --require-cross")
+    prepare("--risk high --require-cross --cross-quote 要两家")
     hard = cross + " --owner ds --author-task author --task strict1"
     supplement("strict1")
     worker("strict2", "strict2", workspace="strict1")

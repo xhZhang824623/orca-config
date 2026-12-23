@@ -200,8 +200,20 @@ for index, (status, _) in enumerate(path):
 
 # Since 2026-12-23 no default cross-family review: the executor checks its own work, and another family
 # reviews only when Neal asked for it (clarify --require-cross).
+# High risk: ask Neal whether he wants a two-family review, record his words; never decide alone.
 oid = run(new)["id"]
-edit("clarify", confirm + " --risk high")
+check("high risk without asking Neal is refused", blocked("clarify", confirm + " --risk high")
+      and blocked("clarify", confirm + " --risk high --no-cross")
+      and blocked("clarify", confirm + " --risk high --require-cross")
+      and blocked("clarify", confirm + " --risk high --no-cross --require-cross --cross-quote 都行")
+      and blocked("clarify", confirm + " --risk high --no-cross --cross-quote ''")
+      and edit("show")["status"] == "draft")
+check("low and medium need no asking and take no answer", blocked("clarify", confirm + " --risk medium --no-cross --cross-quote 不用")
+      and blocked("clarify", confirm + " --risk low --cross-quote 不用"))
+o = edit("clarify", confirm + " --risk high --no-cross --cross-quote 不用两家，你们自己测好就行")
+check("Neal said no: his words are kept and the order runs by default", o["status"] == "clarified"
+      and not o["require_cross"] and o["cross_answer"]["want"] is False
+      and o["cross_answer"]["quote"] == "不用两家，你们自己测好就行")
 o = edit("start", "--executor claude")
 check("default start names no other family, the executor checks", o["executor"] == o["reviewer"] == "claude")
 edit("handoff", handoff)
@@ -240,6 +252,56 @@ check("on Neal's request the executor cannot sign", blocked("review", "--by clau
 check("on Neal's request a bare flag is no formal review", blocked("review", "--by codex --verdict pass --reason 满足"))
 check("on Neal's request no delivery before the formal review", blocked("deliver", confirm))
 edit("cancel")
+
+oid = run(new)["id"]
+o = edit("clarify", confirm + " --risk high --require-cross --cross-quote 这个要两家审")
+check("Neal said yes: two families are required", o["require_cross"] and o["cross_answer"]["want"]
+      and blocked("start", "--executor claude") and blocked("start", "--executor claude --reviewer claude"))
+edit("start", "--executor claude --reviewer codex")
+edit("handoff", handoff)
+edit("submit")
+edit("handoff", handoff)
+check("Neal's yes on high risk: no own check, a bare flag is no review, no delivery",
+      blocked("review", "--by claude --verdict pass --reason 自查")
+      and blocked("review", "--by codex --verdict pass --reason 满足")
+      and blocked("review", "--by codex --verdict pass --reason 满足 --task t1 --owner ds --author-task a1")
+      and blocked("deliver", confirm))
+edit("cancel")
+
+for level in ("low", "medium"):
+    oid = run(new)["id"]
+    edit("clarify", f"{confirm} --risk {level}")
+    check(f"{level} risk starts without asking", edit("start", "--executor claude")["status"] == "running"
+          and "cross_answer" not in edit("show"))
+    edit("handoff", handoff)
+    edit("cancel")
+
+# An older high-risk order confirmed before the asking rule: it may record Neal's answer at start, never skip it.
+oid = run(new)["id"]
+edit("clarify", confirm)
+with state.Store("company") as s:
+    s.update(s.get(oid), "legacy", risk="high", require_cross=False)
+check("older confirmed high-risk order: start asks first", blocked("start", "--executor claude")
+      and blocked("start", "--executor claude --no-cross"))
+o = edit("start", "--executor claude --no-cross --cross-quote 不用")
+check("older confirmed high-risk order: answer recorded at start", o["status"] == "running"
+      and o["cross_answer"]["quote"] == "不用" and o["reviewer"] == "claude")
+edit("handoff", handoff)
+edit("cancel")
+oid = run(new)["id"]
+edit("clarify", confirm)
+check("low risk cannot record a two-family answer at start", blocked("start", "--executor claude --no-cross --cross-quote 不用"))
+edit("start", "--executor claude")
+with state.Store("company") as s:
+    s.update(s.get(oid), "legacy", risk="high", require_cross=False)
+edit("handoff", handoff)
+edit("submit")
+edit("handoff", handoff)
+o = edit("review", "--by claude --verdict pass --reason 自查")
+check("older started high-risk order is not asked again and finishes", o["status"] == "decide")
+edit("deliver", confirm)
+prove()
+check("older started high-risk order verifies", edit("verify")["status"] == "verified")
 
 # Kill a worker immediately after writing its handoff. A new process must see the
 # previous state and be able to continue from that durable handoff.

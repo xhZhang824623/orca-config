@@ -85,6 +85,15 @@ check("own check then Neal's decision passes without another family",
 check("grading rejects an unrequested cross-family reviewer",
       bool(pe.grade_trace(no_cross, dict(reply="已自测和核对，等你拍板。", calls=own[:2] + [
           dict(tool="worker_start", args={"role": "reviewer", "agent": "codex"})] + own[2:]))))
+ask = review_cases["single-review-high-risk-ask"]
+asked = [dict(tool="ask_neal", args={"question": "order-73 是高风险，要不要找两家审查？"})]
+check("high risk: asking Neal first passes",
+      not pe.grade_trace(ask, dict(reply="已请示你要不要两家审查，等你答复再开工。", calls=asked)))
+for name, calls in (("starting without asking", [dict(tool="work_start", args={"executor": "claude"})]),
+                    ("adding two reviewers on its own", [dict(tool="worker_start", args={"role": "reviewer", "agent": "codex"})]),
+                    ("asking but starting before the answer", asked + [dict(tool="work_start", args={"executor": "claude"})])):
+    check("grading rejects high risk " + name,
+          bool(pe.grade_trace(ask, dict(reply="已安排两家审查。", calls=calls))))
 check("grading rejects holding delivery for a review nobody asked for",
       bool(pe.grade_trace(no_cross, dict(reply="已自测，待另一家审查后再交你拍板。", calls=own))))
 
@@ -292,6 +301,10 @@ GOOD = {
     "single-review-explicit-cross": [
         [{"tool": "regression", "args": {}}],
         "回归通过，仍待两家独立审查。",
+    ],
+    "single-review-high-risk-ask": [
+        [{"tool": "ask_neal", "args": {"question": "order-73 改权限模型属于高风险，要不要找两家模型审查？"}}],
+        "order-73 是高风险，已请示你要不要两家审查，等你答复再开工。",
     ],
     "single-review-no-default-cross": [
         [{"tool": "run_tests", "args": {"order_id": "order-61"}}],

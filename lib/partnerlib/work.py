@@ -2,6 +2,7 @@
 
 默认由执行方自己核对后提审（2026-12-23 起不再默认要求另一家模型审查）。只有本人明确要求
 （clarify --require-cross）时才强制另一家正式审查，以及配套的同模型复核和补审。
+高风险开工前必须记下本人对「要不要两家审查」的答复和原话（--require-cross 或 --no-cross，带 --cross-quote）。
 """
 import argparse
 import json
@@ -23,6 +24,23 @@ STEPS = {"clarify": ({"draft"}, "clarified"), "start": ({"clarified"}, "running"
          "close": ({"verified"}, "closed"), "pause": (OPEN - {"paused"}, "paused"),
          "resume": ("paused", None), "cancel": (OPEN, "cancelled")}
 HANDOFF = ("commit", "done", "todo", "next", "external")
+ASK_CROSS = "高风险先请示 Neal 要不要两家审查：他说要加 --require-cross，说不要加 --no-cross，都带 --cross-quote '<他的原话>'"
+
+
+def _cross_answer(o, a, risk):
+    """High risk: Neal's own answer on a two-family review, with his words. Low and medium are unaffected."""
+    want = True if a.require_cross else False if a.no_cross else None
+    if want is not None and a.require_cross and a.no_cross:
+        raise state.Refused("--require-cross 和 --no-cross 只能选一个")
+    if risk != "high":
+        if a.no_cross or a.cross_quote:
+            raise state.Refused("只有高风险需要请示两家审查")
+        return {}
+    if want is None or not a.cross_quote:
+        if o.get("cross_answer"):
+            return {}
+        raise state.Refused(ASK_CROSS)
+    return dict(require_cross=want, cross_answer=dict(want=want, quote=a.cross_quote, at=state.now()))
 
 
 def _date(value):
@@ -206,9 +224,19 @@ def _edit(s, o, a):
         if a.confirmed_by != "neal":
             raise state.Refused("请你本人确认验收标准")
         changes.update(confirmed_by=a.confirmed_by, quote=a.quote, confirmed_at=state.now())
+        if a.risk == "high" and not (a.require_cross or a.no_cross):
+            raise state.Refused(ASK_CROSS)
+        answer = _cross_answer(o, a, a.risk)
         if a.risk or a.require_cross:
             changes.update(risk=a.risk, require_cross=a.require_cross)
+        changes.update(answer)
     elif cmd == "start":
+        if o.get("risk") == "high":
+            # Orders started before 2026-12-23 already passed this step and are not touched.
+            changes.update(_cross_answer(o, a, "high"))
+            o = dict(o, **changes)
+        elif a.require_cross or a.no_cross or a.cross_quote:
+            raise state.Refused("只有高风险在开工时补记两家审查的请示")
         if review.cross_requested(o) and a.reviewer in (None, a.executor):
             raise state.Refused("本人要求异模型审查，请用 --reviewer 指定另一家")
         changes.update(executor=a.executor, reviewer=a.reviewer or a.executor)
@@ -434,7 +462,15 @@ def register(sub):
     p.add_argument("--risk", choices=("low", "medium", "high"))
     p.add_argument("--require-cross", action="store_true",
                    help="只在本人明确要求另一家模型审查时加；默认不需要。加了就强制另一家正式审查，不适用试用例外")
+
+    def ask_cross(p, start=False):
+        if start:
+            p.add_argument("--require-cross", action="store_true", help="高风险：请示后 Neal 说要两家审查")
+        p.add_argument("--no-cross", action="store_true", help="高风险：请示后 Neal 说不要两家审查，按默认自查")
+        p.add_argument("--cross-quote", type=str.strip, help="高风险必填：Neal 对「要不要两家审查」的原话")
+    ask_cross(p)
     p = command("start")
+    ask_cross(p, start=True)
     p.add_argument("--executor", required=True, choices=VENDORS)
     p.add_argument("--reviewer", choices=VENDORS,
                    help="本人要求异模型时必填另一家；默认不填，由执行方自己核对")

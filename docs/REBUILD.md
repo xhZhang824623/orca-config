@@ -329,7 +329,7 @@ Docker 或镜像不可用时使用 bubblewrap，临时家目录，网络隔离�
 
 ### 单模型复核
 
-2026-12-23 起默认不要求另一家模型审查：执行方自测、跑全量测试后 `review --by 执行方` 登记自查结论，再交本人拍板。本节只适用于本人明确要求异模型（`clarify --require-cross`）的工单，以及此前已走过同模型复核的旧工单。高风险本身不再触发异模型审查。
+2026-12-23 起默认不要求另一家模型审查：执行方自测、跑全量测试后 `review --by 执行方` 登记自查结论，再交本人拍板。本节只适用于本人明确要求异模型（`clarify --require-cross`）的工单，以及此前已走过同模型复核的旧工单。高风险本身不再触发异模型审查，但开工前必须请示本人要不要两家审查并记下原话。
 
 只迁移世界库和原回执。工单仍由原协调者按 [V14](V14.md) 核实本人原话、范围、最新要求、隐私和每一路派工。所有命令都只登记或核验证据，只有定时跟进会唤醒原协调对话。不得凭 CLI 身份参数推定本人授权。本人审批、发布、合并和发送限制保持原样。
 
@@ -353,7 +353,7 @@ Docker 或镜像不可用时使用 bubblewrap，临时家目录，网络隔离�
 
 以下命令省略前缀 `bin/partner work` 和每单参数 `工单号 --world 所属世界`。每个动作按 `--help` 传参，变更时带上最新 `--rev`。每一路由原助手在同世界登记与绑定 branch，输出行按原文放入 progress 或 done 的 --note。
 
-1. 本人确认时用 `clarify --confirmed-by neal --quote '本人原话' --risk low|medium|high`，明确要求异模型时追加 `--require-cross`。此时 `start` 须用 --reviewer 指定另一厂商作正式审查方；其余工单只填 --executor，由执行方自查。风险未知不能先试。交接时 --commit 用产物提交号或摘要（7 至 64 位小写十六进制），作者完成轮次输出与 branch done 一致且含该摘要。提交审查前后分别 handoff。
+1. 本人确认时用 `clarify --confirmed-by neal --quote '本人原话' --risk low|medium|high`，明确要求异模型时追加 `--require-cross`。此时 `start` 须用 --reviewer 指定另一厂商作正式审查方；其余工单只填 --executor，由执行方自查。高风险必须先请示本人要不要两家审查，说要加 `--require-cross`、说不要加 `--no-cross`，都带 `--cross-quote '本人原话'`；缺答复或原话时 clarify 和 start 都拒绝。2026-12-23 前已确认未开工的高风险旧单在 start 时补记同样参数，已开工的不追溯。风险未知不能先试。交接时 --commit 用产物提交号或摘要（7 至 64 位小写十六进制），作者完成轮次输出与 branch done 一致且含该摘要。提交审查前后分别 handoff。
 2. 要求异模型的工单，多模型可用直接正式审查。只剩作者模型可用，`blind --owner 负责人 --author-task 作者任务` 核实授权范围内的记录。执行 `show --json`，只传 packet 字符串给同模型全新会话及独立工作区。输入只含固定指令、需求、验收标准和产物，核实内容与工作区没有作者结论。没有可信封装边界时拒绝任何额外前后缀。`blind` 拒绝没有 `--require-cross` 的新工单。
 3. 复核人首轮先单独输出反例原文，执行复测，再单独输出含 counterexample、retest 的 JSON。保存 branch progress 后执行 `retest --task 复核任务`。随后才传入作者结论原文，后一轮单独输出 comparison、verdict，登记 branch done 和 `compare --task 复核任务`。以输出事件时间核实先后，失败返工，超限等本人。旧路须有 stopped 停止证据，或已确认 done 的对照输入顺序无效，才可另开新会话和新工作区复测。已有有效结论必须先处置，不能跳过 compare 换人。
 4. 同模型复核通过保留 review 和待补审记录。以下试用只适用于 2026-12-23 前已有同模型复核、未要求异模型的旧工单，新工单不再登记；要求异模型的工单一律不能试用。仅在本人已授权的低风险、可立即回退的内部试用，按原决定用 `decide record --kind internal_trial --what '工单号@输入版号 产物摘要'` 登记，选项为「允许低风险、可立即回退的内部试用」。`decide choose --by neal` 只记已核实的本人选择。本人选择后在独立工作区对这一决定演练回退。执行 `trial --decision 决定号 --quote '授权原话' --rollback '立即回退步骤' --rollback-proof 演练任务号` 再核额度，trial_state 为 eligible。决定随资格登记一次性消费，撤回、暂停、失效、核实未启动和结束后均不可重用。新决定须在上轮处置完后重新演练。实际执行后另记 trial-run 才为 running。不得把资格当试用、把试用当验收。

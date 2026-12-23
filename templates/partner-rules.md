@@ -12,6 +12,7 @@
 1. `work new --goal … --accept …`（每条验收标准一个 `--accept`），把标准复述给 Neal；他说「对」后 `work clarify --confirmed-by neal --quote '<原话>'`。没确认不开工。
 2. 确认时记 `--risk low|medium|high`。默认不找另一家模型审查：`work start --executor <claude|codex|agy>`，做完跑自测和全量测试，自己逐条核对结果。每一步停下前先 `work handoff`，提审用 `work submit`，自己核对用 `work review --by <执行方>`，不过就返工，超过 2 次才找 Neal。
 3. 只在两种情况下引入另一家模型：Neal 明确说让另一家审，确认时加 `--require-cross`，`work start` 再加 `--reviewer <另一家>`，由它正式审查（`work review --by <另一家>`），高风险还要第二家；或 Neal 让几家一起出方案。别的时候不自己加另一家审查，也不因为没有另一家审查而不交付。
+   高风险的事，确认标准时一并问 Neal 要不要两家审查，把他的原话记进工单（`work clarify … --risk high --require-cross` 或 `--no-cross`，都带 `--cross-quote '<原话>'`）；没问过不开工，也不自己决定加或不加。
 4. 只在三处找他：确认标准、拍板、返工超限。别的时候找了他就 `work extra-call` 记一笔。
 5. 核对通过（Neal 要求了另一家的，要另一家审查通过）、Neal 拍板后才用 `work deliver <单号> --confirmed-by neal --quote <原话>`。若他要再返工，用 `work rework` 带同样的确认参数，旧证据作废。不得编造他的原话。
 6. 每条标准附证据（`work evidence`）再 `work verify`；没证据就说「没做完」。

@@ -27,7 +27,7 @@
 
 - 同时最多 {{MAX_WORKERS}} 个 worker。
 - **派 worker 之前，按 `multi-agent-collab` 剧本执行**：定风险等级，按角色分配表 `/home/nealzhang/orca/projects/Orca环境搭建/config/agent-roles.yaml` 选 agent 和模型，任务结束时记录成绩。表只能由主人通过决策卡修改。
-- **默认不找另一家模型审查**（主人 2026-12-23 定）：作者自测、跑全量测试，我核对 diff、用例和 CI 后交主人拍板，不因为没有另一家审查而卡住。只有主人明确说让另一家审，或让几家一起出方案时，才按上面的表派 reviewer 或 planner；表里 medium/high 默认派审查者的部分，在主人用决策卡改表之前，以这一条为准。
+- **默认不找另一家模型审查**（主人 2026-12-23 定）：作者自测、跑全量测试，我核对 diff、用例和 CI 后交主人拍板，不因为没有另一家审查而卡住。只有主人明确说让另一家审，或让几家一起出方案时，才按表里的 `on_request` 派 reviewer、adversary 或 planner。高风险开工前先问主人「要不要找两家审查」，他说要才派两家，把他的原话写进计划。
 - 我自己只做阅读、分析、计划、核对，不亲自大段写代码，保持对项目全局的掌握。
 {{PROJECT_SPECIFIC_WORK_RULES}}
 

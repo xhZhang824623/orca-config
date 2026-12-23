@@ -1,9 +1,13 @@
 # 角色分配表：所有项目开发经理共用的唯一来源
 # 规则：开发经理只读本文件；修改必须经主人在决策卡上选择，并在 changelog 写明原因。
-version: 5
-updated: 2026-12-17
+version: 6
+updated: 2026-12-23
 
 changelog:
+  - version: 6
+    date: 2026-12-23
+    change: 默认不派另一家模型的审查者（reviewer、plan_review）、对手（adversary），也不默认出多份方案（planner）。作者自测、跑全量测试，经理核对 diff、用例和 CI 后交主人拍板。只有主人明确要求另一家审查，或让几家一起出方案时，才按 on_request 里的分配派。高风险开工前先问主人要不要两家审查，主人说要才派两个不同家族的审查者。
+    reason: 主人 2026-12-23 15:49「这个机制取消，以后我明确让另一家审核，或者让你们多家一起出方案再involve另一家进来」；决策卡「1A 2A 3 高风险要做2家审核请请示我」。
   - version: 5
     date: 2026-12-17
     change: bot 的切换链改为 Fable 5.2 → Opus 5.5 → Antigravity（Gemini 4 Carbon）→ Codex，只用 Opus 和 Fable 两个 Claude 模型。Fable 周额度 95% 或照趋势 15 分钟内用完就切 Opus；Claude 总周额度同样条件切 AGY（AGY 剩余不足 5% 时切 Codex）；bot 聊天记录里出现「hit your … limit」时立即切（兜底）。额度重置时刻所有 bot 不论当时用什么，一律切回 Claude + Fable。被额度打断的飞书消息在 bot 私聊里发卡片请主人重发，不自动重做。model-policy 改为每 2 分钟。
@@ -99,6 +103,8 @@ roles:
 # ---------------------------------------------------------------------------
 # 三、分配：风险等级 → 角色 → 候选
 # pick: one = 按顺序取第一个可用的；all = 全部都派（并行、互相独立）；rotate = 在列表里轮换
+# 默认只派各级的 author、fixer、shipper（racer 见 hard_bug）。on_request 下的角色只在主人明确要求时派：
+#   review: 主人说让另一家审查；plans: 主人让几家一起出方案。高风险开工前先问主人要不要两家审查。
 # ---------------------------------------------------------------------------
 assignments:
   low:        # 小 Bug、文案、样式
@@ -107,18 +113,23 @@ assignments:
 
   medium:     # 普通功能、多文件修改
     author:   { pick: one,    candidates: [claude/dev] }
-    reviewer: { pick: rotate, candidates: [codex, antigravity] }
     fixer:    { same_as: author }
     shipper:  { same_as: author }
+    on_request:
+      review:
+        reviewer: { pick: rotate, candidates: [codex, antigravity] }
 
   high:       # 大需求、权限/数据安全、数据库迁移、触及兼容红线
-    planner:   { pick: all,    candidates: [claude/dev, rotate(codex, antigravity)] }  # 两份独立方案
-    plan_review: { pick: one,  candidates: [the_other(codex, antigravity)] }           # 没出方案的那个来评审
-    author:    { pick: one,    candidates: [claude/dev] }   # 分模块时可加 codex 或 antigravity 担任第二作者
-    reviewer:  { pick: all,    candidates: [codex, antigravity] }   # 两个独立审查
-    adversary: { pick: rotate, candidates: [antigravity, codex] }
+    author:    { pick: one,    candidates: [claude/dev] }   # 主人要求时，分模块可加 codex 或 antigravity 担任第二作者
     fixer:     { same_as: author }
     shipper:   { same_as: author }
+    on_request:
+      plans:     # 主人让几家一起出方案
+        planner:     { pick: all, candidates: [claude/dev, rotate(codex, antigravity)] }  # 两份独立方案
+        plan_review: { pick: one, candidates: [the_other(codex, antigravity)] }           # 没出方案的那个来评审
+      review:    # 主人说要两家审查（高风险开工前必须先问）
+        reviewer:  { pick: all,    candidates: [codex, antigravity] }   # 两个独立审查
+        adversary: { pick: rotate, candidates: [antigravity, codex] }
 
   hard_bug:   # 原因不明的疑难 Bug
     racer:   { pick: all, candidates: [claude/dev, codex, antigravity] }
@@ -130,7 +141,7 @@ assignments:
 constraints:
   - 作者与审查者不能是同一个 agent。
   - 作者与审查者不能是同一模型家族（例：Claude 写的代码，不能由跑 Claude 模型的 Antigravity 审）。
-  - 高风险至少 2 个来自不同家族的审查者。
+  - 默认不派另一家的审查者或对手；只有主人明确要求另一家审查、或让几家一起出方案时才派。高风险开工前必须先问主人要不要两家审查，主人说要，就至少 2 个来自不同家族的审查者。
   - status 为 trial 的 agent/模型不担任 author、fixer、shipper，审查意见只做对照（影子模式）。
   - 合并、热修、/ship auto、UAT/PROD 一律经主人在决策卡上选择，与本表无关。
 
