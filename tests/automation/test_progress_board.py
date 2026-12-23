@@ -169,7 +169,8 @@ check("dry run sends nothing", rc == 0 and len(calls) == 2 and '"schema": "2.0"'
 rc, out, _ = quiet(pb.resend, sd, False)
 b = saved()
 check("resend: new card, old one shrinks", rc == 0 and calls[-2][0] == "send" and calls[-1][:2] == ("patch", "om_new1")
-      and "已移到下方" in calls[-1][2] and b["message_id"] == "om_new2" and "now points below" in out)
+      and "已移到下方" in calls[-1][2] and b["message_id"] == "om_new2" and "re-sent at the bottom" in out
+      and "已缩 1 张" in out and "pending_shrink" not in b)
 rc, out, _ = quiet(pb.resend, sd, False)
 check("resend dedup", rc == 0 and len(calls) == 4 and "already re-sent" in out)
 
@@ -368,7 +369,7 @@ for err, age, want in (('{"code": 230011}', 60, "recalled"), ('{"code": 230110}'
                        ('{"code": 230031}', 60, "expired"), ('{"code": 429, "msg": "deleted"}', 15 * DAY, "temporary"),
                        ('{"code": 230025}', 15 * DAY, "refused"), ('"network": timed out', 15 * DAY, "temporary"),
                        ("message was deleted", 60, "deleted"), ("recalled by user", 60, "recalled"),
-                       ("something odd", 15 * DAY, "expired"), ("something odd", 60, "error"),
+                       ("something odd", 15 * DAY, "error"), ("something odd", 60, "error"),
                        ("Error: code=230011 recall", 60, "recalled")):
     check(f"A9 {err!r} at {age // 60} min -> {want}", pb.classify(err, age) == want)
 set_board(open=True, chat=DM, message_id="om_prev1", sent_ts=now - 15 * DAY, digest="x")
@@ -379,6 +380,217 @@ reset(patch=lambda mid: (False, '{"code": 230110, "msg": "deleted"}'))
 rc, out, _ = quiet(pb.sync, sd, False)
 check("A9 a deleted card is replaced by hand-run sync", rc == 0 and [c[0] for c in calls] == ["patch", "send"]
       and saved()["message_id"] == "om_new1")
+
+# ---------- R1 (recheck): a pause, a note or a deletion made while a sync is editing survives
+for action in ("paused", "noted", "deleted"):
+    clear()
+    task("ds", "r1", title="暂停复核任务")
+    set_board(open=True, chat=DM, message_id="om_live1", sent_ts=now, digest="x")
+
+    def during(mid, action=action):
+        if action == "deleted":
+            board.unlink()
+        else:
+            b = saved()
+            b.update(open=False, paused_note="人工暂停") if action == "paused" else b.update(paused_note="只是说明")
+            board.write_text(json.dumps(b, ensure_ascii=False))
+        return True, ""
+    reset(patch=during)
+    rc, out, err = quiet(pb.sync, sd, False, True)
+    if action == "deleted":
+        check("R1 deleted during the background edit: not recreated", rc == 0 and not board.exists())
+    else:
+        b = saved()
+        check(f"R1 {action} during the background edit: kept after the update",
+              rc == 0 and b.get("paused_note") and (b["open"] is False) == (action == "paused"))
+set_board(open=True, chat=DM, message_id="om_live1", sent_ts=now, digest="x", extra_field=1)
+rc, out, _ = quiet(pb.main, ["pause", "--note", "14:22 暂停", "--state-dir", str(sd)])
+b = saved()
+check("R1 pause command: open false, note kept, other fields untouched", rc == 0 and b["open"] is False
+      and b["paused_note"] == "14:22 暂停" and b["extra_field"] == 1 and b["message_id"] == "om_live1")
+reset()
+quiet(pb.sync, sd, False, True)
+check("R1 paused board: background does nothing", not calls and saved()["open"] is False)
+rc, out, _ = quiet(pb.sync, sd, False)
+check("R1 a manual sync edits but keeps the pause", rc == 0 and calls and saved()["open"] is False
+      and saved()["paused_note"] == "14:22 暂停")
+rc, out, _ = quiet(pb.main, ["resume", "--state-dir", str(sd)])
+check("R1 resume command", rc == 0 and saved()["open"] is True and "paused_note" not in saved())
+board.unlink()
+check("R1 pause without a board refuses", quiet(pb.main, ["pause", "--state-dir", str(sd)])[0] == 1
+      and not board.exists())
+board.write_text(json.dumps({"message_id": "om_x100b7d8275f9", "chat": DM, "sent_ts": now, "open": False,
+                             "digest": "d", "updated_ts": now, "paused_note": "2026-12-23 14:22 总助理暂停"},
+                            ensure_ascii=False))
+check("R1 the hand-written paused board (open=false + paused_note) is accepted", pb.read_board(board)[0] == "ok")
+
+# ---------- R2 (recheck): recovery records are checked as a whole before any request
+for name, content in (("shrink without a bound card", {"open": True, "pending_shrink": ["om_unbound"]}),
+                      ("shrink, card id but no chat", {"open": True, "message_id": "om_live1",
+                                                      "pending_shrink": ["om_old1"]}),
+                      ("current card listed to shrink", {"open": True, "chat": DM, "message_id": "om_live1",
+                                                         "digest": "x", "pending_shrink": ["om_live1"]}),
+                      ("duplicate old ids", {"open": True, "chat": DM, "message_id": "om_live1",
+                                             "pending_shrink": ["om_old1", "om_old1"]}),
+                      ("empty shrink list", {"open": True, "chat": DM, "message_id": "om_live1",
+                                             "pending_shrink": []}),
+                      ("pending_send garbage", {"open": True, "pending_send": "invalid"}),
+                      ("pending_send wrong chat", {"open": True, "pending_send": {
+                          "key": "a" * 32, "at": now, "op": "first", "old": None, "chat": "oc_wrong"}}),
+                      ("pending_send for another card", {"open": True, "chat": DM, "message_id": "om_live1",
+                                                         "pending_send": {"key": "a" * 32, "at": now,
+                                                                          "op": "resend", "old": "om_other1",
+                                                                          "chat": DM}}),
+                      ("pending_send unknown op", {"open": True, "pending_send": {
+                          "key": "a" * 32, "at": now, "op": "magic", "old": None, "chat": DM}}),
+                      ("needs_resend without card", {"open": True, "chat": DM, "needs_resend": "recalled"})):
+    for op in ("sync", "resend", "bg"):
+        board.write_text(json.dumps(content))
+        before = board.read_text()
+        reset()
+        rc, out, err = quiet(pb.sync, sd, False, True) if op == "bg" else quiet(getattr(pb, op), sd, False)
+        ok = not calls and board.read_text() == before and (op == "bg" or rc == 1)
+        check(f"R2 {name} ({op}): no request, file kept" + ("" if op == "bg" else ", exit 1"), ok)
+
+# ---------- should-fix 1: a known lost card is replaced by a manual sync even when the content is the same
+clear()
+task("ds", "lost", title="失效恢复任务")
+items, failed = pb.collect(sd, now)
+set_board(open=True, chat=DM, message_id="om_live1", sent_ts=now, digest=pb.digest(items, now, failed),
+          needs_resend="recalled")
+reset()
+quiet(pb.sync, sd, False, True)
+check("S1 background leaves a known lost card alone (no edit of the dead id)", not calls)
+rc, out, _ = quiet(pb.sync, sd, False)
+check("S1 manual sync replaces it although the content is unchanged", rc == 0 and [c[0] for c in calls] == ["send"]
+      and saved()["message_id"] == "om_new1" and "needs_resend" not in saved() and "replaced" in out)
+
+# ---------- should-fix 2: lost main card plus a pending shrink; honest shrink results
+set_board(open=True, chat=DM, message_id="om_new9", sent_ts=now, digest="x", needs_resend="recalled",
+          pending_shrink=["om_old1"])
+reset()
+rc, out, err = quiet(pb.resend, sd, False)
+check("S2 resend with a lost main card sends a usable card first, then shrinks the old one",
+      rc == 0 and [c[0] for c in calls] == ["send", "patch"] and calls[1][1] == "om_old1"
+      and "pending_shrink" not in saved() and "已缩 1 张" in out)
+set_board(open=True, chat=DM, message_id="om_live1", sent_ts=now, digest="x", pending_shrink=["om_old1", "om_old2"])
+reset(patch=lambda mid: (False, '{"code": 230031}') if mid == "om_old1" else (False, '{"code": 429}'))
+rc, out, err = quiet(pb.resend, sd, False)
+check("S2 shrink results: gone vs still pending, no success text", rc == 1 and "已消失 1 张" in err
+      and "还有 1 张待处理" in err and saved()["pending_shrink"] == ["om_old2"] and not any(c[0] == "send" for c in calls))
+
+# ---------- should-fix 3: interrupted sends resume with the same key; the old copy is registered with the new id
+class Crash(Exception):
+    pass
+
+
+def crash(*a, **kw):
+    raise Crash()
+
+
+set_board(open=True, chat=DM, message_id="om_live1", sent_ts=now - 600, digest="x")
+fp.send = crash
+try:
+    quiet(pb.resend, sd, False)
+except Crash:
+    pass
+fp.send = stub_send
+b = saved()
+check("S3 crash while sending: the card id is kept, the send is recorded", b["message_id"] == "om_live1"
+      and b["pending_send"]["op"] == "resend" and b["pending_send"]["old"] == "om_live1")
+key = b["pending_send"]["key"]
+reset()
+rc, out, _ = quiet(pb.resend, sd, False)
+b = saved()
+check("S3 retry finishes it with the same key and shrinks the old copy", rc == 0 and calls[0][3] == key
+      and calls[1][:2] == ("patch", "om_live1") and b["message_id"] == "om_new1" and "pending_send" not in b
+      and "pending_shrink" not in b)
+set_board(open=True, chat=DM, message_id="om_live1", sent_ts=now - 600, digest="x")
+fp.patch = crash
+try:
+    quiet(pb.resend, sd, False)
+except Crash:
+    pass
+fp.patch = stub_patch
+b = saved()
+check("S3 crash while shrinking: the new id and the old copy to shrink were written together",
+      b["message_id"] != "om_live1" and b["pending_shrink"] == ["om_live1"])
+# receipt replay: the first send went out but its receipt was lost, then the tasks changed
+clear()
+task("ds", "replay", title="回执重放任务")
+board.unlink()
+remote = {}
+
+
+def replay(bot, chat, card, key=None):
+    calls.append(("send", chat, headline(card), key))
+    if key in remote:
+        return {"message_id": "om_sent1", "chat_id": chat}, ""
+    remote[key] = headline(card)
+    return None, '"network": timed out'
+
+
+fp.send = replay
+reset()
+quiet(pb.sync, sd, False)
+task("ds", "replay", title="回执重放任务", state="done")
+rc, out, _ = quiet(pb.sync, sd, False)
+fp.send = stub_send
+items, failed = pb.collect(sd, time.time())
+check("S3 replayed receipt with older content: the new card is edited to the current content",
+      rc == 0 and calls[-1][:2] == ("patch", "om_sent1") and "现在没有在办的事" in calls[-1][2]
+      and saved()["digest"] == pb.digest(items, time.time(), failed))
+
+# ---------- should-fix 4: unknown states and unencodable text count as unreadable; error codes first
+for name, payload in (("misspelt state", '{"title": "拼错状态", "state": "runnnning"}'),
+                      ("empty state", '{"title": "空状态", "state": ""}'),
+                      ("lone surrogate", '{"title": "坏字符\\ud800", "state": "running"}')):
+    clear()
+    (sd / "ds__odd.json").write_text(payload)
+    items, failed = pb.collect(sd, now)
+    card = pb.fit(items, now, failed)
+    try:
+        pb.size(card)
+        encodable = True
+    except UnicodeEncodeError:
+        encodable = False
+    check(f"S4 {name}: counted as unreadable, board not green", failed == 1 and card["header"]["template"] != "green"
+          and encodable)
+for err, want in (("connection timed out", "temporary"), ("network unreachable", "temporary"),
+                  ("HTTP 503", "temporary"), ('{"code":503,"msg":"log 230011"}', "temporary"),
+                  ('{"code":230011,"msg":"recalled"}', "recalled"), ("429", "temporary")):
+    check(f"S4 classify {err!r} at 15 days -> {want}", pb.classify(err, 15 * DAY) == want)
+
+# ---------- one background runner plus a mark
+clear()
+task("ds", "runner", title="后台单实例任务")
+set_board(open=True, chat=DM, message_id="om_live1", sent_ts=now, digest="x")
+runner_lock = sd.parent / "board.runner.lock"
+import fcntl
+with open(runner_lock, "a") as fh:
+    fcntl.flock(fh, fcntl.LOCK_EX)
+    reset()
+    rc = pb.background_runner(sd)
+    held_mark = (sd.parent / "board.dirty").exists()
+check("runner busy: a second start only leaves the mark", rc == 0 and not calls and held_mark)
+reset()
+rc = quiet(pb.background_runner, sd)[0]
+check("runner free: picks up the mark, one edit, mark cleared", rc == 0 and [c[0] for c in calls] == ["patch"]
+      and not (sd.parent / "board.dirty").exists())
+
+# ---------- 28 KiB: counts from every task; the digest uses the card's own layout
+clear()
+for i in range(150):
+    task("ds", f"wait-{i:03d}", title=f"全部等你定之第{i}件", state="decide", eta_ts=now - 7200,
+         questions=[{"n": 1, "ask": "这件要先发布吗？"}])
+items, failed = pb.collect(sd, now)
+card = pb.fit(items, now, failed)
+txt = json.dumps(card, ensure_ascii=False)
+check("150 waiting: header counts all of them", "150 件在办 · 150 件等你定" in txt and pb.size(card) <= pb.CARD_LIMIT)
+dense, shown = pb.layout(items, now, failed)
+check("digest uses the same layout as the card", dense and pb.digest(items, now, failed) == __import__("hashlib")
+      .sha256(json.dumps(pb.render(items, now, failed, "", dense, shown), ensure_ascii=False,
+                         sort_keys=True).encode()).hexdigest())
 
 # ---------- A3 / A4: the feishu-push hook never blocks, never changes the command's result, fires only on saves
 work = Path(tmp.name) / "hook"
