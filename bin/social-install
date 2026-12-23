@@ -1,0 +1,60 @@
+#!/usr/bin/env python3
+"""Sync two reviewed files into the existing Social-Assistant. Default is read-only."""
+
+import argparse
+import os
+import shutil
+import tempfile
+import time
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[1]
+HOME = Path.home()
+BOT = HOME / ".orca/bots/social-assistant"
+FILES = {
+    "SOUL.md": REPO / "templates/social-assistant-SOUL.md",
+    "skills/social-ops/SKILL.md": REPO / "skills/social-ops/SKILL.md",
+}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--apply", action="store_true")
+    mode.add_argument("--dry-run", action="store_true")
+    a = parser.parse_args()
+    if BOT.resolve() != BOT or not BOT.is_dir():
+        parser.error("请先在 Orca 创建 Social-Assistant，目标目录须为独立实体目录")
+    changes = {}
+    for name, source in FILES.items():
+        dest = BOT / name
+        if dest.resolve() != dest or dest.is_symlink() or (dest.exists() and not dest.is_file()):
+            parser.error("目标含链接或异常文件，停止同步")
+        if not dest.exists() or source.read_bytes() != dest.read_bytes():
+            changes[name] = source
+            print("更新" if a.apply else "拟更新", dest)
+    if not changes:
+        print("文件一致")
+    if a.apply and changes:
+        backup = HOME / ".local/state/social-assistant/install" / str(time.time_ns())
+        if backup.resolve() != backup:
+            parser.error("备份目录含链接")
+        backup.mkdir(parents=True)
+        print("旧版备份", backup)
+        for name, source in changes.items():
+            dest = BOT / name
+            if dest.exists():
+                (backup / name).parent.mkdir(exist_ok=True, parents=True)
+                shutil.copyfile(dest, backup / name)
+            else:
+                with (backup / "created.txt").open("a") as log:
+                    print(name, file=log)
+            dest.parent.mkdir(exist_ok=True, parents=True)
+            with tempfile.NamedTemporaryFile(dir=dest.parent, delete=False) as tmp:
+                tmp.write(source.read_bytes())
+            Path(tmp.name).replace(dest)
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    main()

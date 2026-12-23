@@ -1,0 +1,95 @@
+#!/usr/bin/python3 -I
+"""Run socialctl in a private mount namespace on Linux. No unsandboxed fallback."""
+
+import os
+import sys
+from pathlib import Path
+
+home = Path.home()
+root = home / ".local/state/social-assistant/life"
+runtime = home / ".local/share/social-assistant"
+repo = Path(__file__).resolve().parents[1]
+os.umask(0o077)
+args = sys.argv[1:]
+if any(s.startswith("--root") for s in args):
+    sys.exit("隔离入口固定使用个人线目录")
+for item in (root, runtime, runtime / "venv", runtime / "browsers"):
+    if item.resolve() != item:
+        sys.exit("工作区或运行时目录含链接")
+root.mkdir(parents=True, exist_ok=True)
+cmd = [
+    "/usr/bin/bwrap",
+    "--die-with-parent",
+    "--unshare-pid",
+    "--unshare-ipc",
+    "--ro-bind",
+    "/usr",
+    "/usr",
+    "--symlink",
+    "usr/bin",
+    "/bin",
+    "--symlink",
+    "usr/lib",
+    "/lib",
+    "--symlink",
+    "usr/lib64",
+    "/lib64",
+    "--dev",
+    "/dev",
+    "--proc",
+    "/proc",
+    "--tmpfs",
+    "/tmp",
+    "--bind",
+    str(root),
+    str(root),
+    "--chdir",
+    str(root),
+]
+for path in ["fonts", "ssl/certs", "hosts", "resolv.conf", "nsswitch.conf", "localtime", "ld.so.cache"]:
+    cmd += ["--ro-bind", "/etc/" + path, "/etc/" + path]
+for name in [
+    "bin/partner",
+    "lib/partnerlib",
+    "bin/socialctl",
+    "lib/social",
+    "templates/social-assistant-SOUL.md",
+    "skills/social-ops/SKILL.md",
+]:
+    path = repo / name
+    if not path.exists() or path.resolve() != path:
+        sys.exit(f"缺少独立运行文件 {name}")
+    cmd += ["--ro-bind", str(path), "/app/" + name]
+for name in ["venv", "browsers"]:
+    cmd += ["--ro-bind", str(runtime / name), "/" + name]
+env = {
+    "HOME": str(home),
+    "PATH": "/venv/bin:/usr/bin:/bin",
+    "LANG": "C.UTF-8",
+    "PLAYWRIGHT_BROWSERS_PATH": "/browsers",
+    "XDG_CACHE_HOME": "/tmp/cache",
+}
+if "--live" not in args:
+    cmd += ["--unshare-net"]
+else:
+    # Do not put API credentials in argv or pass them to the browser.
+    if "x-api" in args or ("monitor" in args and "--api" in args):
+        for key in (
+            "X_CONSUMER_KEY",
+            "X_CONSUMER_SECRET",
+            "X_ACCESS_TOKEN",
+            "X_ACCESS_TOKEN_SECRET",
+            "X_OAUTH2_USER_TOKEN",
+        ):
+            if key in os.environ:
+                env[key] = os.environ[key]
+    elif "medium-legacy" in args:
+        env["MEDIUM_INTEGRATION_TOKEN"] = os.getenv("MEDIUM_INTEGRATION_TOKEN", "")
+    elif "monitor" not in args and "DISPLAY" in os.environ:
+        env["DISPLAY"] = os.environ["DISPLAY"]
+        cmd += ["--ro-bind", "/tmp/.X11-unix", "/tmp/.X11-unix"]
+        auth = Path(os.getenv("XAUTHORITY", home / ".Xauthority"))
+        if auth.is_file():
+            cmd += ["--ro-bind", str(auth), "/tmp/display-auth"]
+            env["XAUTHORITY"] = "/tmp/display-auth"
+os.execve(cmd[0], [*cmd, "/venv/bin/python", "-B", "/app/bin/socialctl", *args], env)

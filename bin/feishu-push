@@ -107,6 +107,11 @@ EDIT_WINDOW = 14 * 86400       # Feishu refuses edits to messages older than thi
 MAX_QUESTIONS = 3
 CAPS = {"progress": 60, "title": 24, "ask": 40, "option": 40, "about": 60, "now": 60, "headline": 40, "you": 60, "step": 40}
 
+# The personal social app is opt-in. Never borrow another bot's chat or profile.
+if re.fullmatch(r"(?:ou|oc)_[a-zA-Z0-9_-]+", os.getenv("SOCIAL_FEISHU_DM", "")):
+    BOTS["social"] = {"profile": "orca-social", "name": "Social-Assistant",
+                      "chats": {"dm": os.environ["SOCIAL_FEISHU_DM"]}}
+
 # state -> (emoji, English word, Chinese tag, header colour)
 TASK_STATES = {
     "running": ("⏳", "进行中", "进行中", "orange"),
@@ -2061,12 +2066,16 @@ def flush_held(now):
 
 def flush_one(f):
     m = json.loads(f.read_text())
+    bot = BOTS.get(m.get("bot"))
+    if bot is None:
+        print(f"keeping held message {f.name}: bot is not configured", file=sys.stderr)
+        return
     if quiet_now(time.time(), m["bot"]):
         return
     if DRY_RUN:
         print(f"[dry-run] would send held message {f.name}")
         return
-    data, err = send(BOTS[m["bot"]], m["chat"], m["card"], m.get("key"))
+    data, err = send(bot, m["chat"], m["card"], m.get("key"))
     if data is None:
         print(f"held message {f.name} still not sent:\n{err}", file=sys.stderr)
         return

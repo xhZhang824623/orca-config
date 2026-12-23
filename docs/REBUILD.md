@@ -112,6 +112,42 @@ crontab：目前只有一条一次性的飞书提醒脚本，与 Orca 无关。
 - GitHub SSH key（push 本仓库）
 - 邮箱助手（Mail-Assistant，建好后补）：163 授权码；CUHK / CSE 邮箱的登录方式
 
+## Social-Assistant
+
+个人社媒助手只属于 `--world life`。现有 Orca 实例 `c531dc67-1490-41fc-ac7b-2c6dd7ce8bd7`，路径 `~/.orca/bots/social-assistant`。换机按原名恢复，核对新实例和路径。`model-policy` 枚举 bot，无需独立角色规则。具体操作见 [使用手册](SOCIAL_ASSISTANT.md)。
+
+### 运行目录和安装
+
+在经审查的完整 V14 发布目录执行。需要 `bin/partner`、`lib/partnerlib`、`bin/feishu-send-file` 和本次社媒增量。旧分支缺这些依赖时先在发布目录补齐。Ubuntu 使用系统 Python 3.12、python3-venv、Bubblewrap、fonts-noto-cjk、fonts-dejavu-core、Chromium 系统依赖和可用的 X11 或 XWayland 会话。浏览器和 OCR 依赖都放在专用目录。
+
+```bash
+runtime="$HOME/.local/share/social-assistant"
+/usr/bin/python3 -m venv "$runtime/venv"
+"$runtime/venv/bin/python" -m pip install -r config/social-requirements.txt
+PLAYWRIGHT_BROWSERS_PATH="$runtime/browsers" "$runtime/venv/bin/python" -m playwright install chromium
+bin/social-life --world life init
+bin/social-install --dry-run
+```
+
+首次使用空目录初始化。恢复旧状态时跳过 init。审查通过并获准安装后执行 `bin/social-install --apply`，只同步 SOUL.md 和 skills/social-ops/SKILL.md，保留 Orca 生成的文件。旧版保存在 `~/.local/state/social-assistant/install/时间戳/`，回滚时还原旧文件并撤去 created.txt 中本次新增的文件。
+
+- 唯一工作区为 `~/.local/state/social-assistant/life`，权限 0700。Orca 只关联该目录与隔离入口，禁挂载公司、学业、科研、课程、其他 bot、工作日志、记忆源和 Dropbox/Juan。不要授予跨库连接器。`bin/social-life` 只读挂载所需代码、系统库、字体、专用运行时，个人状态可写，非 live 环节断网。Bubblewrap 失败直接停止。隔离只覆盖该入口的进程，Orca 的工作区与工具授权需另行核实。
+- 保存 `style.json`、`topics.json`、`workspace.json`、`drafts/`、`records/` 和 `metrics/` 的同一份私有快照。`inbox/`、`evidence/` 仅本机使用，定期清理。不要随代码备份浏览器 Cookie。`guard/labels.json` 可由可信管理端提供仅含散列的 partner 索引，更新时只替换散列文件。检查器固定独立 PARTNER_STATE 和空目录列表 PARTNER_MEMORY，不加载原始记忆。无索引时仅有通用规则和本地扫描，无法匹配私有记忆片段。
+- 三个独立 Chromium Profile 分别为 `~/.local/state/social-assistant/life/profiles/x`、`profiles/xhs` 和 `profiles/medium`。获准上线后本人依次运行 `bin/social-life login x --live`、`bin/social-life login xhs --live`、`bin/social-life login medium --live`。首次扫码或登录由本人操作。禁止复用日常浏览器或绕过验证。
+
+### 个人飞书和授权
+
+Social-Assistant 已连接「Xianghui家的飞书」，与 Mail-Assistant 同属个人租户。换机在 Orca 关联同一专属应用，确认收件人为 Neal 本人的私聊。禁止借用 Mail、公司或其他应用的身份。变量由管理员在外层受信环境注入，值不写进仓库。
+
+1. 配置 `SOCIAL_FEISHU_APP_ID` 和 `SOCIAL_FEISHU_DM`。后者是本应用下 Neal 的 open_id 或已核验的个人私聊 ID。运行 `bin/lark-bot-profiles --social-only --dry-run`，核实缺失后经授权执行 `bin/lark-bot-profiles --social-only`。沿用第 3 节的 keyring 和 lark-cli 依赖，只补 `orca-social`。已有 profile 人工核对归属。
+2. 外层桥使用 `bin/feishu-push --as social --to dm --dry-run --file "$CARD"` 预检中文摘要，`bin/feishu-media --as social --to dm --message "$SOURCE_MESSAGE_ID"` 仅限上线后按本人指令取指定图片。人工审图后送入 inbox。预览图命令由 `preview 编号 --dry-run` 输出。开发期间不连接真实飞书。上线后所有送达先核对专属私聊、权限和 `bin/partner lease may-send`，23:00 至 08:30 暂缓新卡和文件，禁止默认批准。
+3. 同一应用私聊入口核对 Neal 原消息。只在需要 API 时向隔离入口注入 `X_OAUTH2_USER_TOKEN` 或 `X_CONSUMER_KEY`、`X_CONSUMER_SECRET`、`X_ACCESS_TOKEN`、`X_ACCESS_TOKEN_SECRET`，可选 `MEDIUM_INTEGRATION_TOKEN`。仅使用本人授权的用户令牌。账号、密钥与平台权限不在代码里保存。
+
+### 定时复盘
+
+审查通过并授权后，在 Orca Automations 选择 Social-Assistant，时区 Asia/Singapore，每天 09:00 对近期已发帖号清单逐个运行 `bin/social-life monitor x 帖号 --api --live`、`bin/social-life monitor xhs 笔记编号 --live`、`bin/social-life monitor medium 文章编号 --live`。没有 X API 时去掉 `--api`。仅用本人核验过的已发布编号，不能把草稿当成已发。逐条失败报人工处理，禁止自动登录重试。采集结束执行 `bin/social-life digest --days 1`，周一 09:15 再执行 `bin/social-life digest --days 7`。只输出私聊摘要，互动回复逐条另等本人确认。此处只给配置方法，安装脚本不注册任务、不发消息。
+
+
 ## 7. 验证
 
 - [ ] `orca bot list` 能看到所有 bot

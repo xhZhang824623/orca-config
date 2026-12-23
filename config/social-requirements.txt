@@ -1,0 +1,8 @@
+playwright==1.62.0
+Pillow>=10
+regex
+twitter-text-parser==3.0.0
+requests>=2.32
+requests-oauthlib>=2,<3
+rapidocr-onnxruntime>=1.4,<2
+setuptools<81  # twitter-text-parser uses pkg_resources

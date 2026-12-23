@@ -7,7 +7,7 @@ application=orca, salt "saltysalt", 1 round, IV of 16 spaces). This script decry
 and pipes each missing profile's secret into `lark-cli profile add --app-secret-stdin`.
 Secrets are never printed or written to disk. Existing profiles are left alone.
 
-Usage:  lark-bot-profiles [--dry-run]
+Usage:  lark-bot-profiles [--dry-run] [--social-only]
 Needs: an unlocked login keyring, Orca already linked to the bots' Feishu apps, python3-dbus,
 python3-cryptography.
 """
@@ -53,11 +53,17 @@ def orca_apps():
 
 def main():
     dry = "--dry-run" in sys.argv[1:]
+    profiles = PROFILES
+    if "--social-only" in sys.argv[1:]:
+        app = os.getenv("SOCIAL_FEISHU_APP_ID", "")
+        if not app.startswith("cli_") or not app[4:].isalnum() or app in PROFILES.values():
+            sys.exit("Set SOCIAL_FEISHU_APP_ID to the dedicated personal Social-Assistant app ID")
+        profiles = {"orca-social": app}
     env = dict(os.environ, LARKSUITE_CLI_NO_UPDATE_NOTIFIER="1", LARKSUITE_CLI_NO_SKILLS_NOTIFIER="1")
     have = {p["name"] for p in json.loads(subprocess.run([CLI, "profile", "list"], env=env, capture_output=True,
                                                           text=True, check=True).stdout)}
-    missing = {name: app for name, app in PROFILES.items() if name not in have}
-    for name in PROFILES:
+    missing = {name: app for name, app in profiles.items() if name not in have}
+    for name in profiles:
         print(f"{name:16} {'exists' if name in have else 'missing'}")
     if not missing or dry:
         return 0
