@@ -214,4 +214,33 @@ with patch.object(fp.time, "time", return_value=night), patch.object(sys, "argv"
 saved = json.loads(path.read_text())
 check("first edit names the held card", fp.patch.call_count == 1 and saved["ask_held"] and not fp.send.called
       and "12月19日 08:30" in str(fp.patch.call_args.args[2]) and saved["did"] in str(fp.patch.call_args.args[2]))
+
+# 「谁在做、用什么模型」: only from --crew kept in the task state; old state files render exactly as before
+crew = "开发：Claude Fable 5.2 · 审查：Codex"
+plain_card = cards["render"]("task", live, "assistant", now)
+with_crew = cards["render"]("task", dict(live, crew=crew), "assistant", now)
+els = with_crew["body"]["elements"]
+check("crew line right under the step panel", els[1].get("content") == f"<font color='grey'>{crew}</font>"
+      and els[1].get("text_size") == "notation" and els[0] == plain_card["body"]["elements"][0])
+check("old state file unchanged", cards["render"]("task", dict(live, crew=None), "assistant", now) == plain_card
+      and crew not in json.dumps(plain_card, ensure_ascii=False))
+check("decide card carries crew too", crew in json.dumps(cards["render"]("task", dict(paused, crew=crew), "assistant",
+                                                                          now), ensure_ascii=False))
+decision = json.loads((ROOT / "tests/cards/decision/named-single.json").read_text())["data"]
+dec = cards["render"]("decision", dict(decision, crew=crew), "assistant", now)["body"]["elements"][-1]["content"]
+check("decision card footer", crew in dec and "<font color='grey'>" in dec)
+check("decision without crew unchanged", cards["render"]("decision", decision, "assistant", now)
+      == cards["render"]("decision", dict(decision, crew=""), "assistant", now))
+result = json.loads((ROOT / "tests/cards/result/done.json").read_text())["data"]
+res = cards["render"]("result", dict(result, crew=crew), "assistant", now)["body"]["elements"][-1]["content"]
+check("result card footer", res.endswith(f" · {crew}</font>"))
+check("ids dropped, long text cut", fp.crew_text("开发：Codex（ctx_2231e1a81507）task_107d809d31a9") == "开发：Codex"
+      and len(fp.crew_text("开发：" + "很长的模型名" * 20)) == fp.CREW_CAP and fp.crew_text("  ") == "")
+fp.patch.reset_mock()
+fp.save(path, dict(live, message_id="om_example", chat="oc_example"))
+for argv, want in (([" --crew", crew], crew), ([], crew), (["--crew", ""], None)):
+    args = ["feishu-push", "--as", "assistant", "--task", "seating"] + [x.strip() for x in argv]
+    with patch.object(fp.time, "time", return_value=now), patch.object(sys, "argv", args):
+        assert fp.main() == 0
+    check(f"--crew kept across updates: {argv}", json.loads(path.read_text()).get("crew") == want)
 raise SystemExit(bool(failures))

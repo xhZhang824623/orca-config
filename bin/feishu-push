@@ -13,6 +13,7 @@ Usage:
   feishu-push --as ds --to dm --task fix-15 --title '视频进度条修复' --state running --eta 16:25 \\
               --step 'done: UAT 上复测 · 14:26' --step 'run: 自动测试全量跑一遍' --step 'todo: 反馈表标「已发布UAT」'
   feishu-push --as ds --task fix-15 --step-state 2=done --step-state 3=run      # flip single steps
+  feishu-push --as ds --task fix-15 --crew '开发：Claude Fable 5.2 · 审查：Codex'   # who works with which model
   feishu-push --as ds --task fix-15 --state done                                 # finish: silent edit, card turns green
   feishu-push --as ds --task fix-15 --state done --notify --headline '视频进度条修复已上测试环境' \\
               --you '手机打开任一手术视频，拖进度条看时间' --text '· 自动测试 915 条全过'   # result card (rings)
@@ -280,6 +281,23 @@ def plain(what, raw, cap=None, min_cjk=0):
         sys.exit(f"--{what} 要用大白话说清是什么事，不能只写编号：{s!r}\n"
                  "例：「视频进度条修复」而不是「#15」；编号放括号里，如「视频进度条修复（#15）」")
     return s
+
+
+CREW_CAP = 40
+CREW_IDS = re.compile(r"[（(]?\b(?:ctx|task|br|jo|or|msg|orca_session_id)[_:-][0-9a-zA-Z-]{4,}[)）]?")
+
+
+def crew_text(raw):
+    """--crew: who works on the task and with which model, in plain words (「开发：Claude Fable 5.2 · 审查：Codex」).
+    Dispatch / task ids are dropped; too long is cut, never refused, so the card keeps its shape."""
+    s = " ".join(CREW_IDS.sub(" ", str(raw or "")).split()).strip(" ·")
+    return s if len(s) <= CREW_CAP else s[:CREW_CAP - 1] + "…"
+
+
+def crew_line(t):
+    """The task's 「谁在做、用什么模型」 line, or None. Only what the bot gave (--crew, kept in the task state);
+    no Orca record names the Feishu task, so nothing is matched or guessed. Shared with bin/progress-board."""
+    return (crew_text(t["crew"]) or None) if isinstance(t.get("crew"), str) else None
 
 
 # ---------------------------------------------------------------- what a bot is really doing
@@ -931,7 +949,8 @@ def render_decision(bot, t, now, named=False):
         els += context
     els += folds(t, "q_details")
     where = f" · 进度在上方「{t['title']}」卡" if live else ""
-    els.append(footer(f"{bot['name']} · {hm(t.get('asked_ts') or t['updated_ts'])}{where}"))
+    crew = f" · {crew_line(t)}" if crew_line(t) else ""
+    els.append(footer(f"{bot['name']} · {hm(t.get('asked_ts') or t['updated_ts'])}{where}{crew}"))
 
     header = {"title": {"tag": "plain_text", "content": title}, "template": "yellow",
               "subtitle": {"tag": "plain_text", "content": " · ".join(sub)}}
@@ -1316,10 +1335,14 @@ def render_task(bot, t, now, hold=False):
     if running:
         header, summary, panel = running_overview(bot, t, now, steps, cur)
         elements.append(panel)
+        if crew_line(t):
+            elements.append(footer(crew_line(t)))
     elif deciding:
         still = open_questions(t)
         header, summary, panel = paused_overview(t, now, steps, cur, still, hold)
         elements.append(panel)
+        if crew_line(t):
+            elements.append(footer(crew_line(t)))
         if not still and text:  # --state decide without --ask: the request is in the progress text
             elements.append(md(text))
             text = None
@@ -1544,7 +1567,8 @@ def result_card(bot, t, now):
     steps = t.get("steps") or []
     done = sum(1 for x in steps if x.get("state") == "done")
     els.append(footer(f"{bot['name']} · {hm(t['updated_ts'])} " + ("完成" if ok else "停下")
-                      + (f" · {done}/{len(steps)} 步" if steps else "")))
+                      + (f" · {done}/{len(steps)} 步" if steps else "")
+                      + (f" · {crew_line(t)}" if crew_line(t) else "")))
     sub = f"{headline} · 用时 {span(t['updated_ts'] - t['started_ts'])}"
     title = t["title"]
     if t.get("you"):
@@ -1600,6 +1624,10 @@ def run_task(a, bot_key, bot, body):
             sys.exit(f"--task {a.task}: first call needs --title")
         if a.title:
             t["title"] = plain("title", a.title, min_cjk=4)
+        if a.crew is not None:  # kept for later updates; --crew '' clears it
+            t["crew"] = crew_text(a.crew)
+            if not t["crew"]:
+                t.pop("crew")
         before = t.get("state")
         if a.option and not a.ask:
             sys.exit("--option needs --ask")
@@ -2302,6 +2330,9 @@ def main():
                          "and shrink the old copy; optional TEXT (1-3 lines) goes on the card first; then NO_REPLY")
     ap.add_argument("--state", choices=sorted(TASK_STATES), help="live card state")
     ap.add_argument("--eta", help="live card ETA, e.g. 16:25")
+    ap.add_argument("--crew", help="live card: who works on it with which model, e.g. '开发：Claude Fable 5.2 · 审查："
+                                   "Codex' (kept for later updates; shown grey under the step and in decision/result"
+                                   " card footers; '' clears it)")
     ap.add_argument("--step", action="append", default=[], help="'done|run|todo|fail|skip: text'; replaces all steps")
     ap.add_argument("--step-state", action="append", default=[], help="N=STATE, change one step (1-based)")
     ap.add_argument("--notify", action="store_true",

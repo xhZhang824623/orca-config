@@ -82,6 +82,13 @@ check("per-item marks", "等你定：要先标已发布吗？" in text and "已�
       and "red-50" in text and "Tele" in text and "DS" in text)
 check("show prints text only", "[等你定]要不要先发布" in pb.text_view(items, now))
 
+task("tele", "crew", title="带模型的任务", crew="开发：Claude Fable 5.2 · 审查：Codex（ctx_abc12345）")
+withc = {x["key"]: x for x in pb.collect(sd, now)}
+check("crew line from the task state, ids dropped", withc["crew"]["crew"] == "开发：Claude Fable 5.2 · 审查：Codex"
+      and "开发：Claude Fable 5.2 · 审查：Codex" in json.dumps(pb.render(list(withc.values()), now), ensure_ascii=False)
+      and withc["fix-1"]["crew"] is None and "    开发：Claude Fable 5.2" in pb.text_view(list(withc.values()), now))
+(sd / "tele__crew.json").unlink()
+
 # first send, then in-place edit, then unchanged
 sent, edits = [], []
 fp.send = lambda bot, chat, card, key=None: (sent.append((bot["name"], chat)) or {"message_id": "om_1", "chat_id": chat}, "")

@@ -101,6 +101,7 @@ def item(bot_key, key, t, now):
         "bar": shown, "eta": (("原预计 " if eta < now else "预计 ") + fp.progress_time(eta, now)) if eta else "完成时间待定",
         "late": fp.overdue(t, now), "wait": waits_for_neal(t), "questions": qs,
         "stopped": bool(t.get("stopped_ts")), "eta_ts": eta or float("inf"),
+        "crew": fp.crew_line(t),
     }
 
 
@@ -129,6 +130,8 @@ def block(x):
     for q in x["questions"]:
         lines.append(f"**等你定：{q}**")
     elements.append(fp.md("\n".join(lines)))
+    if x["crew"]:
+        elements.append(fp.footer(x["crew"]))
     return fp.boxed(elements, colour + "-50", "6px 10px")
 
 
@@ -173,6 +176,8 @@ def text_view(items, now):
                    f" {x['eta']}")
         if x["step"]:
             out.append(f"    {x['step']}")
+        if x["crew"]:
+            out.append(f"    {x['crew']}")
         if x["late"]:
             out.append(f"    已超时：{x['late']}")
         for q in x["questions"]:

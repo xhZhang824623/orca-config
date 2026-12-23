@@ -217,6 +217,7 @@ Schema 2.0 卡片读回按 app sender、本人私聊、删除状态、header 摘
 - 总卡自己的状态：`~/.local/state/feishu-push/board.json`（消息 id、聊天、内容摘要、`open`、上次重发时间）。换机不用带：新机第一次 `sync` 会发一张新卡。
 - 用法：`progress-board sync`（第一次发卡，之后原地改同一张，内容没变不发请求）、`progress-board resend`（重发到聊天最下面，旧卡缩成「已移到下方」，3 分钟内不重复）、`progress-board show`（终端文字版，不发）；`--dry-run` 打印卡片 JSON，`--state-dir` 给测试用。
 - 自动更新：`feishu-push` 每次写任务状态后，若 `board.json` 存在且 `open` 为真，退出时在后台起一次 `progress-board sync`（输出丢弃、异常吞掉，不影响 feishu-push 的退出码；`--dry-run`、`--demo`、`PARTNER_FAKE` 时不触发）。想停掉自动更新，把 `board.json` 里的 `open` 改成 `false` 或删掉该文件。
+- 「谁在做、用什么模型」：只来自任务状态里的 `crew` 字段，由助手用 `feishu-push --task <key> --crew '开发：… · 审查：…'` 写入（随卡保存，`--crew ''` 清掉；去掉 dispatch/task 编号，超过 40 字截断）。进度卡在当前步骤下、决策卡和结果卡在卡底灰字里显示，总卡每件事下一行灰字；没有这个字段的老状态文件卡片不变。派工登记（`partner branch … list`）、`partner doing show`、Orca 会话里都没有指向飞书任务 key 的字段，所以不自动匹配，也不猜。共用函数是 `bin/feishu-push` 里的 `crew_line()`，`bin/progress-board` 直接引用。
 - 回归：`/usr/bin/python3 tests/automation/test_progress_board.py`（发送打桩，不调飞书）。
 
 ## 设备和现场接力
