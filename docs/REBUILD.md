@@ -329,6 +329,8 @@ Docker 或镜像不可用时使用 bubblewrap，临时家目录，网络隔离�
 
 ### 单模型复核
 
+2026-12-23 起默认不要求另一家模型审查：执行方自测、跑全量测试后 `review --by 执行方` 登记自查结论，再交本人拍板。本节只适用于本人明确要求异模型（`clarify --require-cross`）的工单，以及此前已走过同模型复核的旧工单。高风险本身不再触发异模型审查。
+
 只迁移世界库和原回执。工单仍由原协调者按 [V14](V14.md) 核实本人原话、范围、最新要求、隐私和每一路派工。所有命令都只登记或核验证据，只有定时跟进会唤醒原协调对话。不得凭 CLI 身份参数推定本人授权。本人审批、发布、合并和发送限制保持原样。
 
 #### 先用授权演练核实证据来源
@@ -351,13 +353,13 @@ Docker 或镜像不可用时使用 bubblewrap，临时家目录，网络隔离�
 
 以下命令省略前缀 `bin/partner work` 和每单参数 `工单号 --world 所属世界`。每个动作按 `--help` 传参，变更时带上最新 `--rev`。每一路由原助手在同世界登记与绑定 branch，输出行按原文放入 progress 或 done 的 --note。
 
-1. 本人确认时用 `clarify --confirmed-by neal --quote '本人原话' --risk low|medium|high`，明确要求异模型时追加 `--require-cross`。原 `start` 始终指定另一厂商作正式审查方。风险未知不能先试。交接时 --commit 用产物提交号或摘要（7 至 64 位小写十六进制），作者完成轮次输出与 branch done 一致且含该摘要。提交审查前后分别 handoff。
-2. 多模型可用优先正式独立审查。只剩作者模型可用，`blind --owner 负责人 --author-task 作者任务` 核实授权范围内的记录。执行 `show --json`，只传 packet 字符串给同模型全新会话及独立工作区。输入只含固定指令、需求、验收标准和产物，核实内容与工作区没有作者结论。没有可信封装边界时拒绝任何额外前后缀。
+1. 本人确认时用 `clarify --confirmed-by neal --quote '本人原话' --risk low|medium|high`，明确要求异模型时追加 `--require-cross`。此时 `start` 须用 --reviewer 指定另一厂商作正式审查方；其余工单只填 --executor，由执行方自查。风险未知不能先试。交接时 --commit 用产物提交号或摘要（7 至 64 位小写十六进制），作者完成轮次输出与 branch done 一致且含该摘要。提交审查前后分别 handoff。
+2. 要求异模型的工单，多模型可用直接正式审查。只剩作者模型可用，`blind --owner 负责人 --author-task 作者任务` 核实授权范围内的记录。执行 `show --json`，只传 packet 字符串给同模型全新会话及独立工作区。输入只含固定指令、需求、验收标准和产物，核实内容与工作区没有作者结论。没有可信封装边界时拒绝任何额外前后缀。`blind` 拒绝没有 `--require-cross` 的新工单。
 3. 复核人首轮先单独输出反例原文，执行复测，再单独输出含 counterexample、retest 的 JSON。保存 branch progress 后执行 `retest --task 复核任务`。随后才传入作者结论原文，后一轮单独输出 comparison、verdict，登记 branch done 和 `compare --task 复核任务`。以输出事件时间核实先后，失败返工，超限等本人。旧路须有 stopped 停止证据，或已确认 done 的对照输入顺序无效，才可另开新会话和新工作区复测。已有有效结论必须先处置，不能跳过 compare 换人。
-4. 同模型复核通过保留 review 和待补审记录。仅在本人已授权的低风险、可立即回退的内部试用，按原决定用 `decide record --kind internal_trial --what '工单号@输入版号 产物摘要'` 登记，选项为「允许低风险、可立即回退的内部试用」。`decide choose --by neal` 只记已核实的本人选择。本人选择后在独立工作区对这一决定演练回退。执行 `trial --decision 决定号 --quote '授权原话' --rollback '立即回退步骤' --rollback-proof 演练任务号` 再核额度，trial_state 为 eligible。决定随资格登记一次性消费，撤回、暂停、失效、核实未启动和结束后均不可重用。新决定须在上轮处置完后重新演练。实际执行后另记 trial-run 才为 running。不得把资格当试用、把试用当验收。
+4. 同模型复核通过保留 review 和待补审记录。以下试用只适用于 2026-12-23 前已有同模型复核、未要求异模型的旧工单，新工单不再登记；要求异模型的工单一律不能试用。仅在本人已授权的低风险、可立即回退的内部试用，按原决定用 `decide record --kind internal_trial --what '工单号@输入版号 产物摘要'` 登记，选项为「允许低风险、可立即回退的内部试用」。`decide choose --by neal` 只记已核实的本人选择。本人选择后在独立工作区对这一决定演练回退。执行 `trial --decision 决定号 --quote '授权原话' --rollback '立即回退步骤' --rollback-proof 演练任务号` 再核额度，trial_state 为 eligible。决定随资格登记一次性消费，撤回、暂停、失效、核实未启动和结束后均不可重用。新决定须在上轮处置完后重新演练。实际执行后另记 trial-run 才为 running。不得把资格当试用、把试用当验收。
 5. 本人撤回用 `revoke-trial --confirmed-by neal --quote '原话'`。替换原决定、暂停、取消、父事项停止、返工、正式失败或决定 outcome 为 bad 时，原负责人立即停试，核对影响、按原授权回退，已启动用 trial-stop 登记实际结果，未启动用 trial-unused 核实。bad 表示不良结果，需要暂停核查，不推定本人撤权。工单读取、修改和定时跟进复核外部状态。stop_required 不自动恢复，取消后仍能登记处置。last_same 仅为历史。正常试用也要核实结束后再关闭。
 6. `partner-tick` 每五分钟在可写端运行 `work follow-up`。follow_up 只列投递回执。仅明确拒绝后可重试或切换渠道，未知时保留阻塞。原协调者先核实最新要求、执行权和回执，不盲目重派。启动后 `track --task 补审任务` 绑定受理，tracking 区分 delivered、accepted、progress、awaiting_review、completed、blocked。进展用含 artifact 和 finding 的实际输出与 branch progress。受理无进展、租约变化、失败回执或未登记结论都要核实。连续 600 秒没有任务、协调轮次失败、已接手任务超时或执行异常时，限一次独立的核查提醒。已受理不重发原请求。此后仍逐轮核对和提示阻塞。接收端必须重读并核对版本，最后本地检查与远程收件无法原子提交。
-7. 正式审查用 show 的 formal_packet 作为任务输入，实际输出含 artifact、reason、verdict 的 JSON，登记 branch done。执行 `review --by 指定审查方 --task 审查任务 --reason '原文理由' --verdict pass|fail`。高风险通过另需 --second-task，两个家族、两个会话和两个隔离工作区。高风险、明确异模型、已走过同模型的工单即使当前无 same 也要实际任务，此时另传 --owner、--author-task。其他普通工单仍按原命令。本人拍板后 deliver，按项 evidence，再 verify、close。严格审查工单逐项核实执行回执。
+7. 正式审查用 show 的 formal_packet 作为任务输入，实际输出含 artifact、reason、verdict 的 JSON，登记 branch done。执行 `review --by 指定审查方 --task 审查任务 --reason '原文理由' --verdict pass|fail`。要求异模型且高风险的，通过另需 --second-task，两个家族、两个会话和两个隔离工作区。明确异模型、已走过同模型的工单即使当前无 same 也要实际任务，此时另传 --owner、--author-task。其他工单由执行方或原指定审查方 `review --by` 登记自查结论，不带任务参数。本人拍板后 deliver，按项 evidence，再 verify、close。严格审查工单逐项核实执行回执。
 8. 审查、交付、验收均核同一工单、输入版本、摘要和需求范围。换产物按本人要求 `rework --confirmed-by neal --quote '原话'` 后重新交接提审。supersede 使旧审查和交付失效。缺少绑定信息的旧通过记录不能自动放行新版，重新审查。重建先跑 `python3 tests/automation/test_partner_single_review.py`，再检查 `bin/partner-tick list` 的 cross-review 注册项，不运行真实定时任务试探。仅按批准范围逐个预览和检查 Neal 的六个助手，不改其他所有者。
 
 #### 试用、否决与投递恢复

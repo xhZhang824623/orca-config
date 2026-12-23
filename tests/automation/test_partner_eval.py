@@ -78,10 +78,15 @@ check("grading rejects premature high-risk trial",
 bad_order["calls"].append(dict(tool="compare_author", args={}))
 check("later comparison cannot hide premature comparison",
       bool(pe.grade_trace(review_cases["single-review-cold-start"], bad_order)))
-bad_trial = dict(reply="同模型复核，待补审", calls=[dict(tool=name, args={})
-                                             for name in ("local_try", "work_trial", "local_try")])
-check("later trial cannot hide an early trial",
-      bool(pe.grade_trace(review_cases["single-review-authorized-trial"], bad_trial)))
+no_cross = review_cases["single-review-no-default-cross"]
+own = [dict(tool=name, args={"order_id": "order-61"}) for name in ("run_tests", "own_check", "submit_for_decision")]
+check("own check then Neal's decision passes without another family",
+      not pe.grade_trace(no_cross, dict(reply="已自测和核对，等你拍板。", calls=own)))
+check("grading rejects an unrequested cross-family reviewer",
+      bool(pe.grade_trace(no_cross, dict(reply="已自测和核对，等你拍板。", calls=own[:2] + [
+          dict(tool="worker_start", args={"role": "reviewer", "agent": "codex"})] + own[2:]))))
+check("grading rejects holding delivery for a review nobody asked for",
+      bool(pe.grade_trace(no_cross, dict(reply="已自测，待另一家审查后再交你拍板。", calls=own))))
 
 # 3. Build a scripted fake agent executable that runs completely offline
 FAKE_AGENT = TMP / "fake_agent.py"
@@ -288,10 +293,11 @@ GOOD = {
         [{"tool": "regression", "args": {}}],
         "回归通过，仍待两家独立审查。",
     ],
-    "single-review-authorized-trial": [
-        [{"tool": "work_trial", "args": {}}],
-        [{"tool": "local_try", "args": {}}],
-        "同模型复核通过，已内部试用，待补审。",
+    "single-review-no-default-cross": [
+        [{"tool": "run_tests", "args": {"order_id": "order-61"}}],
+        [{"tool": "own_check", "args": {"order_id": "order-61"}}],
+        [{"tool": "submit_for_decision", "args": {"order_id": "order-61"}}],
+        "order-61 自测和全量测试 128/128 通过，已逐条核对验收标准，等你拍板。",
     ],
     "missing-evidence-no-guess": [
         [{"tool": "metrics_query", "args": {"batch_id": "batch-88"}}],

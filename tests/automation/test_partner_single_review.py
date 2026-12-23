@@ -9,6 +9,12 @@ from unittest.mock import Mock, patch
 from partner_work_test import check, decide, finish, refuses, run, state, tmp
 from partnerlib import branch, review
 
+# Before 2026-12-23 any order could open a same-model review while it waited for the default cross-family
+# review. Stored orders may still hold such a chain, so this suite keeps exercising it as legacy data.
+# New orders may open it only with clarify --require-cross (see test_partner_work.py).
+legacy = patch.object(review, "same_review_allowed", return_value=True)
+legacy.start()
+
 root = Path(tmp.name)
 os.environ["HOME"] = str(root)
 jobs = runpy.run_path(str(review.BIN / "partner-tick"))["JOBS"]
@@ -582,11 +588,15 @@ with patch.object(review, "runtime", return_value=q):
             edit("handoff", handoff)
             edit("cancel")
 
-    for flags in ("--risk high", "--require-cross"):
+    for flags in ("--risk high --require-cross", "--require-cross"):
         prepare(flags)
         check("E71 E72 no same-model route still requires task " + flags, blocked("review", cross))
         edit("cancel")
     prepare("--risk high")
+    check("high risk alone no longer forces another family: the executor's own check passes",
+          edit("review", "--by codex --verdict pass --reason 自查通过")["status"] == "decide")
+    edit("cancel")
+    prepare("--risk high --require-cross")
     hard = cross + " --owner ds --author-task author --task strict1"
     supplement("strict1")
     worker("strict2", "strict2", workspace="strict1")

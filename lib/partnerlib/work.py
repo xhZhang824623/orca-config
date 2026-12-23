@@ -1,4 +1,8 @@
-"""从目标到交付，跟踪工单、交接、审查和验收证据。"""
+"""从目标到交付，跟踪工单、交接、审查和验收证据。
+
+默认由执行方自己核对后提审（2026-12-23 起不再默认要求另一家模型审查）。只有本人明确要求
+（clarify --require-cross）时才强制另一家正式审查，以及配套的同模型复核和补审。
+"""
 import argparse
 import json
 import textwrap
@@ -205,17 +209,17 @@ def _edit(s, o, a):
         if a.risk or a.require_cross:
             changes.update(risk=a.risk, require_cross=a.require_cross)
     elif cmd == "start":
-        if a.executor == a.reviewer:
-            raise state.Refused("执行和审查要由不同厂商负责")
-        changes.update(executor=a.executor, reviewer=a.reviewer)
+        if review.cross_requested(o) and a.reviewer in (None, a.executor):
+            raise state.Refused("本人要求异模型审查，请用 --reviewer 指定另一家")
+        changes.update(executor=a.executor, reviewer=a.reviewer or a.executor)
     elif cmd == "submit":
         if o.get("rejected_artifacts") and (not o.get("handoff_ready")
                 or o["handoff"]["commit"] in o["rejected_artifacts"]):
             raise state.Refused("需先交接返工后的新产物")
         changes.update(submitted=state.now(), verdict=None, cross=None, review_scope=None, reviewed_by=None, tracking=None)
     elif cmd == "review":
-        if a.by != o["reviewer"]:
-            raise state.Refused("只能由指定的审查方给结论")
+        if a.by not in review.reviewers(o):
+            raise state.Refused("只能由指定的审查方给结论" if review.strict(o) else "只能由执行方或指定的审查方给结论")
         if review.strict(o):
             if not a.task or (not o.get("same") and not (a.author_task and a.owner)):
                 raise state.Refused("请附实际审查任务和作者派工")
@@ -322,6 +326,11 @@ def _run(a):
         return
     if a.cmd in ("blind", "trial"):
         state.check_world(a.world)
+        if a.cmd == "blind":
+            with state.Store(a.world, "work") as s:
+                o = s.get(a.id)
+            if o["kind"] == "order" and not review.same_review_allowed(o):
+                raise state.Refused("本单没有本人要求的异模型审查，不用同模型复核，自己核对后提审即可")
         a.runtime = review.runtime()
         a.usage = a.runtime.mp.agy_usage(fresh=True, strict=True)
     if getattr(a, "id", None):
@@ -400,7 +409,7 @@ def _run(a):
 
 
 def register(sub):
-    area = sub.add_parser("work", description="新建 → 确认 → 开工 → 提审 → 审查 → 拍板交付 → 验证 → 关闭")
+    area = sub.add_parser("work", description="新建 → 确认 → 开工 → 提审 → 核对 → 拍板交付 → 验证 → 关闭")
     commands = area.add_subparsers(dest="cmd", required=True)
 
     def command(name, *required, order=True):
@@ -423,13 +432,15 @@ def register(sub):
     command("show")
     p = command("clarify", "confirmed-by", "quote")
     p.add_argument("--risk", choices=("low", "medium", "high"))
-    p.add_argument("--require-cross", action="store_true", help="本人明确要求异模型，此步骤不适用试用例外")
+    p.add_argument("--require-cross", action="store_true",
+                   help="只在本人明确要求另一家模型审查时加；默认不需要。加了就强制另一家正式审查，不适用试用例外")
     p = command("start")
     p.add_argument("--executor", required=True, choices=VENDORS)
-    p.add_argument("--reviewer", required=True, choices=VENDORS)
+    p.add_argument("--reviewer", choices=VENDORS,
+                   help="本人要求异模型时必填另一家；默认不填，由执行方自己核对")
     command("handoff", *HANDOFF)
     command("submit")
-    command("blind", "owner", "author-task")
+    command("blind", "owner", "author-task").description = "仅本人要求异模型审查的工单：只剩作者模型有额度时登记同模型复核"
     command("retest", "task")
     command("compare", "task")
     command("trial", "decision", "quote", "rollback", "rollback-proof")
@@ -445,7 +456,7 @@ def register(sub):
     p.add_argument("--author-task")
     p.add_argument("--task", help="待补审时必填异模型审查任务")
     p.add_argument("--second-task", help="高风险补审还需另一家审查任务")
-    p.add_argument("--by", required=True, choices=VENDORS)
+    p.add_argument("--by", required=True, choices=VENDORS, help="执行方自查写执行方；本人要求异模型时写指定的审查方")
     p.add_argument("--verdict", required=True, choices=("pass", "fail"))
     command("deliver", "confirmed-by", "quote")
     command("rework", "confirmed-by", "quote")

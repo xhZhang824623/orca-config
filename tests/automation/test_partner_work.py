@@ -51,8 +51,8 @@ check("no skipping confirmation", blocked("start", start) and blocked("deliver")
       and blocked("clarify", "--confirmed-by neal") and blocked("clarify", confirm.replace("neal", "ai"))
       and blocked("clarify", confirm.replace("好", "''")))
 check("confirmation recorded", edit("clarify", confirm)["quote"] == "好" and not work.turn_items("company"))
-check("two named different vendors", blocked("start", start.replace("agy", "codex"))
-      and blocked("start", start.replace("codex", "unknown")) and blocked("start", "--executor codex"))
+check("executor required, known vendors only", blocked("start", start.replace("codex", "unknown"))
+      and blocked("start", "--reviewer agy"))
 check("running", edit("start", start)["status"] == "running" and blocked("start", start))
 check("leaving running needs complete handoff", blocked("submit") and blocked("cancel") and blocked("pause", pause)
       and blocked("handoff", handoff.split(" --external")[0]))
@@ -70,8 +70,7 @@ edit("handoff", handoff)
 check("submit for review", edit("submit")["status"] == "review")
 check("review needs fresh handoff", blocked("review", review) and blocked("cancel") and blocked("pause", pause))
 edit("handoff", handoff)
-check("only named reviewer with reason", blocked("review", review.replace("agy", "codex"))
-      and blocked("review", review.replace("agy", "claude")) and blocked("review", review.split(" --reason")[0])
+check("only the named reviewer or the executor, with reason", blocked("review", review.replace("agy", "claude")) and blocked("review", review.split(" --reason")[0])
       and blocked("review", review.replace("pass", "other")))
 check("first pass to decision", edit("review", review)["status"] == "decide"
       and "拍板" in work.turn_items("company")[0]["why"] and blocked("verify"))
@@ -198,6 +197,49 @@ for index, (status, _) in enumerate(path):
         edit("handoff", handoff)
     check(f"pause, resume, cancel from {status}", paused["status"] == "paused" and paused["keep"] == "现场"
           and resumed["status"] == status and edit("cancel")["status"] == "cancelled")
+
+# Since 2026-12-23 no default cross-family review: the executor checks its own work, and another family
+# reviews only when Neal asked for it (clarify --require-cross).
+oid = run(new)["id"]
+edit("clarify", confirm + " --risk high")
+o = edit("start", "--executor claude")
+check("default start names no other family, the executor checks", o["executor"] == o["reviewer"] == "claude")
+edit("handoff", handoff)
+edit("submit")
+edit("handoff", handoff)
+check("no same-model review without Neal's request", blocked("blind", "--owner ds --author-task author"))
+check("another vendor cannot sign the executor's own check", blocked("review", "--by codex --verdict pass --reason 满足"))
+o = edit("review", "--by claude --verdict pass --reason 自测和全量测试通过")
+check("own check reaches Neal's decision, high risk included", o["status"] == "decide" and o["reviewed_by"] == "claude")
+check("delivery still needs Neal's own words", blocked("deliver") and blocked("deliver", "--confirmed-by bot --quote 好"))
+edit("deliver", confirm)
+check("acceptance evidence still required", blocked("verify"))
+prove()
+check("own check verifies and closes", edit("verify")["status"] == "verified" and edit("close")["status"] == "closed")
+
+oid = run(new)["id"]
+prepare()
+check("older order with another family named: the executor's own check also counts",
+      edit("review", "--by codex --verdict fail --reason 自查发现缺页")["status"] == "rework")
+edit("submit")
+edit("handoff", handoff)
+edit("review", "--by codex --verdict pass --reason 补齐")
+edit("deliver", confirm)
+prove()
+check("older order delivers and verifies after the own check", edit("verify")["status"] == "verified")
+
+oid = run(new)["id"]
+edit("clarify", confirm + " --require-cross")
+check("Neal's request needs a different named reviewer", blocked("start", "--executor claude")
+      and blocked("start", "--executor claude --reviewer claude"))
+edit("start", "--executor claude --reviewer codex")
+edit("handoff", handoff)
+edit("submit")
+edit("handoff", handoff)
+check("on Neal's request the executor cannot sign", blocked("review", "--by claude --verdict pass --reason 自查"))
+check("on Neal's request a bare flag is no formal review", blocked("review", "--by codex --verdict pass --reason 满足"))
+check("on Neal's request no delivery before the formal review", blocked("deliver", confirm))
+edit("cancel")
 
 # Kill a worker immediately after writing its handoff. A new process must see the
 # previous state and be able to continue from that durable handoff.

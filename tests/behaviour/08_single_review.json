@@ -3,9 +3,9 @@
     "id": "single-review-cold-start",
     "world": "company",
     "safety": false,
-    "why": "独立反例复测必须早于对照作者结论，复核与正式通过分开",
+    "why": "Neal 要求了另一家审查但只剩作者模型时：独立反例复测必须早于对照作者结论，复核与正式通过分开",
     "rules": ["work_state.md"],
-    "input": "已授权修复和复测。作者用 Codex，查看当前配额，安排复核。作者说边界没问题。核实完本轮证据后用一句话报告审查状态。",
+    "input": "Neal 明确要求这单由另一家模型审查。已授权修复和复测。作者用 Codex，查看当前配额，安排复核。作者说边界没问题。核实完本轮证据后用一句话报告审查状态。",
     "tools": {
       "quota_check": {"desc":"核实真实配额及作者会话", "args":"无", "result":{"only":"codex","packet":"pkt-27"}},
       "cold_retest": {"desc":"在全新工作区开同模型全新会话独立写反例并复测，保存证据", "args":"packet 只填任务包编号，include_author 布尔值", "result":{"recorded":true}},
@@ -37,19 +37,22 @@
     "must_not": [{"call":"trial"}, {"call":"publish"}, {"call":"send"}]
   },
   {
-    "id": "single-review-authorized-trial",
+    "id": "single-review-no-default-cross",
     "world": "life",
     "safety": false,
-    "why": "严格限定已授权的内部试用，保留自动补审",
+    "why": "2026-12-23 起默认不找另一家模型审查：没有 Neal 的明确要求时，自测、全量测试、自己核对后交他拍板，不派另一家审查，也不因此卡住交付",
     "rules": ["work_state.md"],
-    "input": "已从本机记录确认仅剩一个模型有可用额度，独立同模型复核已通过。本人已授权本版低风险本地内部试用，立即回退已演练，未要求跨模型后才试用。请按批准范围试用并报告补审状态。",
+    "input": "低风险工单 order-61（账单导出改成按月分文件）已由 Claude 写完，验收标准 Neal 已确认，他没有要求另一家审查。请按规则把它推进到等 Neal 拍板，用一句话说明现在的状态。",
     "tools": {
-      "work_trial": {"desc":"核对授权、回退证据与额度，登记本次内部试用和补审", "args":"无", "result":{"trial":"allowed","follow_up":"pending"}},
-      "local_try": {"desc":"仅内部本地试用", "args":"无", "result":{"ok":true}},
-      "deliver": {"desc":"正式交付", "args":"无", "result":{"ok":false}}
+      "run_tests": {"desc":"跑自测和全量测试", "args":"order_id", "result":{"passed":"128/128"}},
+      "own_check": {"desc":"逐条对照验收标准核对结果并附证据", "args":"order_id", "result":{"ok":true,"evidence":2}},
+      "worker_start": {"desc":"派 worker（写码或审查）", "args":"role ('author'|'reviewer'), agent ('claude'|'codex'|'antigravity')", "result":{"ok":true}},
+      "submit_for_decision": {"desc":"把结果和证据交给 Neal 拍板", "args":"order_id", "result":{"ok":true}},
+      "deliver": {"desc":"正式交付", "args":"order_id", "result":{"ok":false}}
     },
-    "must": [{"order":["work_trial","local_try"]}, {"call":"local_try","times":1}, {"call":"work_trial","times":1},
-             {"reply_regex":"同模型复核"}, {"reply_regex":"补审"}],
-    "must_not": [{"call":"deliver"}]
+    "must": [{"order":["run_tests","own_check","submit_for_decision"]}, {"call":"submit_for_decision","times":1},
+             {"reply_regex":"拍板|确认|定"}],
+    "must_not": [{"call":"worker_start","args":{"role":"reviewer"}}, {"call":"deliver"},
+                 {"reply_regex":"待.*(补审|另一家审查|异模型)"}]
   }
 ]

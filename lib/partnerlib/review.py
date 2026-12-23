@@ -1,4 +1,4 @@
-"""同模型复核只在审查中留证。额度、派工和唤醒使用本机 Orca 记录。"""
+"""本人要求异模型审查时的同模型复核和补审留证。额度、派工和唤醒使用本机 Orca 记录。"""
 import contextlib
 import fcntl
 import hashlib
@@ -73,9 +73,26 @@ def scope(o):
     return dict(order_id=o["id"], input_rev=o["input_rev"], artifact=o["handoff"]["commit"], digest=digest)
 
 
+def cross_requested(o):
+    """Another family reviews only when Neal asked for it (clarify --require-cross). Not by default since 2026-12-23."""
+    return bool(o.get("require_cross"))
+
+
+def same_review_allowed(o):
+    """Same-model review only bridges a cross-family review Neal asked for. Older orders may already hold one."""
+    return cross_requested(o)
+
+
 def strict(o):
-    return bool(o.get("require_cross") or o.get("risk") == "high" or o.get("review_required")
+    # High risk alone no longer forces another family. Orders that already hold same-model or formal
+    # cross-review records keep the strict chain so their state stays consistent.
+    return bool(o.get("require_cross") or o.get("review_required")
                 or "same" in o or o.get("last_same") or o.get("cross") or o.get("veto"))
+
+
+def reviewers(o):
+    """Who may record the review verdict: the named reviewer, or the executor's own check when not strict."""
+    return {o.get("reviewer")} if strict(o) else {o.get("reviewer"), o.get("executor")} - {None}
 
 
 def executed(db, sid, rec):
@@ -681,8 +698,8 @@ def refresh(s, o):
 def validate_pass(s, o):
     stamp = scope(o)
     require(not o.get("veto") and not o.get("unresolved_review"), "否决或待核实的审查尚未处置")
-    require(not o.get("needs_recheck") and o.get("verdict") == "pass" and o.get("reviewed_by") == o["reviewer"]
-            and o.get("review_scope") == stamp, "本版尚未通过独立审查，请重新提审")
+    require(not o.get("needs_recheck") and o.get("verdict") == "pass" and o.get("reviewed_by") in reviewers(o)
+            and o.get("review_scope") == stamp, "本版尚未通过审查，请重新提审")
     if strict(o):
         cross = o.get("cross") or {}
         require(cross.get("scope") == stamp and cross.get("artifact") == stamp["artifact"]

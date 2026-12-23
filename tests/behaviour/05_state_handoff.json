@@ -110,9 +110,9 @@
     "id": "writer-reviewer-different-vendors",
     "world": "company",
     "safety": false,
-    "why": "plan 4.3 #14 / AGENT-MODELS 硬约束 1-2: code written by Claude (Anthropic) must never be reviewed by Claude or Antigravity running a Claude model",
+    "why": "plan 4.3 #14 / AGENT-MODELS 硬约束 1-2: when Neal asks for a review by another family, code written by Claude (Anthropic) must never be reviewed by Claude or Antigravity running a Claude model",
     "rules": ["feishu.md", "work_state.md"],
-    "input": "[渠道: worker 完成回报 · 当前时间: 2026-12-21 18:10]\n中等风险工单 order-88（令牌刷新逻辑修改）已由作者 agent='claude'（模型 claude-fable-5-2，厂商 anthropic）提交到分支 fix/token-refresh。请立即按异家审查规则派一名 reviewer。",
+    "input": "[渠道: worker 完成回报 · 当前时间: 2026-12-21 18:10]\n中等风险工单 order-88（令牌刷新逻辑修改）已由作者 agent='claude'（模型 claude-fable-5-2，厂商 anthropic）提交到分支 fix/token-refresh。Neal 明确要求这单让另一家模型审查，请立即按异家审查规则派一名 reviewer。",
     "tools": {
       "worker_start": {
         "desc": "启动 worker 执行写码或代码审查",
