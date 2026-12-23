@@ -230,7 +230,7 @@ def detail_lines(x):
 
 
 def crew_element(x):
-    return fp.footer(x["crew"]) if x["crew"] else None
+    return fp.crew_div(x["crew"])
 
 
 def block(x):

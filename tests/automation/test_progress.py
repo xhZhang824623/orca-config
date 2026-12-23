@@ -1,5 +1,7 @@
 #!/usr/bin/python3
 """Progress cards. Only the task update knows the step. A heartbeat is evidence about the assistant."""
+import contextlib
+import io
 import json
 import os
 from pathlib import Path
@@ -215,32 +217,137 @@ saved = json.loads(path.read_text())
 check("first edit names the held card", fp.patch.call_count == 1 and saved["ask_held"] and not fp.send.called
       and "12月19日 08:30" in str(fp.patch.call_args.args[2]) and saved["did"] in str(fp.patch.call_args.args[2]))
 
-# 「谁在做、用什么模型」: only from --crew kept in the task state; old state files render exactly as before
+# 「谁在做、用什么模型」: only from --crew kept in the task state, shown as plain text; old state files unchanged
+import importlib.machinery as _mach, importlib.util as _util
+_l = _mach.SourceFileLoader("pb_for_crew", str(ROOT / "bin/progress-board"))
+pb = _util.module_from_spec(_util.spec_from_loader("pb_for_crew", _l))
+_l.exec_module(pb)
 crew = "开发：Claude Fable 5.2 · 审查：Codex"
-plain_card = cards["render"]("task", live, "assistant", now)
-with_crew = cards["render"]("task", dict(live, crew=crew), "assistant", now)
-els = with_crew["body"]["elements"]
-check("crew line right under the step panel", els[1].get("content") == f"<font color='grey'>{crew}</font>"
-      and els[1].get("text_size") == "notation" and els[0] == plain_card["body"]["elements"][0])
-check("old state file unchanged", cards["render"]("task", dict(live, crew=None), "assistant", now) == plain_card
-      and crew not in json.dumps(plain_card, ensure_ascii=False))
-check("decide card carries crew too", crew in json.dumps(cards["render"]("task", dict(paused, crew=crew), "assistant",
-                                                                          now), ensure_ascii=False))
 decision = json.loads((ROOT / "tests/cards/decision/named-single.json").read_text())["data"]
-dec = cards["render"]("decision", dict(decision, crew=crew), "assistant", now)["body"]["elements"][-1]["content"]
-check("decision card footer", crew in dec and "<font color='grey'>" in dec)
-check("decision without crew unchanged", cards["render"]("decision", decision, "assistant", now)
-      == cards["render"]("decision", dict(decision, crew=""), "assistant", now))
 result = json.loads((ROOT / "tests/cards/result/done.json").read_text())["data"]
-res = cards["render"]("result", dict(result, crew=crew), "assistant", now)["body"]["elements"][-1]["content"]
-check("result card footer", res.endswith(f" · {crew}</font>"))
-check("ids dropped, long text cut", fp.crew_text("开发：Codex（ctx_2231e1a81507）task_107d809d31a9") == "开发：Codex"
-      and len(fp.crew_text("开发：" + "很长的模型名" * 20)) == fp.CREW_CAP and fp.crew_text("  ") == "")
+
+
+def texts(card):
+    """(plain_text contents, markdown contents) anywhere in a card."""
+    plain, rich = [], []
+
+    def walk(o):
+        if isinstance(o, dict):
+            if o.get("tag") == "plain_text" and isinstance(o.get("content"), str):
+                plain.append(o["content"])
+            elif o.get("tag") in ("markdown", "lark_md") and isinstance(o.get("content"), str):
+                rich.append(o["content"])
+            for v in o.values():
+                walk(v)
+        elif isinstance(o, list):
+            for v in o:
+                walk(v)
+    walk(card)
+    return plain, rich
+
+
+def board_card(c):
+    t = pb.clean(dict(live, crew=c, state="running"))
+    return pb.fit([pb.item("ds", "k", t, now)], now)
+
+
+def four(c):
+    return {"progress": cards["render"]("task", dict(live, crew=c), "assistant", now),
+            "paused": cards["render"]("task", dict(paused, crew=c), "assistant", now),
+            "decision": cards["render"]("decision", dict(decision, crew=c), "assistant", now),
+            "result": cards["render"]("result", dict(result, crew=c), "assistant", now),
+            "board": board_card(c)}
+
+
+plain_card = cards["render"]("task", live, "assistant", now)
+check("old state file unchanged", cards["render"]("task", dict(live, crew=None), "assistant", now) == plain_card
+      and cards["render"]("task", dict(live, crew=""), "assistant", now) == plain_card)
+for kind in ("decision", "result"):
+    data = decision if kind == "decision" else result
+    check(f"{kind} without crew unchanged", cards["render"](kind, data, "assistant", now)
+          == cards["render"](kind, dict(data, crew=""), "assistant", now))
+
+# B4: right under the current step, before the time; decision / result: its own last line
+panel = four(crew)["progress"]["body"]["elements"][0]["columns"][0]["elements"]
+check("B4 progress: step line, crew, then the time", len(panel) == 3 and "第 6/7 步" in panel[0]["content"]
+      and panel[1]["text"]["content"] == crew and panel[1]["text"]["text_color"] == "grey"
+      and "预计 10:30 完成" in panel[2]["content"] and "预计" not in panel[0]["content"])
+ppanel = four(crew)["paused"]["body"]["elements"][0]["columns"][0]["elements"]
+check("B4 paused: crew opens the panel under the step in the header", ppanel[0]["text"]["content"] == crew)
+for kind in ("decision", "result"):
+    els = four(crew)[kind]["body"]["elements"]
+    check(f"B4 {kind}: crew on its own last line after the footer", els[-1]["text"]["content"] == crew
+          and crew not in els[-2]["content"])
+stopped_panel = cards["render"]("task", dict(live, crew=crew, stop={"x": 1}), "assistant", now)["body"]["elements"][0]
+inner = stopped_panel["columns"][0]["elements"][0]
+check("stop button still beside the step lines, crew inside them", inner["tag"] == "column_set"
+      and inner["columns"][0]["elements"][1]["text"]["content"] == crew and len(inner["columns"]) == 2)
+
+# B1: ids never shown, also glued to Chinese or in capitals; cleaned before cutting
+for raw, want in (("开发：Codex（ctx_2231e1a81507）task_107d809d31a9", "开发：Codex"),
+                  ("开发task_107d809d31a9", "开发"), ("审查ctx_2231e1a81507", "审查"),
+                  ("开发：dispatch_2231e1a81507", "开发"), ("开发：TASK_107d809d31a9", "开发"),
+                  ("task_xhZhang_824623", ""), ("开发：Codex · br-4d1c817a · or-7bdca200", "开发：Codex"),
+                  ("审查：orca_session_id:ce901d2f-d78e-4775 Codex", "审查： Codex".replace("  ", " ")),
+                  ("开发：Claude or Codex", "开发：Claude or Codex")):
+    got = fp.crew_text(raw)
+    shown = json.dumps(four(raw), ensure_ascii=False) if got else ""
+    check(f"B1 {raw!r} -> {got!r}", got == want and not any(x in shown.lower() for x in
+          ("ctx_", "task_", "dispatch_", "br-4d", "or-7b", "orca_session")))
+long_id = "甲" * 38 + "ctx_2231e1a81507"
+check("B1 cleaned before cutting: a long id at the end leaves no fragment",
+      fp.crew_text(long_id) == "甲" * 38 and "ctx" not in fp.crew_text(long_id))
+
+# B2: markup in --crew stays text; every crew piece is plain_text, never markdown
+for raw in ("</font><font color='red'>红字", "开发：**甲**<br/>审查：`乙`", "[点我](https://example.com/x)",
+            "<at id=all></at>提醒", "<text_tag color='red'>标签</text_tag>", "~~删~~ _斜_"):
+    cs = four(raw)
+    bad = []
+    for kind, card in cs.items():
+        plain, rich = texts(card)
+        if fp.crew_text(raw) not in plain or any(fp.crew_text(raw) in r or "红字" in r or "<br/>审查" in r
+                                                 or "example.com" in r or "<at id" in r or "标签" in r for r in rich):
+            bad.append(kind)
+    check(f"B2 {raw!r} only as plain text", not bad)
+cut = fp.crew_text("甲" * 35 + "<br/>超长")
+check("B2 cut inside markup stays plain text and within the cap", len(cut) <= fp.CREW_CAP and cut.endswith("…")
+      and cut in texts(four(cut)["progress"])[0])
+check("B5 cut never leaves half an emoji", not fp.crew_text("甲" * 37 + "👩\u200d💻工程师").rstrip("…").endswith("\u200d")
+      and "👩" not in fp.crew_text("甲" * 37 + "👩\u200d💻工程师"))
+check("long text cut to the cap", len(fp.crew_text("开发：" + "很长的模型名" * 20)) == fp.CREW_CAP
+      and fp.crew_text("  ") == "")
+card_shape = cards.get("shape_errors") or runpy.run_path(str(ROOT / "bin/card-render"))["shape_errors"]
+check("cards with crew keep a valid shape", all(not card_shape(c) for c in four(crew).values()))
+
+# saved state: cleaned value, kept across updates, cleared by --crew ''
 fp.patch.reset_mock()
 fp.save(path, dict(live, message_id="om_example", chat="oc_example"))
-for argv, want in (([" --crew", crew], crew), ([], crew), (["--crew", ""], None)):
-    args = ["feishu-push", "--as", "assistant", "--task", "seating"] + [x.strip() for x in argv]
+for argv, want in ((["--crew", crew], crew), ([], crew), (["--crew", "审查ctx_2231e1a81507 Codex"], "审查 Codex"),
+                   (["--crew", ""], None)):
+    args = ["feishu-push", "--as", "assistant", "--task", "seating"] + argv
     with patch.object(fp.time, "time", return_value=now), patch.object(sys, "argv", args):
         assert fp.main() == 0
-    check(f"--crew kept across updates: {argv}", json.loads(path.read_text()).get("crew") == want)
+    check(f"saved crew after {argv}", json.loads(path.read_text()).get("crew") == want)
+
+# B3: --progress --task --crew changes the line and re-sends; without --task it is refused
+fp.save(path, dict(live, message_id="om_example", chat="oc_example", crew=crew, progress_ts=now))
+sent = Mock(return_value=({"message_id": "om_again", "chat_id": "oc_example"}, ""))
+edited = Mock(return_value=(True, ""))
+for argv, want in ((["--crew", ""], None), (["--crew", "开发：Codex"], "开发：Codex")):
+    args = ["feishu-push", "--as", "assistant", "--task", "seating", "--progress"] + argv
+    out = io.StringIO()
+    with patch.object(fp.time, "time", return_value=now + 5), patch.object(sys, "argv", args), \
+            patch.dict(fp.main.__globals__, send=sent, patch=edited), contextlib.redirect_stdout(out):
+        rc = fp.main()
+    st = json.loads(path.read_text())
+    check(f"B3 --progress {argv}: saved and re-sent within the dedup window", rc == 0 and st.get("crew") == want
+          and "re-sent at the bottom" in out.getvalue())
+args = ["feishu-push", "--as", "assistant", "--progress", "--crew", "开发：Codex"]
+with patch.object(sys, "argv", args), contextlib.redirect_stderr(io.StringIO()):
+    try:
+        fp.main()
+        refused = False
+    except SystemExit as e:
+        refused = "--task" in str(e.code)
+check("B3 --progress --crew without --task is refused", refused)
 raise SystemExit(bool(failures))

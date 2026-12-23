@@ -284,20 +284,38 @@ def plain(what, raw, cap=None, min_cjk=0):
 
 
 CREW_CAP = 40
-CREW_IDS = re.compile(r"[（(]?\b(?:ctx|task|br|jo|or|msg|orca_session_id)[_:-][0-9a-zA-Z-]{4,}[)）]?")
+# internal ids, also when glued to Chinese text or in capitals: ctx_…, task_…, dispatch_…, br-…, jo-…, or-…, msg_…,
+# orca_session_id:…; an id needs a digit, so plain words like 「or」 stay
+CREW_IDS = re.compile(r"(?<![A-Za-z0-9])(?:orca_session_id|dispatch|task|ctx|msg|br|jo|or)[_:-]"
+                      r"(?=[0-9A-Za-z_-]*[0-9])[0-9A-Za-z_-]+", re.I)
+GLUE = re.compile(r"[\u200d\ufe00-\ufe0f\U0001f3fb-\U0001f3ff\u0300-\u036f]")  # parts of one visible character
 
 
 def crew_text(raw):
-    """--crew: who works on the task and with which model, in plain words (「开发：Claude Fable 5.2 · 审查：Codex」).
-    Dispatch / task ids are dropped; too long is cut, never refused, so the card keeps its shape."""
-    s = " ".join(CREW_IDS.sub(" ", str(raw or "")).split()).strip(" ·")
-    return s if len(s) <= CREW_CAP else s[:CREW_CAP - 1] + "…"
+    """--crew: who works on the task and with which model, as plain text (「开发：Claude Fable 5.2 · 审查：Codex」).
+    Ids are removed first, then blanks folded, then the text cut to CREW_CAP without splitting a character.
+    Saving and reading old values both go through here. Shown only as plain_text (crew_div), never as markdown."""
+    s = CREW_IDS.sub(" ", str(raw or ""))
+    s = re.sub(r"[（(]\s*[）)]", " ", s)
+    s = " ".join(s.split()).strip(" ·:：")
+    if len(s) <= CREW_CAP:
+        return s
+    cut = CREW_CAP - 1
+    while cut > 0 and (GLUE.match(s[cut]) or GLUE.match(s[cut - 1])):
+        cut -= 1
+    return s[:cut].rstrip() + "…"
 
 
 def crew_line(t):
     """The task's 「谁在做、用什么模型」 line, or None. Only what the bot gave (--crew, kept in the task state);
     no Orca record names the Feishu task, so nothing is matched or guessed. Shared with bin/progress-board."""
     return (crew_text(t["crew"]) or None) if isinstance(t.get("crew"), str) else None
+
+
+def crew_div(text):
+    """The crew line as grey small plain text: markdown and tags in it are shown as typed, never interpreted."""
+    return {"tag": "div", "text": {"tag": "plain_text", "content": text, "text_size": "notation",
+                                   "text_color": "grey"}} if text else None
 
 
 # ---------------------------------------------------------------- what a bot is really doing
@@ -949,8 +967,9 @@ def render_decision(bot, t, now, named=False):
         els += context
     els += folds(t, "q_details")
     where = f" · 进度在上方「{t['title']}」卡" if live else ""
-    crew = f" · {crew_line(t)}" if crew_line(t) else ""
-    els.append(footer(f"{bot['name']} · {hm(t.get('asked_ts') or t['updated_ts'])}{where}{crew}"))
+    els.append(footer(f"{bot['name']} · {hm(t.get('asked_ts') or t['updated_ts'])}{where}"))
+    if crew_line(t):
+        els.append(crew_div(crew_line(t)))
 
     header = {"title": {"tag": "plain_text", "content": title}, "template": "yellow",
               "subtitle": {"tag": "plain_text", "content": " · ".join(sub)}}
@@ -1013,7 +1032,7 @@ def parse_step(raw):
 PROGRESS_DEDUP = 180  # seconds: a second 「进度」 run this soon re-sends nothing (bots retry when unsure)
 
 
-def progress_repost(bot_key, bot, task, raw):
+def progress_repost(bot_key, bot, task, raw, crew=None):
     """Neal asked 「进展/进度」: send the live card again at the bottom of the chat, with the newest state, and
     shrink the old copy to a one-line pointer (an edited card stays where it was first sent, often far up).
     No --task: every open card of this bot. TEXT (optional, 1-3 lines) becomes the card's text line first.
@@ -1042,9 +1061,16 @@ def progress_repost(bot_key, bot, task, raw):
             if not has_live_card(t):
                 print(f"{key}: no progress card (lone question), nothing re-sent")
                 continue
+            changed = False
+            if crew is not None and (crew_text(crew) or None) != crew_line(t):  # --crew with --progress --task
+                if crew_text(crew):
+                    t["crew"] = crew_text(crew)
+                else:
+                    t.pop("crew", None)
+                t["updated_ts"], changed = now, True
             if text and text != t.get("text"):
                 t["text"], t["updated_ts"] = text, now
-            elif t.get("progress_ts") and now - t["progress_ts"] < PROGRESS_DEDUP and t.get("message_id"):
+            elif not changed and t.get("progress_ts") and now - t["progress_ts"] < PROGRESS_DEDUP and t.get("message_id"):
                 print(f"{key}: already re-sent at {hm(t['progress_ts'])} ({t['message_id']}); nothing sent again")
                 continue
             if DRY_RUN:
@@ -1242,6 +1268,7 @@ def running_overview(bot, t, now, steps, cur):
         timing = f"{progress_time(t['updated_ts'], now)} 后进度未更新" if late else "完成时间待定"
 
     lines = []
+    split = 1 if (cur or steps) else 0  # the crew line goes right under the step line
     if cur:
         step = steps[cur - 1]
         failed = "失败" if step["state"] == "fail" else ""
@@ -1287,12 +1314,14 @@ def running_overview(bot, t, now, steps, cur):
     short = title if len(title) <= 10 else title[:9] + "…"
     header = {"template": colour, "title": {"tag": "plain_text", "content": title},
               "subtitle": {"tag": "plain_text", "content": f"{emoji} {status}"}}
-    body = md("\n".join(lines))
+    parts = [md("\n".join(lines))]
+    if crew_line(t):
+        parts = ([md("\n".join(lines[:split]))] if split else []) + [crew_div(crew_line(t)), md("\n".join(lines[split:]))]
     if t.get("stop") and not t.get("stopped_ts"):  # same place as on Orca's own 「Thinking…」 card
-        body = {"tag": "column_set", "flex_mode": "none", "horizontal_spacing": "8px", "columns": [
-            {"tag": "column", "width": "weighted", "weight": 1, "vertical_align": "center", "elements": [body]},
-            {"tag": "column", "width": "auto", "vertical_align": "center", "elements": [stop_button(t["stop"])]}]}
-    return header, f"{emoji} {short} · {hint}", boxed([body], colour + "-50", "6px 10px")
+        parts = [{"tag": "column_set", "flex_mode": "none", "horizontal_spacing": "8px", "columns": [
+            {"tag": "column", "width": "weighted", "weight": 1, "vertical_align": "center", "elements": parts},
+            {"tag": "column", "width": "auto", "vertical_align": "center", "elements": [stop_button(t["stop"])]}]}]
+    return header, f"{emoji} {short} · {hint}", boxed(parts, colour + "-50", "6px 10px")
 
 
 def paused_overview(t, now, steps, cur, still, hold):
@@ -1323,7 +1352,8 @@ def paused_overview(t, now, steps, cur, still, hold):
                 earliest = away_until(now) or parse_eta("%02d:%02d" % QUIET[1], now)
                 lines.append(f"最早 {progress_time(earliest, now)} 发卡")
         lines.append(decision_timing(t, now))
-    return header, summary, boxed([md("\n".join(lines))], "yellow-50", "6px 10px")
+    parts = ([crew_div(crew_line(t))] if crew_line(t) else []) + [md("\n".join(lines))]
+    return header, summary, boxed(parts, "yellow-50", "6px 10px")
 
 
 def render_task(bot, t, now, hold=False):
@@ -1335,14 +1365,10 @@ def render_task(bot, t, now, hold=False):
     if running:
         header, summary, panel = running_overview(bot, t, now, steps, cur)
         elements.append(panel)
-        if crew_line(t):
-            elements.append(footer(crew_line(t)))
     elif deciding:
         still = open_questions(t)
         header, summary, panel = paused_overview(t, now, steps, cur, still, hold)
         elements.append(panel)
-        if crew_line(t):
-            elements.append(footer(crew_line(t)))
         if not still and text:  # --state decide without --ask: the request is in the progress text
             elements.append(md(text))
             text = None
@@ -1567,8 +1593,9 @@ def result_card(bot, t, now):
     steps = t.get("steps") or []
     done = sum(1 for x in steps if x.get("state") == "done")
     els.append(footer(f"{bot['name']} · {hm(t['updated_ts'])} " + ("完成" if ok else "停下")
-                      + (f" · {done}/{len(steps)} 步" if steps else "")
-                      + (f" · {crew_line(t)}" if crew_line(t) else "")))
+                      + (f" · {done}/{len(steps)} 步" if steps else "")))
+    if crew_line(t):
+        els.append(crew_div(crew_line(t)))
     sub = f"{headline} · 用时 {span(t['updated_ts'] - t['started_ts'])}"
     title = t["title"]
     if t.get("you"):
@@ -2405,7 +2432,9 @@ def main():
     if a.list_tasks:
         return list_tasks(a.bot)
     if a.progress is not None:
-        return progress_repost(a.bot, bot, a.task, a.progress)
+        if a.crew is not None and not a.task:
+            sys.exit("--progress 和 --crew 一起用时要写 --task：只改那一张卡的人员行")
+        return progress_repost(a.bot, bot, a.task, a.progress, a.crew)
     if not a.task and (a.state or a.eta or a.step or a.step_state or a.default or a.decided or a.notify):
         sys.exit("--state/--eta/--step/--step-state/--default/--decided/--notify need --task")
 
