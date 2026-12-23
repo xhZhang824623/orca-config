@@ -2095,6 +2095,27 @@ def save(path, t):
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(t, ensure_ascii=False, indent=1))
     tmp.replace(path)
+    _board_hook()
+
+
+_BOARD_HOOKED = []
+
+
+def _board_hook():
+    """Once per run, after the last save: move the open 「全部任务进展」 board (bin/progress-board). Never fails."""
+    if _BOARD_HOOKED or DRY_RUN or STATE_DIR == DEMO_STATE_DIR or os.environ.get("PARTNER_FAKE"):
+        return
+    _BOARD_HOOKED.append(1)
+    import atexit
+    def start(sd=STATE_DIR):
+        try:
+            if json.loads((sd.parent / "board.json").read_text()).get("open") and STATE_DIR == sd:
+                subprocess.Popen([sys.executable, str(Path(__file__).resolve().parent / "progress-board"), "sync",
+                                  "--state-dir", str(sd)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL, start_new_session=True)
+        except Exception:
+            pass
+    atexit.register(start)
 
 
 def all_tasks():

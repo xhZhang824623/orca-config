@@ -1,0 +1,291 @@
+#!/usr/bin/python3
+"""One card in the Assistant DM with every open task of every assistant, edited in place.
+
+Neal asks the Assistant 「所有任务进展」 and wants a card, not a paragraph. This reads the live task cards that
+`feishu-push --task` keeps (~/.local/state/feishu-push/tasks/<bot>__<key>.json), keeps the open ones
+(running / decide), and shows them on one card: who works on it, step x/y, progress bar, ETA, current step,
+questions waiting for Neal (yellow), overdue work (red mark). Rendering, sending and editing reuse feishu-push.
+
+Usage:
+  progress-board sync      first call sends the card to the Assistant DM and remembers its id in
+                           ~/.local/state/feishu-push/board.json; later calls edit that card in place (silent).
+                           Nothing is sent when the content has not changed.
+  progress-board resend    send the card again at the bottom of the chat, old copy shrinks to 「已移到下方」
+                           (a second call within 3 minutes re-sends nothing)
+  progress-board show      plain text in the terminal, sends nothing
+Options: --dry-run prints the card JSON instead of sending; --state-dir DIR reads tasks from DIR (tests),
+board.json then lives in DIR's parent.
+
+feishu-push starts `progress-board sync` in the background after it saves a task, but only once board.json
+exists and the board is open, so every assistant's update moves the board too.
+"""
+import argparse
+import hashlib
+import importlib.machinery
+import importlib.util
+import json
+import sys
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+_loader = importlib.machinery.SourceFileLoader("feishu_push", str(HERE / "feishu-push"))
+_spec = importlib.util.spec_from_loader("feishu_push", _loader)
+fp = importlib.util.module_from_spec(_spec)
+_loader.exec_module(fp)
+
+TITLE = "全部任务进展"
+RESEND_DEDUP = 180
+# who works on it, in Neal's words; juan is not the Assistant's to report
+NAMES = {"assistant": "总助理", "ds": "DS", "tele": "Tele", "cuhk": "港中文助手", "cuhk-medair": "港中文助手",
+         "medair": "MedAir 助手", "mail": "邮件助手", "social": "社交助手"}
+SKIP = {"juan"}
+
+
+def state_dir(a):
+    return Path(a.state_dir) if a.state_dir else fp.STATE_DIR
+
+
+def board_file(sd):
+    return sd.parent / "board.json"
+
+
+def load_tasks(sd):
+    """Open tasks, one per key: a key both the Assistant and another assistant carry shows the other's card."""
+    by_key = {}
+    for p in sorted(sd.glob("*__*.json")):
+        bot_key, key = p.stem.split("__", 1)
+        if bot_key in SKIP or bot_key not in NAMES:
+            continue
+        try:
+            t = json.loads(p.read_text())
+        except (OSError, ValueError):
+            continue
+        if t.get("state") not in fp.OPEN or not t.get("title"):
+            continue
+        t.setdefault("updated_ts", t.get("started_ts") or 0)
+        t.setdefault("started_ts", t["updated_ts"])
+        old = by_key.get(key)
+        if old and old[0] != "assistant" and bot_key == "assistant":
+            continue
+        if old and old[0] != "assistant" and bot_key != "assistant" and old[1]["updated_ts"] >= t["updated_ts"]:
+            continue
+        by_key[key] = (bot_key, t)
+    return [(b, k, t) for k, (b, t) in by_key.items()]
+
+
+def waits_for_neal(t):
+    return t["state"] == "decide" or fp.asking(t)
+
+
+def item(bot_key, key, t, now):
+    """Plain facts of one task, shared by the card and the text view."""
+    steps = t.get("steps") or []
+    cur = next((i for i, s in enumerate(steps, 1) if s["state"] in ("run", "fail")), None)
+    done = sum(s["state"] in ("done", "skip") for s in steps)
+    if t["state"] == "decide" and cur and steps[cur - 1]["state"] == "run":
+        shown = ["wait" if i == cur else s["state"] for i, s in enumerate(steps, 1)]
+    else:
+        shown = [s["state"] for s in steps]
+    qs = [q["ask"] for q in fp.open_questions(t)]
+    if t["state"] == "decide" and not qs and t.get("text"):
+        qs = [t["text"].splitlines()[0][:60]]
+    if fp.asking(t) and not qs:
+        qs = [fp.ASKING]
+    eta = t.get("eta_ts")
+    return {
+        "key": key, "title": t["title"], "who": NAMES.get(bot_key, bot_key),
+        "fraction": f"{done}/{len(steps)}" if steps else "",
+        "step": (f"第 {cur} 步 · {steps[cur - 1]['text']}" if cur else
+                 f"完成 {done}/{len(steps)} 步" if steps else ""),
+        "bar": shown, "eta": (("原预计 " if eta < now else "预计 ") + fp.progress_time(eta, now)) if eta else "完成时间待定",
+        "late": fp.overdue(t, now), "wait": waits_for_neal(t), "questions": qs,
+        "stopped": bool(t.get("stopped_ts")), "eta_ts": eta or float("inf"),
+    }
+
+
+def collect(sd, now):
+    items = [item(b, k, t, now) for b, k, t in load_tasks(sd)]
+    items.sort(key=lambda x: (not x["wait"], not x["late"], x["eta_ts"], x["title"]))
+    return items
+
+
+def block(x):
+    colour = "yellow" if x["wait"] else "red" if x["late"] else "grey" if x["stopped"] else "orange"
+    emoji = "🔶" if x["wait"] else "⚠️" if x["late"] else "⏸" if x["stopped"] else "⏳"
+    head = f"{emoji} **{x['title']}**"
+    meta = " · ".join(v for v in (x["who"], x["fraction"]) if v)
+    elements = [fp.md(f"{head}\n<font color='grey'>{meta}</font>")]
+    if x["bar"]:
+        elements.append(fp.progress_bar([{"state": s} for s in x["bar"]]))
+    lines = []
+    if x["step"]:
+        lines.append(x["step"])
+    lines.append(x["eta"] + (" 完成" if x["eta"] != "完成时间待定" else ""))
+    if x["late"]:
+        lines.append(f"<font color='red'>已超时：{x['late']}</font>")
+    if x["stopped"]:
+        lines.append("已停下")
+    for q in x["questions"]:
+        lines.append(f"**等你定：{q}**")
+    elements.append(fp.md("\n".join(lines)))
+    return fp.boxed(elements, colour + "-50", "6px 10px")
+
+
+def counts(items):
+    return len(items), sum(x["wait"] for x in items)
+
+
+def render(items, now, stamp=None):
+    stamp = fp.hm(now) if stamp is None else stamp
+    n, m = counts(items)
+    if not items:
+        header = {"template": "green", "title": {"tag": "plain_text", "content": TITLE},
+                  "subtitle": {"tag": "plain_text", "content": f"✅ 现在没有在办的事 · {stamp} 更新"}}
+        elements = [fp.md("现在没有在办的事。")]
+        summary = "✅ 现在没有在办的事"
+    else:
+        sub = f"{n} 件在办 · {m} 件等你定 · {stamp} 更新"
+        late = sum(bool(x["late"]) for x in items)
+        header = {"template": "yellow" if m else "orange", "title": {"tag": "plain_text", "content": TITLE},
+                  "subtitle": {"tag": "plain_text", "content": sub}}
+        elements = [block(x) for x in items]
+        summary = f"{n} 件在办 · {m} 件等你定" + (f" · {late} 件超时" if late else "")
+    elements.append(fp.footer(f"{stamp} 更新 · 总助理汇总各助手的实时任务卡"))
+    return {"schema": "2.0", "config": {"update_multi": True, "summary": {"content": summary}},
+            "header": header, "body": {"elements": elements, "vertical_spacing": "6px"}}
+
+
+def digest(items, now):
+    """Content without the update time: an unchanged board sends nothing."""
+    return hashlib.sha256(json.dumps(render(items, now, stamp=""), ensure_ascii=False,
+                                     sort_keys=True).encode()).hexdigest()
+
+
+def text_view(items, now):
+    n, m = counts(items)
+    if not items:
+        return f"{TITLE}：现在没有在办的事（{fp.hm(now)}）"
+    out = [f"{TITLE}：{n} 件在办 · {m} 件等你定 · {fp.hm(now)} 更新"]
+    for x in items:
+        mark = "[等你定]" if x["wait"] else "[超时]" if x["late"] else ""
+        out.append(f"- {mark}{x['title']}（{x['who']}{' ' + x['fraction'] if x['fraction'] else ''}）"
+                   f" {x['eta']}")
+        if x["step"]:
+            out.append(f"    {x['step']}")
+        if x["late"]:
+            out.append(f"    已超时：{x['late']}")
+        for q in x["questions"]:
+            out.append(f"    等你定：{q}")
+    return "\n".join(out)
+
+
+def read_board(path):
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def _write(path, b):
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(b, ensure_ascii=False, indent=1))
+    tmp.replace(path)
+
+
+def bot():
+    return fp.BOTS["assistant"]
+
+
+def send_new(b, card, now):
+    chat = b.get("chat") or bot()["chats"]["dm"]
+    data, err = fp.send(bot(), chat, card)
+    if data is None:
+        print(f"push failed:\n{err}", file=sys.stderr)
+        return False
+    b.update(message_id=data.get("message_id"), chat=data.get("chat_id") or chat, sent_ts=now, open=True)
+    return True
+
+
+def sync(sd, dry):
+    now = time.time()
+    items = collect(sd, now)
+    card = render(items, now)
+    if dry:
+        print(json.dumps(card, ensure_ascii=False, indent=1))
+        return 0
+    path = board_file(sd)
+    with fp.locked(path):
+        b = read_board(path)
+        d = digest(items, now)
+        if b.get("message_id") and b.get("digest") == d:
+            print(f"unchanged, nothing sent ({b['message_id']})")
+            return 0
+        if b.get("message_id"):
+            ok, err = fp.patch(bot(), b["message_id"], card, b.get("chat"))
+            if not ok:
+                if not fp.edit_lost({"sent_ts": b.get("sent_ts"), "started_ts": now}, err, now):
+                    print(f"edit failed, board unchanged:\n{err}", file=sys.stderr)
+                    return 1
+                b.pop("message_id", None)
+            else:
+                b.update(digest=d, updated_ts=now)
+                _write(path, b)
+                print(f"board edited in place {b['message_id']}")
+                return 0
+        if not send_new(b, card, now):
+            return 1
+        b.update(digest=d, updated_ts=now)
+        _write(path, b)
+        print(f"board sent {b['message_id']}")
+        return 0
+
+
+def resend(sd, dry):
+    now = time.time()
+    items = collect(sd, now)
+    card = render(items, now)
+    path = board_file(sd)
+    with fp.locked(path):
+        b = read_board(path)
+        if b.get("message_id") and b.get("resent_ts") and now - b["resent_ts"] < RESEND_DEDUP:
+            print(f"already re-sent at {fp.hm(b['resent_ts'])} ({b['message_id']}); nothing sent again")
+            return 0
+        if dry:
+            print(f"[dry-run] would re-send the board at the bottom, old {b.get('message_id')} -> pointer")
+            print(json.dumps(card, ensure_ascii=False, indent=1))
+            return 0
+        old = b.pop("message_id", None)
+        if not send_new(b, card, now):
+            if old:
+                b["message_id"] = old
+            return 1
+        b.update(digest=digest(items, now), updated_ts=now, resent_ts=now)
+        _write(path, b)
+        if old:
+            ok, err = fp.patch(bot(), old, fp.moved_stub({"title": TITLE}, now), b.get("chat"))
+            if not ok:
+                print(f"new board sent, but the old one could not be shrunk:\n{err}", file=sys.stderr)
+        print(f"board re-sent at the bottom {b['message_id']}; old {old or '-'} now points below")
+        return 0
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("command", choices=["sync", "resend", "show"])
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--state-dir")
+    a = ap.parse_args(argv)
+    sd = state_dir(a)
+    fp.STATE_DIR = sd
+    fp.DRY_RUN = a.dry_run
+    if a.command == "show":
+        print(text_view(collect(sd, time.time()), time.time()))
+        return 0
+    if a.command == "sync":
+        return sync(sd, a.dry_run)
+    return resend(sd, a.dry_run)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
