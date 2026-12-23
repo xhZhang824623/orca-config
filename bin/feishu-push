@@ -2123,27 +2123,50 @@ def save(path, t):
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(t, ensure_ascii=False, indent=1))
     tmp.replace(path)
-    _board_hook()
+    if path.parent == STATE_DIR and path.name.split("__", 1)[0] in BOTS and "__" in path.name:
+        _board_hook()  # only a real task save moves the board, not snapshots or queries
 
 
 _BOARD_HOOKED = []
+BOARD_MAX = 64 * 1024
 
 
 def _board_hook():
-    """Once per run, after the last save: move the open 「全部任务进展」 board (bin/progress-board). Never fails."""
-    if _BOARD_HOOKED or DRY_RUN or STATE_DIR == DEMO_STATE_DIR or os.environ.get("PARTNER_FAKE"):
-        return
-    _BOARD_HOOKED.append(1)
-    import atexit
-    def start(sd=STATE_DIR):
+    """Once per run, at exit: start `progress-board sync --background` when the board is open. Never fails, never
+    blocks: only a small regular board.json is read; the background run re-checks everything under its lock."""
+    try:
+        if _BOARD_HOOKED or DRY_RUN or STATE_DIR == DEMO_STATE_DIR or os.environ.get("PARTNER_FAKE"):
+            return
+        _BOARD_HOOKED.append(1)
+        import atexit
+        atexit.register(_board_start, STATE_DIR)
+    except Exception:
+        pass
+
+
+def _board_start(sd):
+    try:
+        import stat
+        if STATE_DIR != sd:
+            return
+        fd = os.open(sd.parent / "board.json", os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC)
         try:
-            if json.loads((sd.parent / "board.json").read_text()).get("open") and STATE_DIR == sd:
-                subprocess.Popen([sys.executable, str(Path(__file__).resolve().parent / "progress-board"), "sync",
-                                  "--state-dir", str(sd)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                 stderr=subprocess.DEVNULL, start_new_session=True)
-        except Exception:
-            pass
-    atexit.register(start)
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_size > BOARD_MAX:
+                return
+            board = json.loads(os.read(fd, BOARD_MAX + 1))
+        finally:
+            os.close(fd)
+        if not isinstance(board, dict) or board.get("open") is not True:
+            return
+        null = os.devnull
+        os.posix_spawn(sys.executable, [sys.executable, str(Path(__file__).resolve().parent / "progress-board"),
+                                        "sync", "--background", "--state-dir", str(sd)], os.environ,
+                       file_actions=[(os.POSIX_SPAWN_OPEN, 0, null, os.O_RDONLY, 0),
+                                     (os.POSIX_SPAWN_OPEN, 1, null, os.O_WRONLY, 0),
+                                     (os.POSIX_SPAWN_OPEN, 2, null, os.O_WRONLY, 0)], setpgroup=0)
+    except Exception:
+        pass
 
 
 def all_tasks():
