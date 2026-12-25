@@ -1,12 +1,13 @@
 #!/usr/bin/python3
 """Keep every bot on a model that still has quota, so a limit never stops them.
 
-Order (Neal 2026-12-17): Claude Fable 5.2 -> Claude Opus 5.5 -> Antigravity (Gemini 4 Carbon) -> Codex.
+Order (Neal 2026-12-17; Opus 5.5 -> 5.6 on 2026-12-25): Claude Fable 5.2 -> Claude Opus 5.6 -> Antigravity
+(Gemini 4 Carbon) -> Codex.
 No other Claude model (Sonnet, Haiku) is ever used.
 
   tier "fable"  every bot: claude + Fable 5.2 high (the normal state)
   tier "opus"   Fable weekly quota at 95%+, about to run out, or a bot was refused with "hit your Fable limit":
-                bots still on Fable move to Opus 5.5 high
+                bots still on Fable move to Opus 5.6 high
   tier "agy"    Claude's overall weekly quota at 95%+, about to run out, or "hit your limit" on any Claude model:
                 every Claude bot moves to Antigravity + Gemini 4 Carbon, if its Gemini quota has >= 5% left
   tier "codex"  same, but Antigravity is low too: Codex + its default model
@@ -64,7 +65,10 @@ AGY_CACHE = Path.home() / ".orca/model-policy-agy.json"
 # (2026-12-19 night: bots sat on AGY with 1% Gemini weekly left)
 AGY_BIN = shutil.which("agy") or str(Path.home() / ".local/bin/agy")
 
-FABLE, OPUS, EFFORT = "claude-fable-5-2", "claude-opus-5-5", "high"
+FABLE, OPUS, EFFORT = "claude-fable-5-2", "claude-opus-5-6", "high"
+# Opus 5.5 was the Opus tier until 2026-12-25 (Neal chose 5.6). A bot still on it counts as Opus, so a move to
+# AGY or Codex still takes it; it gets 5.6 at its next tier change (Only tier changes touch bots).
+OPUS_IDS = (OPUS, "claude-opus-5-5")
 AGY_BOT_MODEL = "gemini-4-carbon"                      # bots (orca agent models --agent antigravity)
 AGY_BEST, AGY_LIGHT = "gemini-4-carbon-high", "gemini-4-neon-xhigh"   # workers (worker-start ids)
 AGY_LIGHT_BELOW, AGY_SKIP_BELOW = 20, 5    # percent of Gemini quota REMAINING (lower of 5-hour and weekly)
@@ -84,7 +88,7 @@ LAUNCH = {
 SHORT = {"fable": "Fable", "opus": "Opus", "agy": "AGY", "codex": "Codex"}
 # lock -> (readings series, name in the state's "why", name on the Feishu card)
 LOCKS = {"claude": ("weekly", "Claude 周额度", "Claude 总周额度"), "fable": ("fableWeekly", "Fable 周额度", "Fable 周额度")}
-NAMES = {"fable": "Claude Fable 5.2", "opus": "Claude Opus 5.5", "agy": "AGY（Gemini 4 Carbon）", "codex": "Codex"}
+NAMES = {"fable": "Claude Fable 5.2", "opus": "Claude Opus 5.6", "agy": "AGY（Gemini 4 Carbon）", "codex": "Codex"}
 USER_RE = re.compile(r'"type":\s*"user"')
 FEISHU_RE = re.compile(r"\[Orca: Feishu / Lark · ([^·\]]+?) · from ([^\]]*)\][\s\S]*?<<<\n([\s\S]*?)\n>>>")
 LIMIT_RE = re.compile(r"(?:You've|You have) hit your (?:(\w+) )?limit(?: · resets ([^.\n\"]+?))?(?:\.|\"|\\n| ·|$)")
@@ -336,7 +340,8 @@ def bots():
 def tier_of(bot):
     agent, launch = bot.get("agent"), bot.get("launch") or {}
     if agent == "claude":
-        return {FABLE: "fable", OPUS: "opus"}.get(launch.get("model"), "other-claude")
+        model = launch.get("model")
+        return "fable" if model == FABLE else "opus" if model in OPUS_IDS else "other-claude"
     return {"antigravity": "agy", "codex": "codex"}.get(agent, agent)
 
 
@@ -385,7 +390,7 @@ def legacy_locks(state, now):
     """Locks for a state saved before 2026-12-23, which had only the tier and one `until`. The time of the lock is
     the newest refusal or 95%+ reading the state and the readings still show. With none of them: the state's last
     run, so only a reading from after the upgrade ends the lock."""
-    tier = state.get("move_target") or state.get("tier") or ("opus" if state.get("model") == OPUS else "fable")
+    tier = state.get("move_target") or state.get("tier") or ("opus" if state.get("model") in OPUS_IDS else "fable")
     if tier == "fable":
         return {}
     seen = [h.get("at") for h in state.get("retry") or [] if isinstance(h, dict)]
@@ -731,7 +736,7 @@ def main():
         state = json.loads(STATE.read_text())
     except (OSError, ValueError):
         state = {}
-    tier = state.get("tier") or ("opus" if state.get("model") == OPUS else "fable")
+    tier = state.get("tier") or ("opus" if state.get("model") in OPUS_IDS else "fable")
     fable, week = quota("fableWeekly", now), quota("weekly", now)
 
     if cmd == "eval-quota":

@@ -88,7 +88,7 @@ bot 用的 8 个 profile 不用手抄密钥：Orca 链接好各 bot 的飞书应
 |---|---|
 | `orca-snapshot.timer` | 每晚跑 `bin/backup-orca`：bot、Orca 设置、定时任务、systemd 单元、邮箱助手代码备份到私有仓库 `orca-backup` 并推送 |
 | `slot-lease-reap.timer` | 每小时回收孤儿槽位 |
-| `model-policy.timer` | 每 2 分钟按 Claude 和 AGY 额度给所有 bot 换档（Fable 5.2 → Opus 5.5 → AGY → Codex），额度重置或提前恢复时切回；规则见 [AGENT-MODELS](AGENT-MODELS.md) |
+| `model-policy.timer` | 每 2 分钟按 Claude 和 AGY 额度给所有 bot 换档（Fable 5.2 → Opus 5.6 → AGY → Codex），额度重置或提前恢复时切回；规则见 [AGENT-MODELS](AGENT-MODELS.md) |
 | `feishu-push-reap.timer` | 每 10 分钟：发出免打扰时段压着的卡、叫醒到点的默认决策、把超时的实时进度卡标红；再跑 `needs-you-relay`，把没上飞书的 Orca「Needs you」问题转到飞书 |
 | `feishu-trigger-morning-brief.timer` | 每天早报 |
 | `feishu-trigger-feedback-patrol.timer` | 每天 08:30 反馈巡检（结论写进 patrol/<日期>/summary.md 给早报） |
@@ -320,6 +320,10 @@ Docker 或镜像不可用时使用 bubblewrap，临时家目录，网络隔离�
 - 这个刷新接口不在 Orca 的公开命令里，是 2026-12-23 从 Orca 12-22 的安装包里读出来并在本机试过的（1.3 秒返回，读数不变）。Orca 升级后可能改名或消失：那时刷新静默失败，`model-policy` 照常只靠读数文件工作，提前切回会慢到下一次 Orca 自己读数。
 - 没有零 token 的刷新可用时，不要用真实对话去探测额度。`accounts.useClaudeResetGrant` 会消耗一次重置机会，自动化不许调用。
 - 核对：`bin/model-policy status` 会列出当前的锁（`lock claude: since …, until …`）和下一次 `apply` 打算怎么切；`bin/model-policy apply --dry-run` 只打印不动手。
+
+## 模型换代记录
+
+- 2026-12-25：Opus 档从 Opus 5.5 换成 Opus 5.6（`claude-opus-5-6`，effort 仍是 high；Neal 当天选「都换」）。改在 `bin/model-policy` 的 `OPUS` 常量和 `config/agent-roles.yaml` v7，Fable 5.2 仍排第一，门槛不变。还在 5.5 上的 bot 仍算 Opus 档（`OPUS_IDS`），下次换档才换到 5.6；正在跑的 worker 不打断。重建后在 Opus 档 `bin/model-policy pick` 应输出 `claude-opus-5-6 high`。Codex 不走本策略，默认模型在 `~/.codex/config.toml`（当天核对为 gpt-6.3-astra · xhigh），换机时核对。
 
 ## 中断接手和七个助手的共同规则
 

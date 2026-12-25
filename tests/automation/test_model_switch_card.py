@@ -85,7 +85,7 @@ def apply(state, tiers, fable=None, week=None, agy=None, errors=None, cli=""):
 gemini = {"5h": [67, now + 3600], "week": [38, reset]}
 text = apply({}, ["fable"] * 3, [[now, 96, reset]], [[now, 59, reset]], gemini)
 check("downgrade shows actual source without state, threshold and return time",
-      "Claude Fable 5.2 → Claude Opus 5.5" in text and "已用 96%，达到 95%" in text
+      "Claude Fable 5.2 → Claude Opus 5.6" in text and "已用 96%，达到 95%" in text
       and "预计 12-24 09:00 自动切回 Fable" in text)
 check("Claude used and both Gemini balances rendered as remaining",
       all(s in text for s in ("Fable 本周剩 4%", "Claude 总周额度剩 41%", "AGY 5 小时剩 67% · 12-21 11:00 重置",
@@ -95,7 +95,7 @@ check("every verified assistant listed", "成功（3）Assistant、DigitalSurger
 past = now - 3600
 text = apply({"tier": "opus", "until": past}, ["opus"] * 3, [[past - 1, 98, past]], [[now, 3, reset]], gemini)
 check("reset returns to Fable without a fictitious new balance or future return",
-      "Claude Opus 5.5 → Claude Fable 5.2" in text and "额度已在 12-21 09:00 重置" in text
+      "Claude Opus 5.6 → Claude Fable 5.2" in text and "额度已在 12-21 09:00 重置" in text
       and "Fable 本周已于 12-21 09:00 重置" in text and "预计" not in text)
 
 text = apply({"tier": "opus"}, ["opus", "fable", "opus"], [[now, None]], [[now, 97, reset]],
@@ -132,6 +132,6 @@ check("early return to Fable: transition, measured reason, no future return, all
       and "成功（8）" + "、".join(names) in text)
 text = apply(locked, ["agy"] * 8, [[now - 1800, 98, reset]], [[now - 1800, 10, reset]], gemini)
 check("Claude back, Fable still out: Opus, both reasons in full, return time",
-      "AGY（Gemini 4 Carbon） → Claude Opus 5.5" in text and "Claude 周额度回到 10%，Fable 周额度已用 98%，达到 95% 切换线" in text
+      "AGY（Gemini 4 Carbon） → Claude Opus 5.6" in text and "Claude 周额度回到 10%，Fable 周额度已用 98%，达到 95% 切换线" in text
       and "预计 12-24 09:00 自动切回 Fable" in text and "…" not in text and "成功（8）" in text)
 sys.exit(bool(bad))

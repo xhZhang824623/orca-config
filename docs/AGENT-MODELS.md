@@ -1,7 +1,7 @@
 # Agent 模型使用与调度策略
 
-> 唯一来源是 `config/agent-roles.yaml`（当前 v5）。本文是它的说明版；两者不一致时以 yaml 为准，改了 yaml 要同步本文。
-> 最后更新：2026-12-21
+> 唯一来源是 `config/agent-roles.yaml`（当前 v7）。本文是它的说明版；两者不一致时以 yaml 为准，改了 yaml 要同步本文。
+> 最后更新：2026-12-25（Opus 档换成 Opus 5.6）
 
 ## 一句话
 
@@ -11,9 +11,9 @@
 
 | Agent | 干什么 | 默认模型 | 额度紧张时 | 额度来源 | 谁来切 |
 |---|---|---|---|---|---|
-| **bot 本身**（7 个） | 开发经理、前台、各助理 | Claude Fable 5.2 · high | Opus 5.5 → AGY（Gemini 4 Carbon）→ Codex，见下 | Fable 周额度、Claude 总周额度、`agy usage`、bot 聊天记录里的拒绝 | `model-policy apply`，systemd 定时器每 2 分钟 |
-| **Claude worker** | 写代码、修复、发布、出方案、赛马 | Fable 5.2 · high | Opus 5.5 · high | 同上 | bot 派活前跑 `model-policy pick` |
-| **Codex** | 审查、对抗测试、第二方案、赛马 | gpt-6-astra · high（`~/.codex/config.toml`） | 不切 | 读不到 | 失败时 bot 换同角色下一个候选 |
+| **bot 本身**（7 个） | 开发经理、前台、各助理 | Claude Fable 5.2 · high | Opus 5.6 → AGY（Gemini 4 Carbon）→ Codex，见下 | Fable 周额度、Claude 总周额度、`agy usage`、bot 聊天记录里的拒绝 | `model-policy apply`，systemd 定时器每 2 分钟 |
+| **Claude worker** | 写代码、修复、发布、出方案、赛马 | Fable 5.2 · high | Opus 5.6 · high | 同上 | bot 派活前跑 `model-policy pick` |
+| **Codex** | 审查、对抗测试、第二方案、赛马 | gpt-6.3-astra · xhigh（`~/.codex/config.toml`） | 不切 | 读不到 | 失败时 bot 换同角色下一个候选 |
 | **Antigravity** | 和 Codex 轮流审查、对抗测试、第二方案、赛马 | Gemini 4 Carbon (High) | Neon (XHigh)；再低就不派，交给 Codex | `agy usage` 的 Gemini 额度 | bot 派活前跑 `model-policy pick antigravity` |
 
 7 个 bot：TeleSurgery、DigitalSurgery、Assistant、CUHK-Assistant、MedAir-Assistant、Mail-Assistant、Juan-Assistant。
@@ -22,12 +22,12 @@
 
 ### bot：Fable → Opus → AGY → Codex（2026-12-17 起）
 
-只用两个 Claude 模型：Fable 5.2 和 Opus 5.5；Sonnet、Haiku 一律不用。
+只用两个 Claude 模型：Fable 5.2 和 Opus 5.6（2026-12-25 起替换 Opus 5.5）；Sonnet、Haiku 一律不用。还在 Opus 5.5 上的 bot 算 Opus 档，下次换档时换到 5.6。
 
 | 情况 | bot 用什么 |
 |---|---|
 | 平时 | Claude · Fable 5.2 · high |
-| Fable 周额度 ≥ 95%，或照最近两次读数的趋势 15 分钟内到 100%，或 bot 被拒「hit your Fable limit」 | 还在用 Fable 的 bot 切 Claude · Opus 5.5 · high |
+| Fable 周额度 ≥ 95%，或照最近两次读数的趋势 15 分钟内到 100%，或 bot 被拒「hit your Fable limit」 | 还在用 Fable 的 bot 切 Claude · Opus 5.6 · high |
 | Claude 总周额度同上，或 bot 被拒「hit your limit」（非 Fable） | 切 Antigravity · Gemini 4 Carbon |
 | 该切 AGY，但 Gemini 剩余 < 5% | 切 Codex（默认模型） |
 | 额度重置时刻（读数或拒绝消息里的 resets 时间） | **所有** bot 不论当时用什么，一律切回 Claude · Fable 5.2 · high |
@@ -48,8 +48,8 @@
 | 情况 | 用什么 |
 |---|---|
 | bot 处于 Fable 档 | Fable 5.2 · high |
-| 其他档 | Opus 5.5 · high |
-| 用 Fable 启动的 worker 报额度/限流错误 | 用 Opus 5.5 · high 重派 |
+| 其他档 | Opus 5.6 · high |
+| 用 Fable 启动的 worker 报额度/限流错误 | 用 Opus 5.6 · high 重派 |
 
 ### Antigravity：看 Gemini 额度「剩余」
 
@@ -72,11 +72,11 @@ Antigravity 里虽然也能选 Claude 模型、Claude 额度也常常充足，�
 
 ### Codex：不动态切换
 
-Codex 没有可读的额度，固定用它自己的默认（gpt-6-astra · high）。启动失败时按 `orchestration` 的恢复流程换同角色的下一个候选，并在汇报里说明。
+Codex 没有可读的额度，固定用它自己的默认（`~/.codex/config.toml`：gpt-6.3-astra · xhigh）。启动失败时按 `orchestration` 的恢复流程换同角色的下一个候选，并在汇报里说明。
 
 ### 为什么这样选
 
-- Fable 5.2 是最强的 Claude 模型；Opus 5.5 是额度用完后的最强替补，价格是 Fable 的一半。
+- Fable 5.2 是最强的 Claude 模型；Opus 5.6 是额度用完后的最强替补。
 - Gemini 4 三个系列：Carbon 推理最重、最强；Neon 居中、更省；Hydrogen 最快最轻，不用于审查。Carbon 最高档就是 High（没有 XHigh）。
 - 切换点设在额度用完之前（95% 或照趋势 15 分钟内用完、Gemini 剩 5%），因为读数有延迟，等到报错再切会让正在跑的活中断；报错兜底只用来补漏。
 

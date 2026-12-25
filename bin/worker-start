@@ -2,11 +2,11 @@
 """`orca orchestration worker-start` with the model filled in from the model policy (config/agent-roles.yaml).
 
 Bots call this instead of worker-start directly, so no worker starts on Orca's default ("opus", medium effort):
-  --agent claude       adds --model/--effort from `model-policy pick` (Fable 5.2 high, or Opus 5.5 high)
+  --agent claude       adds --model/--effort from `model-policy pick` (Fable 5.2 high, or Opus 5.6 high)
   --agent antigravity  adds --model from `model-policy pick antigravity` (Carbon High / Neon XHigh); when the
                        Gemini quota is nearly gone it refuses (exit 3) and says to give the job to Codex
-  --agent codex        unchanged (Codex uses its own default, gpt-6-astra high)
-A full model id given with --model (e.g. claude-opus-5-5 for a quota retry) is kept; a bare alias such as
+  --agent codex        unchanged (Codex uses its own default from ~/.codex/config.toml, gpt-6.3-astra xhigh)
+A full model id given with --model (e.g. claude-opus-5-6 for a quota retry) is kept; a bare alias such as
 "opus" or "sonnet" is replaced by the policy model, because it would silently pick Orca's default effort.
 Every other argument is passed through unchanged.
 

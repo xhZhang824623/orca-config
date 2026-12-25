@@ -451,4 +451,14 @@ mp.AGY_BIN = "/nonexistent/agy"; mp.subprocess.run=real_run
 mp.agy_usage=real_agy_usage
 check("CLI fails → 1-hour-old reading still says give it to Codex", mp.pick_agy()[0] == "codex", mp.pick_agy())
 
+# 2026-12-25: Opus 5.6 replaced 5.5. A bot still on 5.5 counts as Opus, so a move to AGY still takes it.
+mp.orca_rpc=update; mp.DRY_RUN=False; MOVE_FAIL[0]=False
+legacy={"id":"l","name":"Legacy","folder":"l","agent":"claude","launch":{"model":"claude-opus-5-5","options":{"effort":"high"}}}
+fleet[:]=[legacy, bot("New","n","opus")]
+check("Opus tier is 5.6; a bot left on 5.5 is Opus too",
+      mp.LAUNCH["opus"][1]["model"]=="claude-opus-5-6" and [mp.tier_of(b) for b in fleet]==["opus","opus"])
+moved,failed,_=mp.move("agy","test",False)
+check("a bot left on Opus 5.5 still moves to AGY", set(moved)=={"Legacy","New"} and not failed
+      and {mp.tier_of(b) for b in fleet}=={"agy"}, (moved, failed))
+
 sys.exit(bool(failures))

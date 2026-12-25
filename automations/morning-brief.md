@@ -17,7 +17,7 @@
 4. **GitLab**：用环境变量 `GITLAB_TOKEN` 只读调用 gitlab.csrbtx.com 的 API，查 `software/sentireecosystem/sentireecosystemcontainer` 的 open MR（标题、作者、CI 状态、是否在等人审）和 master 最近一次 pipeline 的状态。
 5. **CUHK 截止日期**：只读 `/home/nealzhang/Dropbox/Xianghui/AI-Config/NOW.md`，列出 7 天内到期的行，没有就写「7 天内无」。不改这个文件。
 6. **本地环境**：`/home/nealzhang/orca/projects/Orca环境搭建/bin/slot-lease status` 的槽位占用。
-7. **额度**：读 `~/.config/orca/orca-usage-readings.json`，Claude 周额度、Fable 周额度、Antigravity 用量。Fable ≥98% 标 bad，并写明「bot 和开发已自动切到 Opus 5.5，<重置时间> 重置后切回」（`bin/model-policy status` 看当前用哪个）；Gemini 剩不到 20% 标 warn，不到 5% 标 bad。
+7. **额度**：读 `~/.config/orca/orca-usage-readings.json`，Claude 周额度、Fable 周额度、Antigravity 用量。Fable ≥98% 标 bad，并写明「bot 和开发已自动切到 Opus 5.6，<重置时间> 重置后切回」（`bin/model-policy status` 看当前用哪个）；Gemini 剩不到 20% 标 warn，不到 5% 标 bad。
 
 8. **伙伴底座**：依次跑 `/home/nealzhang/orca/projects/Orca环境搭建/bin/` 下的 `partner-backup status`、`partner-memory status`、`partner-core status`、`outage-ledger summary`、`selfcheck --brief`、`partner-tick status`、`quota-recovery brief`、`partner-rules check`，每个一行，原样放进 `more` 的「底座」，写成列表：`["底座", ["第一行", "第二行", …]]`（每行不超过 120 字）。里面有「天没备份成功」「要你合并」「没收录」「要查」「没过」「手改过」「不是最新」的，再缩成一句不超过 80 字的话放进 `warn`（例如「规则库有 2 处改动要你合并：先说「看规则改动」，同意就说「合并规则」」）。
 9. **夜里自动处理**：跑 `/home/nealzhang/orca/projects/Orca环境搭建/bin/overnight`，有输出就原样放进 `night`（一行，不超过 120 字），没输出就不放。不要自己改写或补充。

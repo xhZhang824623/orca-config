@@ -1,9 +1,13 @@
 # 角色分配表：所有项目开发经理共用的唯一来源
 # 规则：开发经理只读本文件；修改必须经主人在决策卡上选择，并在 changelog 写明原因。
-version: 6
-updated: 2026-12-23
+version: 7
+updated: 2026-12-25
 
 changelog:
+  - version: 7
+    date: 2026-12-25
+    change: Opus 档从 Opus 5.5 换成 Opus 5.6（claude-opus-5-6，effort 仍为 high）：bot 的切换链改为 Fable 5.2 → Opus 5.6 → Antigravity（Gemini 4 Carbon）→ Codex，Claude worker 的替补也换成 Opus 5.6。Fable 仍排第一，顺序、门槛（95%、AGY 剩 20% 换 Neon、剩 5% 换 Codex）和切回规则不变。正在跑的 worker 不打断；还在 Opus 5.5 上的 bot 仍算 Opus 档，下次换档时换到 5.6；新会话和新派的 worker 用 5.6。Codex 的说明改为它实际的默认 gpt-6.3-astra · xhigh（~/.codex/config.toml，原写 gpt-6-astra · high）。
+    reason: 主人 2026-12-25 在 DigitalSurgery 的决策项「其他助手和开发是否也换成 Opus 5.6」选「都换（推荐）」；在 Assistant 的对话里选「助理改配置中心（推荐） — 助理把 10 个文件里的 Opus 5.5 换成 5.6，跑测试，写进 REBUILD 并提交推送；正在跑的 worker 不打断，新会话和下次切换起用 5.6」；同日在 DigitalSurgery 的对话里说「我们同一家Agent使用应该是能用最好的模型，就优先用最好的，最好的用量限制就切换差的 几家模型优先级：Claude 1 Agy 2 Codex 3（Codex我自己的量大管饱）」。
   - version: 6
     date: 2026-12-23
     change: 默认不派另一家模型的审查者（reviewer、plan_review）、对手（adversary），也不默认出多份方案（planner）。作者自测、跑全量测试，经理核对 diff、用例和 CI 后交主人拍板。只有主人明确要求另一家审查，或让几家一起出方案时，才按 on_request 里的分配派。高风险开工前先问主人要不要两家审查，主人说要才派两个不同家族的审查者。
@@ -38,11 +42,11 @@ agents:
     status: active
     family: anthropic
     model_policy:
-      # 所有角色：Fable 5.2 优先，额度用完切 Opus 5.5，effort 都是 high
+      # 所有角色：Fable 5.2 优先，额度用完切 Opus 5.6，effort 都是 high
       # 取模型：`/home/nealzhang/orca/projects/Orca环境搭建/bin/model-policy pick` → 例如 "claude-fable-5-2 high"
       dev:
         prefer: claude-fable-5-2
-        fallback: claude-opus-5-5
+        fallback: claude-opus-5-6
         effort: high
         switch_when:
           # Orca 记录的 Fable 周额度已用百分比：~/.config/orca/orca-usage-readings.json
@@ -60,6 +64,7 @@ agents:
     family: openai
     model_policy:
       default: agent-default   # 主人选定（2026-12-14）：不传 --model，用 Codex 自己的默认；成绩记录里写实际模型
+      # 当前默认（~/.codex/config.toml，2026-12-25 核对）：gpt-6.3-astra，reasoning effort xhigh
     notes: 读 AGENTS.md；执行 /ship 时「读取并严格执行 .claude/commands/ship.md」。没有 Orca 额度读数，只能靠失败回退。
 
   antigravity:
@@ -73,14 +78,14 @@ agents:
       light_when_left_below: 20
       skip_when_left_below: 5             # 剩余 < 5%：不派 Antigravity，轮换角色给 Codex（pick 输出 "codex"）
       on_quota_error: retry_with_light_then_skip
-      require_family: google              # 永远不用 Antigravity 里的 Claude 模型（claude-opus-5-5-*、claude-sonnet-5-5-*）
+      require_family: google              # 永远不用 Antigravity 里的 Claude 模型（claude-*，含 claude-opus-5-6-*、claude-opus-5-5-*、claude-sonnet-*）
     notes: 仓库没有它的规则文件；任务说明第一句必须是「先读取并严格执行 AGENTS.md」。
 
 managers:
   # 所有 bot 自己的 Agent 和模型。由 bin/model-policy apply（systemd model-policy.timer，每 2 分钟）
   # 自动切换（换 Agent 用 bin/orca-rpc bots.update），只在切换档位时动 bot，手动改的保留到下一次切换。
   model: same_as claude.dev
-  chain: [claude-fable-5-2, claude-opus-5-5, antigravity/gemini-4-carbon, codex/default]
+  chain: [claude-fable-5-2, claude-opus-5-6, antigravity/gemini-4-carbon, codex/default]
   to_opus_when: Fable 周额度 ≥ 95%，或照趋势 15 分钟内到 100%，或 bot 被拒「hit your Fable limit」
   to_agy_when: Claude 总周额度 ≥ 95%，或照趋势 15 分钟内到 100%，或 bot 被拒「hit your limit」（非 Fable）
   to_codex_when: 该换 AGY 但 Gemini 剩余 < 5%
