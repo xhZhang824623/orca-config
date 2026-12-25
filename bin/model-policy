@@ -91,6 +91,7 @@ RECOVER_BELOW = 90                         # percent used: a locked quota is bac
 RECOVER_MARGIN = 10 * 60                   # ... in a reading taken this long after the last refusal or low reading
 REFRESH_AFTER = 30 * 60                    # locked, and Orca's last Claude sample is older: have Orca read again
 LOOKAHEAD = 15 * 60                        # switch now if the trend reaches 100% within this
+TREND_FOR = 15 * 60                        # a trend is carried on this long past the last reading, no longer
 STALE = 6 * 3600                           # older readings say nothing about now
 TIERS = ("fable", "opus", "agy", "codex")
 LAUNCH = {
@@ -155,7 +156,10 @@ def series(key):
 
 
 def quota(key, now):
-    """{"pct", "projected", "reset", "at"} for a Claude quota series, or None when unknown or stale."""
+    """{"pct", "projected", "reset", "at"} for a Claude quota series, or None when unknown or stale. "doubt": a
+    reading too old for its trend, and that trend would reach the limit: worth a fresh reading, not a switch. A
+    1%-in-10-minutes slope carried on through five hours without readings moved every bot to Opus at 68% and at 76%
+    (2026-12-24 02:33, 12-25 02:40)."""
     pts = series(key)
     if not pts:
         return None
@@ -164,12 +168,21 @@ def quota(key, now):
         return {"pct": 0, "projected": 0, "reset": reset, "at": ts}
     if now - ts > STALE:
         return None
-    projected = pct
+    projected, doubt = pct, False
     prev = [p for p in pts[:-1] if p[2] == reset and ts - p[0] <= 3 * 3600 and p[1] <= pct]
     if prev and ts > prev[-1][0]:
         rate = (pct - prev[-1][1]) / (ts - prev[-1][0])          # percent per second
-        projected = pct + rate * (now - ts + LOOKAHEAD)
-    return {"pct": pct, "projected": round(projected, 1), "reset": reset, "at": ts}
+        projected = pct + rate * (min(now - ts, TREND_FOR) + LOOKAHEAD)
+        doubt = projected < 100 <= pct + rate * (now - ts + LOOKAHEAD)
+    return {"pct": pct, "projected": round(projected, 1), "reset": reset, "at": ts, **({"doubt": True} if doubt else {})}
+
+
+def newest(q, key, live):
+    """Orca's own sample instead of the last reading in the file, when it is newer."""
+    if not live or key not in live or q and live["at"] <= q["at"]:
+        return q
+    pct, reset = live[key]
+    return {"pct": pct, "projected": pct, "reset": reset, "at": live["at"]}
 
 
 def trend(q):
@@ -920,6 +933,13 @@ def main():
             else:
                 refreshed = now
                 live = claude_live(refresh=True) or live
+    if any(q and q.get("doubt") for q in (fable, week)) and now - (refreshed or 0) > REFRESH_AFTER:
+        if DRY_RUN:
+            print("[dry-run] would ask Orca to read the Claude usage again (no tokens)")
+        else:
+            refreshed = now
+            live = claude_live(refresh=True) or live
+            fable, week = newest(fable, "fableWeekly", live), newest(week, "weekly", live)
     d = decide(state, fable, week, fable_hit, claude_hit, now, live)
     locks, why, reason, until = d["locks"], d["why"], d["reason"], d["until"]
     # A lock that starts now: workers still on that quota move too, before they hit the limit.

@@ -5,6 +5,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import shlex
 import shutil
 import sqlite3
 import sys
@@ -22,7 +23,7 @@ os.environ.pop("PARTNER_NOW", None)
 loader = importlib.machinery.SourceFileLoader("recovery", str(root / "bin/quota-recovery"))
 q = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
 loader.exec_module(q)
-mp, branch = q.mp, q.branch
+mp, branch, real_is_chat = q.mp, q.branch, q.is_chat
 bad = []
 
 
@@ -34,12 +35,16 @@ def check(label, ok, info=""):
 
 FABLE_LIMIT = "You've hit your Fable limit · resets Dec 31, 9am (Asia/Singapore). Switch to another model"
 HOUR = 3600
+CHAT_REFUSED = ("Agent session owner is a chat, and a chat is identified only by the Orca session ID its own environment "
+                "sends, never by naming it. No effects were applied.")
 
 
 class Orca:
     """Dispatches and transcripts, and what worker-stop / worker-start do to them."""
 
-    def __init__(self):
+    def __init__(self, chat=False):
+        """chat: the coordinator is a bot's own chat, which Orca lets nobody act for; else it is itself a worker."""
+        self.is_chat, q.is_chat = chat, lambda sid: chat and sid == "owner"
         for f in (d / "runs", d / "sessions"):
             f.unlink(missing_ok=True)
         q.RUNS, q.oa.DB, q.STATE = d / "runs", d / "sessions", d / "q/state.json"
@@ -54,7 +59,7 @@ class Orca:
               CREATE TABLE tasks(id, run_id, status, completed_at, result, task_title);
               CREATE TABLE dispatch_contexts(id, task_id, status, created_at, assignee_orca_session_id,
                 creator_orca_session_id);
-              CREATE TABLE worker_dispatches(dispatch_id);
+              CREATE TABLE worker_dispatches(dispatch_id, start_options);
               INSERT INTO runs VALUES ('r','owner');""")
         with sqlite3.connect(q.oa.DB) as db:
             db.executescript("""CREATE TABLE agent_session_records(session_id, record_json);
@@ -82,7 +87,8 @@ class Orca:
             db.execute("UPDATE tasks SET status='dispatched' WHERE id=?", (task,))
             db.execute("INSERT INTO dispatch_contexts VALUES (?,?,'dispatched',datetime('now'),?,?)",
                        (name, task, "s-" + name, creator))
-            db.execute("INSERT INTO worker_dispatches VALUES (?)", (name,))
+            db.execute("INSERT INTO worker_dispatches VALUES (?,?)", (name, json.dumps(
+                dict(launch=dict(effective=dict(agent=provider, model=model))))))
         self.chat("s-" + name)
         self.rows[name] = dict(runId="r", taskId=task, dispatchId=name, dispatchStatus="dispatched", projection=dict(
             dict(host=dict(kind="local"), resource=dict(state="owned"), outcome="in_progress",
@@ -123,6 +129,8 @@ class Orca:
         if a[1] == "worker-abandon":
             self.end(opt["--dispatch"])
             return dict(ok=True, result=dict(state="abandoned"))
+        if self.is_chat and opt["--from"] == "orca_session_id:owner":
+            return dict(ok=False, error=dict(code="session_caller_chat_not_declarable", message=CHAT_REFUSED))
         how = self.start.pop(0) if self.start else "ready"
         if how == "refused":
             return dict(ok=False, error=dict(code="agent_unconfigured", message="no such agent"))
@@ -130,6 +138,11 @@ class Orca:
         self.worker(name, opt["--task"], opt["--agent"], opt.get("--model"), creator=opt["--from"].split(":")[1],
                     new_task=False)
         return dict(ok=True, result=dict(state="ready", dispatchId=name)) if how == "ready" else None
+
+    def settle(self, sid="owner", state="settled"):
+        with sqlite3.connect(q.oa.DB) as db:
+            db.execute("UPDATE agent_session_records SET record_json=json_set(record_json,'$.lastTurn.state',?) "
+                       "WHERE session_id=?", (state, sid))
 
     def started(self):
         return [(o["--agent"], o.get("--model"), o["--retry-of"]) for c, o in self.calls if c == "worker-start"]
@@ -355,6 +368,82 @@ o.tick(460)
 check("notice undeliverable for 5 minutes: Neal is told the chat is stuck, once", mp.push.call_count == 1
       and "卡住" in mp.push.call_args.args[0][-1] and s["old"]["phase"] == "verified")
 
+# --- the coordinator is a bot's chat: Orca lets only that chat start the replacement (ctx_385694ac58be, 2026-12-25)
+o = Orca(chat=True)
+branch.plan("company", "assistant", "t", "ds", "做看板", "repo::/work/t", "old")
+o.worker("old")
+o.limit("old")
+s = o.tick()
+sent = o.mail("owner")
+line = next((ln for ln in sent[0].splitlines() if "worker-start" in ln), "") if sent else ""
+check("a chat coordinator is woken in the same run with the finished command, not with a failure notice",
+      len(sent) == 1 and "没成功" not in sent[0] and s["old"]["phase"] == "asked" and shlex.split(line) == [
+          str(q.BIN / "worker-start"), "--environment", "local", "--task", "t", "--retry-of", "old", "--worktree",
+          "id:repo::/work/t", "--agent", "claude", "--model", mp.OPUS, "--effort", "high", "--partner-version", "1"],
+      sent)
+check("the refusal is not tried on every model, and Neal is not disturbed", len(o.started()) == 1
+      and not mp.push.called and not mp.fp_mod().note_event.called)
+check("the chat may take the execution right", branch.guard("t", "old", "1", "id:repo::/work/t", claim=True))
+o.worker("mine", model=mp.OPUS, new_task=False)
+o.tool("mine", time.time() + 30)
+s = o.tick(60)
+b = branch.lookup("t")[1]
+check("its replacement is bound, briefed and verified by the program", s["old"]["phase"] == "verified"
+      and s["old"]["by"] == "asked" and s["old"]["to"] == "Claude Opus 5.6" and b["dispatch"] == "mine"
+      and not b.get("claim") and "没提交的文件" in o.mail("s-mine")[0] and len(o.mail("owner")) == 1, (s["old"], b))
+o = Orca(chat=True)
+o.worker("old")
+o.limit("old")
+o.tick()
+o.tick(320)
+check("the chat is still busy: no second command piles up", len(o.mail("owner")) == 1)
+check("not run for 5 minutes: Neal is told why", mp.push.call_count == 1
+      and "还没有运行" in mp.push.call_args.args[0][-1])
+o.settle()
+s = o.tick(400)
+check("the chat is free and did nothing: asked once more", len(o.mail("owner")) == 2 and mp.push.call_count == 1)
+o = Orca(chat=True)
+q.oa.say = Mock(return_value=False)
+o.worker("old")
+o.limit("old")
+o.tick()
+o.worker("mine", new_task=False)
+o.tick(60)
+check("already replaced: an undelivered command is dropped", len(o.mail("owner")) == 1)
+o = Orca(chat=True)
+mp.STATE.write_text(json.dumps({"tier": "opus", "locks": {"fable": {"at": time.time(), "until": time.time() + HOUR}}}))
+o.worker("busy")
+o.tool("busy", time.time() - 5)
+mp.EARLY.mkdir(parents=True, exist_ok=True)
+(mp.EARLY / "busy.json").write_text(json.dumps(dict(dispatch="busy", at=time.time(), kinds=["fable"])))
+o.tick()
+check("an early move waits while the chat is busy: the worker keeps working", not o.calls)
+o.settle()
+o.tick(60)
+check("and happens once the chat can answer", o.calls[0][0] == "worker-stop" and "快用完" in o.mail("owner")[0])
+
+check("a worker's session can be named, a bot's chat can't", real_is_chat("owner") and not real_is_chat("s-busy"))
+
+# --- one bad row never stops the round (2026-12-25 16:47:37 and 16:48:40)
+for label, broken in (("a dispatch without a provider", dict(provider=None)), ("a row that makes no sense", None)):
+    o = Orca()
+    o.worker("bad", task="b")
+    o.worker("old")
+    o.limit("old")
+    o.rows["bad"]["projection"] = dict(o.rows["bad"]["projection"], **broken) if broken else "?"
+    s = o.tick()
+    check(f"{label} is skipped, the others are still replaced", o.started() == [("claude", mp.OPUS, "old")]
+          and "bad" not in s, s)
+o = Orca()
+o.worker("old")
+o.limit("old")
+q.STATE.write_text(json.dumps({"exited": dict(sid="owner", task="x", run="r", at=time.time(), reason="exit",
+                                              workspace="w", source="claude")}))
+guard, branch.guard = branch.guard, lambda task, *a, **k: guard(task, *a, **k) if task != "x" else 1 / 0
+s = o.tick()
+branch.guard = guard
+check("a bad saved record is skipped too", o.started() == [("claude", mp.OPUS, "old")] and "exited" in s)
+
 # --- a coordinator that is itself a worker
 o = Orca()
 o.worker("parent", task="p")
@@ -395,9 +484,7 @@ o = Orca()
 mp.STATE.write_text(json.dumps({"tier": "opus", "locks": {"fable": {"at": time.time(), "until": time.time() + HOUR}}}))
 o.worker("idle")
 o.tool("idle")
-with sqlite3.connect(q.oa.DB) as db:
-    db.execute("UPDATE agent_session_records SET record_json=json_set(record_json,'$.lastTurn.state','settled') "
-               "WHERE session_id='s-idle'")
+o.settle("s-idle")
 ask("idle")
 o.tick()
 check("an idle worker waiting for an answer is left alone", not o.calls)

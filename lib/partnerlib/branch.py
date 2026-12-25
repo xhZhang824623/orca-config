@@ -169,14 +169,15 @@ def takeover(task, evidence):
     return True
 
 
-def handed(task, dispatch, note):
-    """After takeover(): bind the replacement, or (dispatch=None) give the right back for a normal worker-start."""
+def handed(task, dispatch, note, asked=False):
+    """After takeover(): bind the replacement, or (dispatch=None) give the right back for a normal worker-start.
+    asked=True: the owner's chat started it with the command quota-recovery gave it, so the claim is worker-start's."""
     hit = lookup(task)
     if not hit:
         return
     with state.Store(hit[0], ACTOR) as s:
         b = row(s, task)
-        if b.get("claimed_by") != ACTOR:
+        if b.get("claimed_by") != ACTOR and not (asked and dispatch and b.get("claim")):
             return
         if dispatch:
             s.update(b, "bound", status="running" if b["status"] == "starting" else b["status"], dispatch=dispatch,

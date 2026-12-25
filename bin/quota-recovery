@@ -3,9 +3,16 @@
 
 A supervised worker whose transcript ends in a usage-limit refusal counts as stopped, whatever its terminal or
 activity says (Neal 2026-12-25: 「撞额度即算已停」). This program stops it and starts the same Task again in the same
-workspace, uncommitted files kept, on the best model that still has quota: Fable, Opus, Antigravity, Codex. It does
-not wait for the coordinator's chat; that chat gets a notice of what happened. model-policy also queues workers
-whose quota is about to run out; those are moved between two tool calls.
+workspace, uncommitted files kept, on the best model that still has quota: Fable, Opus, Antigravity, Codex.
+model-policy also queues workers whose quota is about to run out; those are moved between two tool calls.
+
+Who may start the replacement is Orca's decision (Orca of 2026-12-23): `worker-start --from` can name a worker that
+coordinates, but never a chat ("a chat is identified only by the Orca session ID its own environment sends"), and a
+service has no session of its own.
+  coordinator is a worker   this program starts the replacement and sends the coordinator a notice.
+  coordinator is a chat     nearly every bot worker. This program stops the old worker, picks the model and wakes the
+                            chat with the exact command to run; it binds and briefs the replacement afterwards. The
+                            chat has to be free to take a turn. If it runs nothing for 5 minutes, Neal is told.
 
   verified    the replacement (or the original, if someone revived it) made a tool call after the fault.
               Progress notes and "message accepted" prove nothing.
@@ -31,6 +38,7 @@ import importlib.util
 import itertools
 import json
 import os
+import shlex
 import sqlite3
 import subprocess
 import sys
@@ -212,22 +220,28 @@ def collect(now, only=None):
                                                              source=rec["provider"])
         early = early_requests()
         for row in workers():
-            task = row["taskId"]
-            if DRILL and task != DRILL["task"]:
-                continue
-            owner = owner_of(runs, row)
-            if not owner or only and owner not in chats:
-                continue
-            active[task] = row
             try:
+                task = row["taskId"]
+                if DRILL and task != DRILL["task"]:
+                    continue
+                owner = owner_of(runs, row)
+                if not owner or only and owner not in chats:
+                    continue
+                p = row["projection"]
+                if not p.get("provider") or not p.get("workspace"):
+                    # just being started, or already gone (2026-12-25 16:47: this crashed two whole rounds)
+                    print(f"{row['dispatchId']}: no provider or workspace yet, skipped", file=sys.stderr)
+                    continue
+                root = runs.execute("SELECT coordinator_orca_session_id FROM runs WHERE id=?",
+                                    (row["runId"],)).fetchone()
+                x = dict(sid=owner, root=root[0], task=task, run=row["runId"], source=p["provider"]["id"],
+                         model=p["provider"].get("model"), workspace=p["workspace"]["id"])
+                active[task] = row
                 hit = last_limit(row)
-            except (OSError, ValueError, subprocess.SubprocessError) as exc:
-                print(f"{row['dispatchId']}: worker read unavailable ({type(exc).__name__})", file=sys.stderr)
+            except Exception as exc:  # noqa: BLE001 - one bad row must never stop the round
+                print(f"{row.get('dispatchId') if isinstance(row, dict) else row}: skipped "
+                      f"({type(exc).__name__}: {exc})", file=sys.stderr)
                 continue
-            p = row["projection"]
-            root = runs.execute("SELECT coordinator_orca_session_id FROM runs WHERE id=?", (row["runId"],)).fetchone()
-            x = dict(sid=owner, root=root[0], task=task, run=row["runId"], source=p["provider"]["id"],
-                     model=p["provider"].get("model"), workspace=p["workspace"]["id"])
             if hit:
                 incidents[row["dispatchId"]] = dict(x, at=hit["at"], reason="quota", kind=hit["kind"],
                                                     reset=hit["reset"])
@@ -338,6 +352,28 @@ def task_facts(task, key):
                 new=dict(id=alive[-1][0], at=alive[-1][2], session=alive[-1][3]) if alive else None)
 
 
+def launched(dispatch):
+    """The model a Dispatch really started on, in words, or None."""
+    try:
+        with runs_db() as db:
+            row = db.execute("SELECT start_options FROM worker_dispatches WHERE dispatch_id=?", (dispatch,)).fetchone()
+        launch = json.loads(row[0])["launch"]["effective"]
+        return model_name(launch["agent"], launch.get("model"))
+    except (sqlite3.Error, ValueError, KeyError, TypeError):
+        return None
+
+
+def is_chat(sid):
+    """Orca lets nobody but the chat itself act for a chat. A coordinator that is a worker can be named."""
+    with runs_db() as db:
+        return sid not in worker_sessions(db)
+
+
+def settled(sid):
+    with contextlib.closing(oa.db()) as db:
+        return (session(db, sid).get("lastTurn") or {}).get("state") == "settled"
+
+
 def session_of(dispatch):
     with runs_db() as db:
         row = db.execute("SELECT assignee_orca_session_id FROM dispatch_contexts WHERE id=?", (dispatch,)).fetchone()
@@ -418,7 +454,10 @@ def post(x, to, sid, text):
 
 
 def deliver(x, chats, now):
+    done = x.get("asked") and (x.get("new") or x.get("closed"))      # the command has served its purpose
     for to, m in x.get("mail", {}).items():
+        if done and to == "coordinator":
+            continue
         if m.get("ok") or now - m["first"] > 3600:
             continue
         if m.get("op"):
@@ -439,19 +478,21 @@ def deliver(x, chats, now):
         result = oa.say(m["sid"], prefix + "【伙伴服务】" + m["text"], m["op"], **kw)
         m.update(ok=result is True, unknown=result is None)
     m = x.get("mail", {}).get("coordinator")
-    if m and not m.get("ok") and now - m["first"] > QUIET and not x.get("problem"):
+    if m and not done and not m.get("ok") and now - m["first"] > QUIET and not x.get("problem"):
         x["problem"] = "派工的对话卡住了，收不到换模型的通知"
-        x["moved"] = True
+        x["moved"] = bool(x.get("new"))
 
 
 def started(x, new, now, by):
     """A replacement exists. Bind it, tell it that it takes over, and tell the coordinator."""
     x.update(new=new["id"], started=new["at"] or now, phase="redispatched", by=by, problem=None, alerted=None)
-    if by != "service":
+    if by == "coordinator":
         return
-    x["to"] = x.pop("trying", None) or x.get("to") or "?"
+    x["to"] = launched(new["id"]) or x.get("trying") or x.get("to") or "?"
+    x.pop("trying", None)
     known = branch.lookup(x["task"])
-    branch.handed(x["task"], new["id"], f"{model_name(x['source'], x.get('model'))} 额度中断，换 {x['to']} 接手")
+    branch.handed(x["task"], new["id"], f"{model_name(x['source'], x.get('model'))} 额度中断，换 {x['to']} 接手",
+                  asked=by == "asked")
     change = known[1].get("instruction") if known else None
     post(x, "worker", new["session"] or session_of(new["id"]),
          f"你接手的这个任务已经做了一部分。前一个 Agent 因为模型额度停下，它的派工 {x['key']} 已停止。\n"
@@ -459,14 +500,44 @@ def started(x, new, now, by):
          f"需要时用 `orca-ide orchestration worker-read --dispatch {x['key']}` 看它最后做了什么，再接着做完。"
          "已经发出的消息、已经推送的提交不要重复。它派出的帮手也一起停了，需要就重新派。"
          + (f"\n派工方后来改过要求，以这条为准：{change}" if change else ""))
-    review = ("\n接手的是 Claude。如果这一路是在审查 Claude 写的东西，这次结果不能算另一家审查，请另行安排。"
-              if x["source"] != "claude" and x["to"].startswith("Claude") else "")
+    if by == "asked":
+        return                                   # the coordinator started it and has the receipt
+    review = review_note(x, x["to"])
     why = "撞到额度上限" if x["reason"] == "quota" else "所用额度快用完，提前换"
     post(x, "coordinator", x["sid"],
          f"【已自动换模型接上】任务「{x.get('title') or x['task']}」（Task {x['task']}）{why}。"
          f"原派工 {x['key']}（{model_name(x['source'], x.get('model'))}）已停，"
          f"新派工 {new['id']} 用 {x['to']}，在同一个工作区接着做，没提交的文件都在。"
          f"{'分支登记已绑定到新派工。' if known else ''}不要再重派。请更新进度卡上的模型，后续按新派工跟进。{review}")
+
+
+def review_note(x, to):
+    return ("\n接手的是 Claude。如果这一路是在审查 Claude 写的东西，这次结果不能算另一家审查，请另行安排。"
+            if x["source"] != "claude" and to.startswith("Claude") else "")
+
+
+def ask_chat(x, retry_of, choice):
+    """The coordinator is a chat, so only that chat may start the replacement: wake it with the finished command."""
+    agent, model, effort = choice
+    branch.handed(x["task"], None, "由派工的对话启动接手")
+    known = branch.lookup(x["task"])
+    cmd = [str(BIN / "worker-start"), "--environment", "local", "--task", x["task"], "--retry-of", retry_of,
+           "--worktree", "id:" + x["workspace"], "--agent", agent]
+    if model:
+        cmd += ["--model", model] + (["--effort", effort] if effort else [])
+    if known:
+        cmd += ["--partner-version", str(known[1]["version"])]
+    now = time.time()
+    x.update(phase="asked", asked=now, first_asked=x.get("first_asked") or now, trying=model_name(agent, model),
+             next_try=now + QUIET, tries=x.get("tries", 0) + 1)
+    why = "撞到额度上限" if x["reason"] == "quota" else "所用额度快用完"
+    post(x, "coordinator", x["sid"],
+         f"【额度中断，请马上运行这条命令】任务「{x.get('title') or x['task']}」（Task {x['task']}）{why}，原派工 {x['key']} 已停。"
+         f"模型已选好：{x['trying']}。Orca 只让派工的对话自己启动接手，所以要你运行。不用先调查，原样运行：\n\n"
+         f"{shlex.join(cmd)}\n\n"
+         "它在同一个工作区接着做，没提交的文件都在。回执是 ready 就好：给新派工的接手说明和分支登记由程序补，你不用做。"
+         "之后更新进度卡上的模型，按新派工跟进。命令报错再按恢复流程处理；任务已取消或已有人接手就不要运行。"
+         + review_note(x, x["trying"]))
 
 
 def failed(x, why, now):
@@ -483,7 +554,11 @@ def failed(x, why, now):
 def redispatch(x, retry_of, deadline, checkpoint):
     """Stop the interrupted worker and start the same Task on the best model left."""
     key = x["key"]
-    if x["reason"] == "early" and not x.get("stopped") and not safe_point(key):
+    chat = is_chat(x["sid"])
+    if x["reason"] == "early" and not x.get("stopped") and (chat and not settled(x["sid"]) or not safe_point(key)):
+        return                                   # a busy chat could not start the replacement right away
+    if x.get("asked") and not settled(x["sid"]):
+        x["next_try"] = time.time() + 60         # it is working, maybe on this; a second request would only queue up
         return
     options = candidates(x)
     first = next(options, None)
@@ -492,6 +567,9 @@ def redispatch(x, retry_of, deadline, checkpoint):
     try:
         branch.takeover(x["task"], f"{key} 以额度拒绝结尾，按规则算已停" if x["reason"] == "quota" else f"{key} 额度将尽，停下换模型")
     except branch.state.Refused as exc:
+        if x.get("asked"):                       # the chat is starting it at this moment
+            x["next_try"] = time.time() + 60
+            return
         return failed(x, f"执行登记不允许接手（{exc}）", time.time())
     if not x.get("stopped"):
         x["phase"] = "stopping"
@@ -524,10 +602,12 @@ def redispatch(x, retry_of, deadline, checkpoint):
         if reply and reply["ok"] and facts["new"]:
             return started(x, facts["new"], time.time(), "service")
         error = (reply or {}).get("error") or {}
+        if error.get("code") == "session_caller_chat_not_declarable" and not DRILL.get("fail"):
+            return ask_chat(x, retry_of, (agent, model, effort))
         if not reply or not error or any(w in str(error.get("code")) for w in ("timeout", "unknown", "unavailable")):
             x["next_try"] = time.time() + 45     # maybe started: the next run looks in Orca's records first
             return checkpoint()
-        errors.append(f"{x['trying']}：{str(error.get('message') or error.get('code'))[:80]}")
+        errors.append(f"{x['trying']}：{error.get('code')}: {error.get('message')}")
         print(f"{key}: {errors[-1]}", file=sys.stderr)
         retry_of = facts["newest"]
     failed(x, "换了 " + "、".join(e.split("：")[0] for e in errors) + " 都没启动起来", time.time())
@@ -553,7 +633,7 @@ def step(x, now, state, incidents, active):
         return close("with_parent")              # its coordinator was replaced and starts its own helpers again
     new = facts["new"]
     if new and x.get("new") != new["id"]:
-        started(x, new, now, "service" if x.get("phase") == "starting" else "coordinator")
+        started(x, new, now, {"starting": "service", "asked": "asked"}.get(x.get("phase"), "coordinator"))
     if new or x["reason"] == "quota":
         seen = first_activity(new["id"] if new else key, x.get("since", x["at"]), now)
         if seen:
@@ -566,6 +646,8 @@ def step(x, now, state, incidents, active):
         if now - x["started"] > QUIET and not x.get("problem"):
             x["problem"] = f"已换成 {x.get('to') or '新的派工'}，但 5 分钟没有动静"
         return None
+    if x.get("asked") and now - x["first_asked"] > QUIET and not x.get("problem"):
+        x["problem"] = "接手命令已发到派工的对话，5 分钟了还没有运行"
     if not x.get("stopped") and x["reason"] == "early":
         try:
             policy = json.loads(mp.STATE.read_text())
@@ -720,67 +802,70 @@ def reconcile(now, state, chats, incidents, active, dry=False):
                 f.unlink(missing_ok=True)
     with oa.db() as db:
         for key, x in list(state.items()):
-            if x.get("closed"):
-                if now - x["closed"] > 7 * 86400:
-                    del state[key]
-                continue
-            if by_program(x):
+            try:
+                if x.get("closed"):
+                    if now - x["closed"] > 7 * 86400:
+                        del state[key]
+                    continue
+                if by_program(x):
+                    if dry:
+                        print(chats.get(x["sid"], [{"folder": "-"}])[0]["folder"], key, f"{now - x['at']:.0f}s",
+                              x.get("reason", "quota"), x.get("model"))
+                    continue
+                if x["sid"] not in chats:
+                    if now - x["at"] > WINDOW:
+                        x["late"] = True
+                    continue
+                bot, rec = chats[x["sid"]]
+                age = now - x["at"]
                 if dry:
-                    print(chats.get(x["sid"], [{"folder": "-"}])[0]["folder"], key, f"{now - x['at']:.0f}s",
-                          x.get("reason", "quota"), x.get("model"))
-                continue
-            if x["sid"] not in chats:
-                if now - x["at"] > WINDOW:
+                    print(bot["folder"], key, f"{age:.0f}s", x.get("phase", "detected"))
+                    continue
+                if x.get("task") and not branch.guard(x["task"],fault=x["at"],cause=x.get("reason","quota")):
+                    x.update(phase="cancelled",closed=now,late=False)
+                    continue
+                progress = key not in incidents and proof(x, active, db, now)
+                if progress:
+                    x.update(phase="resumed", progress=progress, closed=now, late=progress - x["at"] > WINDOW)
+                    continue
+                if "task" in x and x["task"] not in active:
+                    with sqlite3.connect(RUNS.as_uri() + "?mode=ro", uri=True) as runs:
+                        row = runs.execute("""SELECT status, (julianday(completed_at)-2440587.5)*86400
+                                             FROM tasks WHERE id=? AND run_id=?""", (x["task"], x["run"])).fetchone()
+                    if row and row[0] in ("completed", "cancelled", "canceled"):
+                        done = round(row[1], 3) if row[1] and x["at"] <= row[1] <= now else now
+                        if row[0] == "completed":
+                            x["completed"] = done
+                        x.update(phase=row[0], closed=now, late=row[0] == "completed" and done - x["at"] > WINDOW)
+                        continue
+                if age >= WARN and not x.get("warned"):
+                    x["warned"] = now
+                    warnings[bot["name"]].append(age)
+                if age > WINDOW:
                     x["late"] = True
-                continue
-            bot, rec = chats[x["sid"]]
-            age = now - x["at"]
-            if dry:
-                print(bot["folder"], key, f"{age:.0f}s", x.get("phase", "detected"))
-                continue
-            if x.get("task") and not branch.guard(x["task"],fault=x["at"],cause=x.get("reason","quota")):
-                x.update(phase="cancelled",closed=now,late=False)
-                continue
-            progress = key not in incidents and proof(x, active, db, now)
-            if progress:
-                x.update(phase="resumed", progress=progress, closed=now, late=progress - x["at"] > WINDOW)
-                continue
-            if "task" in x and x["task"] not in active:
-                with sqlite3.connect(RUNS.as_uri() + "?mode=ro", uri=True) as runs:
-                    row = runs.execute("""SELECT status, (julianday(completed_at)-2440587.5)*86400
-                                         FROM tasks WHERE id=? AND run_id=?""", (x["task"], x["run"])).fetchone()
-                if row and row[0] in ("completed", "cancelled", "canceled"):
-                    done = round(row[1], 3) if row[1] and x["at"] <= row[1] <= now else now
-                    if row[0] == "completed":
-                        x["completed"] = done
-                    x.update(phase=row[0], closed=now, late=row[0] == "completed" and done - x["at"] > WINDOW)
+                if key not in incidents:
                     continue
-            if age >= WARN and not x.get("warned"):
-                x["warned"] = now
-                warnings[bot["name"]].append(age)
-            if age > WINDOW:
-                x["late"] = True
-            if key not in incidents:
-                continue
-            if x.get("phase") == "accepted":
-                # Acknowledged but ignored: ask the owner to verify once, only after its turn settled.
-                if ("task" not in x or x.get("checked") or now - x["sent"] < 180
-                        or (rec.get("lastTurn") or {}).get("state") != "settled"):
-                    continue
-                completed = db.execute("""SELECT 1 FROM journal_items WHERE session_id=?
-                    AND opener_item_id=? AND kind='turn' AND lifecycle_state='completed'""",
-                    (x["sid"], "orca:" + x["op"])).fetchone()
-                if not completed:
-                    continue
-                x["checked"] = now
-            elif x.get("op"):
-                accepted = oa.said(x["op"])
-                if accepted:
-                    x["phase"] = "accepted"
-                    continue
-                if accepted is None or now - x["sent"] < 60:
-                    continue
-            todo[x["sid"]].append((key, x))
+                if x.get("phase") == "accepted":
+                    # Acknowledged but ignored: ask the owner to verify once, only after its turn settled.
+                    if ("task" not in x or x.get("checked") or now - x["sent"] < 180
+                            or (rec.get("lastTurn") or {}).get("state") != "settled"):
+                        continue
+                    completed = db.execute("""SELECT 1 FROM journal_items WHERE session_id=?
+                        AND opener_item_id=? AND kind='turn' AND lifecycle_state='completed'""",
+                        (x["sid"], "orca:" + x["op"])).fetchone()
+                    if not completed:
+                        continue
+                    x["checked"] = now
+                elif x.get("op"):
+                    accepted = oa.said(x["op"])
+                    if accepted:
+                        x["phase"] = "accepted"
+                        continue
+                    if accepted is None or now - x["sent"] < 60:
+                        continue
+                todo[x["sid"]].append((key, x))
+            except Exception as exc:  # noqa: BLE001 - one bad record must never stop the round
+                print(f"{key}: skipped ({type(exc).__name__}: {exc})", file=sys.stderr)
     if dry:
         return
     recover_workers(now, state, chats, incidents, active)

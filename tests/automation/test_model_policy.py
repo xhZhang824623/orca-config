@@ -528,4 +528,32 @@ check("limit_kind reads the text, then Orca's scope", [mp.limit_kind("claude","Y
       mp.limit_kind("claude","You've hit your limit · resets 9pm"), mp.limit_kind("claude",None,["fableWeekly"]),
       mp.limit_kind("codex","x")]==["fable","claude","fable","codex"])
 
+# --- a trend is not carried on through hours without readings (2026-12-24 02:33 and 12-25 02:40)
+R1, R2 = T("12-24 09:00:00"), T("12-31 09:00:00")
+def moved_at(when, tier, weekly, fable, live=None):
+    """(tier after apply, how often Orca was asked for a fresh reading) with a state free of locks."""
+    asked = []
+    world({"tier": tier, "scanned": T(when) - 120, "at": T(when) - 120, "until": None, "locks": {}, "retry": [],
+           "resumed": {}}, tier, weekly, fable)
+    mp.WORKER_HITS.unlink(missing_ok=True)
+    mp.claude_live = lambda refresh=False: (asked.append(refresh) or live) if refresh else None
+    rc, c, st = at(when)
+    return st["tier"], len(asked), st
+night1 = [[T("12-23 21:29:15"),66,R1],[T("12-23 21:34:47"),67,R1],[T("12-23 21:44:15"),68,R1]]
+night2 = [[T("12-24 19:24:40"),70,R2],[T("12-24 19:44:40"),71,R2],[T("12-24 20:58:41"),76,R2]]
+got = moved_at("12-24 02:33:00", "fable", [], night1, {"at": T("12-24 02:33:05"), "fableWeekly": (86, R1)})
+check("68% read 5 hours ago: a fresh reading is asked for, no switch", got[:2] == ("fable", 1), got)
+got = moved_at("12-25 02:40:00", "fable", [], night2, {"at": T("12-25 02:40:05"), "fableWeekly": (89, R2)})
+check("76% read 6 hours ago: a fresh reading is asked for, no switch", got[:2] == ("fable", 1), got)
+got = moved_at("12-24 02:33:00", "fable", [], night1)
+check("Orca can't read it: still no switch on a guess", got[:2] == ("fable", 1), got)
+got = moved_at("12-24 02:33:00", "fable", [], night1, {"at": T("12-24 02:33:05"), "fableWeekly": (96, R1)})
+check("the fresh reading is at 96%: switch at once", got[0] == "opus", got)
+steep = [[T("12-17 18:48:26"),85,R1],[T("12-17 18:58:26"),91,R1]]
+got = moved_at("12-17 18:59:00", "fable", [], steep)
+check("a steep rise, 85% to 91% in ten minutes, still switches early", got[:2] == ("opus", 0), got)
+got = moved_at("12-25 09:37:30", "fable", [], [[T("12-25 02:42:08"),89,R2],[T("12-25 09:36:49"),95,R2]])
+check("95% still switches", got[0] == "opus", got)
+mp.claude_live = lambda refresh=False: None
+
 sys.exit(bool(failures))
