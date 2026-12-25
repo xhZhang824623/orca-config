@@ -1,9 +1,13 @@
 # 角色分配表：所有项目开发经理共用的唯一来源
 # 规则：开发经理只读本文件；修改必须经主人在决策卡上选择，并在 changelog 写明原因。
-version: 7
+version: 8
 updated: 2026-12-25
 
 changelog:
+  - version: 8
+    date: 2026-12-25
+    change: 换模型只有一个顺序，bot 和所有 worker 共用：Fable 5.2 → Opus 5.6 → Antigravity（Gemini 4）→ Codex，每次从顶端取现在能用的最好的，Codex 之后回到顶端。取消「Antigravity、Codex worker 先互换、最后才用 Claude」。Codex 和 Antigravity 被拒也记住到重置（没写时间算 1 小时），bot 在它们上面被拒会自动换模型接着做。全部没额度时只发一张卡，写明谁先恢复、几点，到点自动继续。主人要求另一家审查的工单，审查方仍不换成写代码的那一家。思考强度默认 high；高风险（high）和疑难 Bug（hard_bug）的 Claude worker 用 xhigh；主人给任务指定的模型、强度、模式优先，指定的模型没额度就换能用的最好的并保留强度。
+    reason: 主人 2026-12-25「Fable 5.2 → Opus 5.6 → Antigravity（Gemini 4）→ Codex GPT 6.3 Astra —> 能用的最好的？所以应该时刻保持的是一个能用的最小环？」；同日「按推荐的来，高风险和疑难 Bug 用 xhigh，或者我指定了具体的任务要用特殊模式，再特殊对待？」
   - version: 7
     date: 2026-12-25
     change: Opus 档从 Opus 5.5 换成 Opus 5.6（claude-opus-5-6，effort 仍为 high）：bot 的切换链改为 Fable 5.2 → Opus 5.6 → Antigravity（Gemini 4 Carbon）→ Codex，Claude worker 的替补也换成 Opus 5.6。Fable 仍排第一，顺序、门槛（95%、AGY 剩 20% 换 Neon、剩 5% 换 Codex）和切回规则不变。正在跑的 worker 不打断；还在 Opus 5.5 上的 bot 仍算 Opus 档，下次换档时换到 5.6；新会话和新派的 worker 用 5.6。Codex 的说明改为它实际的默认 gpt-6.3-astra · xhigh（~/.codex/config.toml，原写 gpt-6-astra · high）。
@@ -42,12 +46,13 @@ agents:
     status: active
     family: anthropic
     model_policy:
-      # 所有角色：Fable 5.2 优先，额度用完切 Opus 5.6，effort 都是 high
+      # 所有角色：Fable 5.2 优先，额度用完切 Opus 5.6，再往下见 managers.chain。effort 默认 high，高风险和疑难 Bug 用 xhigh
       # 取模型：`/home/nealzhang/orca/projects/Orca环境搭建/bin/model-policy pick` → 例如 "claude-fable-5-2 high"
       dev:
         prefer: claude-fable-5-2
         fallback: claude-opus-5-6
         effort: high
+        effort_by_risk: { high: xhigh, hard_bug: xhigh }   # worker-start --risk，或从工单读；显式 --effort 优先
         switch_when:
           # Orca 记录的 Fable 周额度已用百分比：~/.config/orca/orca-usage-readings.json
           # → series["local|claude|default|fableWeekly"] 最新点的第 2 个值
@@ -65,7 +70,7 @@ agents:
     model_policy:
       default: agent-default   # 主人选定（2026-12-14）：不传 --model，用 Codex 自己的默认；成绩记录里写实际模型
       # 当前默认（~/.codex/config.toml，2026-12-25 核对）：gpt-6.3-astra，reasoning effort xhigh
-    notes: 读 AGENTS.md；执行 /ship 时「读取并严格执行 .claude/commands/ship.md」。没有 Orca 额度读数，只能靠失败回退。
+    notes: 读 AGENTS.md；执行 /ship 时「读取并严格执行 .claude/commands/ship.md」。没有 Orca 额度读数；被拒一次就记住，到重置（没写时间算 1 小时）为止都跳过它。
 
   antigravity:
     status: active
@@ -76,7 +81,7 @@ agents:
       prefer: gemini-4-carbon-high        # 最强：Carbon 是 Gemini 4 里推理最重的，High 是它最高档
       light: gemini-4-neon-xhigh          # 剩余 < 20%：Neon，接近 Carbon，每个任务约省 32%
       light_when_left_below: 20
-      skip_when_left_below: 5             # 剩余 < 5%：不派 Antigravity，轮换角色给 Codex（pick 输出 "codex"）
+      skip_when_left_below: 5             # 剩余 < 5%：不派 Antigravity（pick 输出 "codex"），worker-start 从 managers.chain 顶端取能用的最好的
       on_quota_error: retry_with_light_then_skip
       require_family: google              # 永远不用 Antigravity 里的 Claude 模型（claude-*，含 claude-opus-5-6-*、claude-opus-5-5-*、claude-sonnet-*）
     notes: 仓库没有它的规则文件；任务说明第一句必须是「先读取并严格执行 AGENTS.md」。
@@ -85,11 +90,13 @@ managers:
   # 所有 bot 自己的 Agent 和模型。由 bin/model-policy apply（systemd model-policy.timer，每 2 分钟）
   # 自动切换（换 Agent 用 bin/orca-rpc bots.update），只在切换档位时动 bot，手动改的保留到下一次切换。
   model: same_as claude.dev
+  # 一个环，bot 和 worker 共用：每次从头取现在能用的第一个，Codex 之后回到头；没额度的跳过，到重置为止
   chain: [claude-fable-5-2, claude-opus-5-6, antigravity/gemini-4-carbon, codex/default]
+  nothing_usable: 只发一张飞书卡，写明最先恢复的模型和时间；到点自动接着做
   to_opus_when: Fable 周额度 ≥ 95%，或照趋势 15 分钟内到 100%，或 bot 被拒「hit your Fable limit」
   to_agy_when: Claude 总周额度 ≥ 95%，或照趋势 15 分钟内到 100%，或 bot 被拒「hit your limit」（非 Fable）
-  to_codex_when: 该换 AGY 但 Gemini 剩余 < 5%
-  workers: 撞额度的 worker 由 bin/quota-recovery 自动换模型重派；额度上锁时还在用它的 worker 提前换（主人 2026-12-25）
+  to_codex_when: 该换 AGY 但 Gemini 剩余 < 5%，或 AGY 刚被拒
+  workers: 撞额度的 worker 由 bin/quota-recovery 自动换模型重派；额度上锁时还在用它的 worker 提前换（主人 2026-12-25）。顺序同 chain，保留原来的 effort；主人要求另一家审查的，不换成写代码的那一家
   back_to_fable: 额度重置时刻（读数或拒绝消息里的 resets 时间），所有 bot 一律切回 claude + Fable
   interrupted_message: 在该 bot 与主人的私聊发卡片「这条消息被额度打断了」，请主人重发；不自动重做
   never: [claude-sonnet-*, claude-haiku-*]

@@ -39,6 +39,12 @@ CHAT_REFUSED = ("Agent session owner is a chat, and a chat is identified only by
                 "sends, never by naming it. No effects were applied.")
 
 
+def lock(*kinds, until=None):
+    """A saved policy with these Claude quotas out."""
+    return {"tier": "fable", "scanned": time.time(),
+            "locks": {k: {"at": time.time(), "until": until or time.time() + 30 * HOUR} for k in kinds}}
+
+
 class Orca:
     """Dispatches and transcripts, and what worker-stop / worker-start do to them."""
 
@@ -49,7 +55,8 @@ class Orca:
             f.unlink(missing_ok=True)
         q.RUNS, q.oa.DB, q.STATE = d / "runs", d / "sessions", d / "q/state.json"
         mp.STATE, mp.WORKER_HITS, mp.EARLY = d / "policy.json", d / "hits.json", d / "q/early"
-        for f in (q.STATE, mp.STATE, mp.WORKER_HITS, *mp.EARLY.glob("*")):
+        mp.OUTAGE = d / "outage.json"
+        for f in (q.STATE, mp.STATE, mp.WORKER_HITS, mp.OUTAGE, *mp.EARLY.glob("*")):
             f.unlink(missing_ok=True)
         shutil.rmtree(d / "partner", ignore_errors=True)
         q.STATE.parent.mkdir(exist_ok=True)
@@ -80,7 +87,7 @@ class Orca:
             db.execute("INSERT INTO agent_session_records VALUES (?,?)", (sid, json.dumps(rec)))
 
     def worker(self, name, task="t", provider="claude", model="claude-fable-5-2", creator="owner", new_task=True,
-               **projection):
+               effort="high", **projection):
         with sqlite3.connect(q.RUNS) as db:
             if new_task:
                 db.execute("INSERT INTO tasks VALUES (?,'r','dispatched',NULL,NULL,?)", (task, "看板 " + task))
@@ -88,7 +95,7 @@ class Orca:
             db.execute("INSERT INTO dispatch_contexts VALUES (?,?,'dispatched',datetime('now'),?,?)",
                        (name, task, "s-" + name, creator))
             db.execute("INSERT INTO worker_dispatches VALUES (?,?)", (name, json.dumps(
-                dict(launch=dict(effective=dict(agent=provider, model=model))))))
+                dict(launch=dict(effective=dict(agent=provider, model=model, effort=effort))))))
         self.chat("s-" + name)
         self.rows[name] = dict(runId="r", taskId=task, dispatchId=name, dispatchStatus="dispatched", projection=dict(
             dict(host=dict(kind="local"), resource=dict(state="owned"), outcome="in_progress",
@@ -136,7 +143,7 @@ class Orca:
             return dict(ok=False, error=dict(code="agent_unconfigured", message="no such agent"))
         name = f"new{sum(c[0] == 'worker-start' for c in self.calls)}"
         self.worker(name, opt["--task"], opt["--agent"], opt.get("--model"), creator=opt["--from"].split(":")[1],
-                    new_task=False)
+                    new_task=False, effort=opt.get("--effort"))
         return dict(ok=True, result=dict(state="ready", dispatchId=name)) if how == "ready" else None
 
     def settle(self, sid="owner", state="settled"):
@@ -281,8 +288,74 @@ o = Orca()
 o.worker("old", provider="antigravity", model="gemini-4-carbon")
 o.limit("old", text="Individual quota reached.", scope=None)
 o.tick()
-check("an Antigravity worker (usually a reviewer of Claude's work) goes to Codex before Claude",
-      o.started() == [("codex", None, "old")])
+check("an Antigravity worker is out: the top of the ladder, and the notice says it is no second-family review",
+      o.started() == [("claude", mp.FABLE, "old")] and "不能算另一家审查" in o.mail("owner")[0], o.started())
+o = Orca()
+mp.STATE.write_text(json.dumps(lock("claude")))
+o.worker("old", provider="antigravity", model="gemini-4-carbon")
+o.limit("old", text="Individual quota reached.", scope=None)
+o.tick()
+check("the same without Claude: Codex", o.started() == [("codex", None, "old")])
+for name, locks, want in (("Fable", (), mp.FABLE), ("Opus while Fable is out", ("fable",), mp.OPUS)):
+    o = Orca()
+    mp.STATE.write_text(json.dumps(lock(*locks)))
+    o.worker("old", provider="codex", model=None)
+    o.limit("old", text=None, scope=None)
+    o.tick()
+    check(f"a Codex worker is out: round to the top, {name}", o.started() == [("claude", want, "old")], o.started())
+o = Orca()
+o.worker("old", provider="codex", model=None)
+o.logs["old"].append(dict(role="system", timestamp=time.time() * 1000, blocks=[dict(failure=dict(kind="usageLimitReached"))]))
+mp.STATE.write_text(json.dumps(lock("claude")))
+mp.agy_usage = lambda *a, **k: {"week": (2, None)}
+o.tick()
+check("Codex refused without a reset time and nothing else left: not started again on Codex", not o.started())
+o.tick(1800)
+check("... for an hour", not o.started())
+o.tick(3700)
+check("... then Codex is usable again", o.started() == [("codex", None, "old")], o.started())
+
+# --- nothing usable at all: one card, then on by itself
+o = Orca()
+now = time.time()
+mp.STATE.write_text(json.dumps(lock("claude", until=now + 9000)))
+mp.note_worker_hit("codex", now, now + 20000, now)
+for n in ("a", "b"):
+    o.worker(n, task="t" + n, provider="antigravity", model="gemini-4-carbon")
+    o.limit(n, text="Individual quota reached.", scope=None, reset=now + 5400)
+s = o.tick()
+card = mp.push.call_args.args[0][-1]
+check("everything out, two workers down: one card with the first model back and its time", mp.push.call_count == 1
+      and "AGY" in card and mp.hm(now + 5400) in card and {s[n]["phase"] for n in "ab"} == {"waiting"}, card)
+check("nothing is stopped or started meanwhile", not o.calls)
+for t in range(300, 5400, 600):
+    s = o.tick(t)
+check("no more cards, no failure, however many rounds", mp.push.call_count == 1 and not o.calls
+      and {s[n]["phase"] for n in "ab"} == {"waiting"} and not s["a"].get("problem"))
+o.tick(5460)
+check("the first model is back: both go on", sorted(x[0] for x in o.started()) == ["antigravity"] * 2, o.started())
+o = Orca()
+mp.agy_usage = lambda *a, **k: None
+mp.STATE.write_text(json.dumps(lock("claude")))
+o.worker("old", provider="codex", model=None)
+o.limit("old", text=None, scope=None)
+o.tick()
+check("Antigravity's usage can't be read and nothing else is left: it is tried, no dead end",
+      o.started() == [("antigravity", mp.AGY_BEST, "old")])
+
+# --- effort
+o = Orca()
+o.worker("old", effort="xhigh")
+o.limit("old", text="You've hit your weekly limit · resets Dec 31, 9am", scope="weekly")
+o.tick()
+o.limit("new1", text="Individual quota reached.", scope=None)
+o.tick(60)
+mp.STATE.write_text(json.dumps(lock()))
+mp.WORKER_HITS.unlink()
+o.limit("new2", time.time() + 100, text=None, scope=None)
+o.tick(120)
+check("the effort a Task had on Claude survives Antigravity and Codex", [c[1].get("--effort") for c in o.calls
+      if c[0] == "worker-start"] == [None, None, "xhigh"], o.calls)
 o = Orca()
 o.start = ["refused"]
 o.worker("old")
@@ -299,6 +372,18 @@ o.limit("old")
 o.tick()
 check("a task under a two-family review never goes to the other side's family", [x[0] for x in o.started()] ==
       ["claude", "antigravity"])
+o = Orca()
+with branch.state.Store("company", "ds") as st:
+    st.add("order", "权限改造", "doing", require_cross=True, executor="claude", reviewer="agy", review_task="t")
+o.worker("old", provider="antigravity", model="gemini-4-carbon")
+o.limit("old", text="Individual quota reached.", scope=None)
+o.tick()
+check("the reviewer Neal asked for never becomes the author's family, although Claude is usable",
+      o.started() == [("codex", None, "old")], o.started())
+o.limit("new1", time.time() + 30, text=None, scope=None)
+s = o.tick(60)
+check("no other family left: it waits, and Neal is told why, not that everything is out", len(o.started()) == 1
+      and mp.push.call_count == 1 and "另一家审查" in mp.push.call_args.args[0][-1] and not mp.OUTAGE.exists())
 
 # --- nothing starts
 o = Orca()

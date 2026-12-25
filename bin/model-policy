@@ -40,15 +40,26 @@ Workers (Neal 2026-12-25: 「不让模型用量阻挡开发任务，任何时候
 still running on that quota is queued for quota-recovery, which moves it at a safe point (between two tool calls)
 before it hits the limit. A limit that hits a worker first comes back here from quota-recovery and starts the lock.
 
+One ring for everyone (Neal 2026-12-25: 「时刻保持的是一个能用的最小环」): every pick and every switch starts at the top,
+Fable, Opus, Antigravity, Codex, and takes the first one that is usable; after Codex it is round to the top again.
+A refusal on Antigravity or Codex, by a worker or in a bot chat, is remembered until its reset time (one hour when
+it names none); a bot sitting on that model is moved, and so is the chat of a finished Claude worker, which
+Orca would otherwise start again on its old model when someone sends it a follow-up. When nothing at all is usable
+Neal gets one card naming the model that is back first and when; the refused turns wait and go on by themselves.
+
 Usage:
   model-policy apply [--dry-run]  # the timer
   model-policy status
   model-policy pick               # Claude model for a Claude worker, e.g. "claude-fable-5-2 high" (worker-start)
                                   # never a model that is out of quota; exit 3 when no Claude model is left
-  model-policy pick worker        # best model any agent can start on now: "<agent> <model|-> <effort|->"
+  model-policy pick worker [--not claude,agy,codex]
+                                  # best model any agent can start on now: "<agent> <model|-> <effort|->"; --not: the
+                                  # families that may not take the job; exit 3 and the first reset when none is left
   model-policy pick antigravity   # "gemini-4-carbon-high" / "gemini-4-neon-xhigh" / "codex" (worker-start)
-  model-policy locked             # Claude quotas nobody should start on now: "", "fable", "claude" or both
+  model-policy locked             # what nobody should start on now: any of "fable", "claude", "codex", or ""
 """
+import contextlib
+import functools
 import hashlib
 import importlib.machinery
 import importlib.util
@@ -69,12 +80,14 @@ PROFILE_STATE = Path.home() / ".config/orca/profiles/local-default/profile-state
 CLAUDE_LOGS = Path.home() / ".claude/projects"
 STATE = Path.home() / ".orca/model-policy.json"
 AGY_CACHE = Path.home() / ".orca/model-policy-agy.json"
-# limits that hit a worker (quota-recovery writes them): the newest per kind
+# limits that hit a worker, or a bot chat on Antigravity or Codex (quota-recovery writes them): the newest per kind
 WORKER_HITS = Path.home() / ".orca/model-policy-workers.json"
 # one file per worker to move before it hits a limit; quota-recovery reads and removes them
 EARLY = Path(os.getenv("XDG_STATE_HOME", Path.home() / ".local/state")) / "quota-recovery/early"
 SHIM = Path.home() / ".config/orca/linux-orca-cli-shim/orca"
-HIT_UNKNOWN = 3600                         # a worker's limit without a reset time counts this long
+RUNS = Path.home() / ".config/orca/orchestration.db"
+HIT_UNKNOWN = 3600                         # a refusal without a reset time counts this long
+OUTAGE = Path.home() / ".orca/model-policy-outage.json"     # there while no model at all is usable: Neal was told
 # by full path: the systemd unit's PATH has no ~/.local/bin, and without a reading AGY looked plentiful
 # (2026-12-19 night: bots sat on AGY with 1% Gemini weekly left)
 AGY_BIN = shutil.which("agy") or str(Path.home() / ".local/bin/agy")
@@ -253,12 +266,12 @@ def agy_usage(fresh=False, *, strict=False):
     return usage
 
 
-def pick_agy():
+def pick_agy(read=None):
     now = time.time()
     hit = worker_hits(now).get("antigravity")
     if hit:
-        return "codex", f"a worker was refused at {hm(hit['at'])} (resets {hm(hit['reset'])}): give the job to Codex"
-    return agy_choice(agy_usage(), now)
+        return "codex", f"refused at {hm(hit['at'])} (resets {hm(hit['reset'])}): skipped"
+    return agy_choice((read or agy_usage)(), now)
 
 
 def agy_choice(u, now):
@@ -340,18 +353,147 @@ def spent(model, out):
     return "claude" in out or ("fable" in out and "fable" in (model or "").lower())
 
 
-def ladder(state, now):
-    """(agent, model, effort) a new worker can start on now, best first: Fable, Opus, Antigravity, Codex.
+def load_state():
+    try:
+        return json.loads(STATE.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def ladder(state, now, barred=(), usage=None):
+    """(agent, model, effort) usable now, best first: Fable, Opus, Antigravity, Codex. The one order for every bot
+    and worker, whatever it ran on before (Neal 2026-12-25: 「时刻保持的是一个能用的最小环」): each pick starts at the
+    top again, and what is out of quota is skipped until it is back. `barred`: families that may not take the job.
     A generator: Antigravity's usage is read only when no Claude model was good enough for the caller."""
     out = out_of_quota(state, now)
     for model in (FABLE, OPUS):
-        if not spent(model, out):
+        if not spent(model, out) and "claude" not in barred:
             yield "claude", model, EFFORT
-    agy = pick_agy()[0]
-    if agy != "codex":
-        yield "antigravity", agy, None
-    if "codex" not in worker_hits(now):
+    hits, agy = worker_hits(now), None
+    read = functools.lru_cache(None)(usage or agy_usage)      # one look per pick; `usage`: the caller already did
+    if "agy" not in barred:
+        agy = pick_agy(read)[0]
+        if agy != "codex":
+            yield "antigravity", agy, None
+    if "codex" not in hits and "codex" not in barred:
         yield "codex", None, None
+    elif agy == "codex" and "antigravity" not in hits and not read():
+        yield "antigravity", AGY_BEST, None      # its usage can't be read, and nothing else is left: try it
+
+
+def chat_target(choice):
+    """A ladder entry as Orca's target for a chat turn. A chat keeps "gemini-4-carbon" and "high" apart."""
+    agent, model, effort = choice
+    if agent == "antigravity":
+        model, effort = model.rsplit("-", 1)
+    return {"agent": agent, "options": {"model": model, "effort": effort}} if model else {"agent": agent}
+
+
+def first_back(state, now):
+    """(tier, epoch) of the model that is usable again first; (None, None) when no reset time is known."""
+    hits, back = worker_hits(now), {}
+    until = {k: lock["until"] for k, lock in saved_locks(state, now).items()}
+    for k in LOCKS:
+        if k in hits:
+            until[k] = max(until.get(k) or 0, hits[k]["reset"] or hits[k]["at"] + HIT_UNKNOWN)
+    if until.get("claude"):
+        back["opus"] = until["claude"]
+        if "fable" not in until or until["fable"]:
+            back["fable"] = max(until["claude"], until.get("fable") or 0)
+    elif "claude" not in until and until.get("fable"):
+        back["fable"] = until["fable"]
+    if "antigravity" in hits:
+        back["agy"] = hits["antigravity"]["reset"] or hits["antigravity"]["at"] + HIT_UNKNOWN
+    else:
+        low_until = [reset for pct, reset in (agy_usage() or {}).values()
+                     if pct < AGY_SKIP_BELOW and (not reset or reset > now)]
+        if low_until and all(low_until):
+            back["agy"] = max(low_until)
+    if "codex" in hits:
+        back["codex"] = hits["codex"]["reset"] or hits["codex"]["at"] + HIT_UNKNOWN
+    soon = [(at, TIERS.index(t), t) for t, at in back.items() if at > now]
+    return (min(soon)[2], min(soon)[0]) if soon else (None, None)
+
+
+def outage(state, now, send=None):
+    """No model is usable: tell Neal once per outage which one is back first, and when. `apply` ends the outage."""
+    tier, at = first_back(state, now)
+    if DRY_RUN:
+        print(f"[dry-run] every model is out of quota; first back: {tier} at {hm(at)}")
+        return tier, at
+    try:
+        OUTAGE.parent.mkdir(parents=True, exist_ok=True)
+        with OUTAGE.open("x") as f:                  # model-policy and quota-recovery may both get here
+            json.dump({"at": now, "tier": tier, "back": at}, f)
+    except FileExistsError:
+        return tier, at
+    when = (f"最先恢复的是 {NAMES[tier]}，{hm(at)}。到时会自动接着做，不用重发。" if tier else
+            "还不知道哪个先恢复。程序每几分钟查一次，恢复后自动接着做，不用重发。")
+    try:
+        told = (send or (lambda title, text: push(["--as", "assistant", "--to", "dm", "--title", title,
+                                                    "--text", text])))(
+            "所有模型都没额度了", "Claude、AGY、Codex 现在都不能用，助手和后台开发先停着，文件都在。\n" + when)
+    except (OSError, subprocess.SubprocessError, UnicodeError):
+        told = False
+    if told:
+        fp_mod().note_event("outage", "assistant", f"所有模型都没额度，最先恢复 {tier} {hm(at)}")
+    else:
+        OUTAGE.unlink(missing_ok=True)               # not told: the next run tries again
+    return tier, at
+
+
+def outage_over(now):
+    """Something is usable again. An outage noted after `now` is newer than what this run looked at: it stays."""
+    try:
+        if json.loads(OUTAGE.read_text())["at"] <= now:
+            OUTAGE.unlink()
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError, KeyError, TypeError):
+        OUTAGE.unlink(missing_ok=True)
+
+
+def set_ended_workers(state, now, known):
+    """Put finished Claude workers on the best Claude model left; returns {chat: the model it had}.
+
+    `orchestration send --to dispatch:<finished worker>` starts that worker again on the model its chat still has,
+    and no option of `send` changes that. On 2026-12-25 16:41 this started Fable four hours after it had run out.
+    Setting the chat's model beforehand works, also after its terminal was released (tried the same day). A chat goes
+    back to its own model when that has quota again. A worker that is running is never touched."""
+    out = out_of_quota(state, now)
+    if "claude" in out or not (out or known):
+        return known                                 # nothing better inside Claude, or nothing to do
+    with contextlib.closing(sqlite3.connect(RUNS.as_uri() + "?mode=ro", uri=True)) as db:
+        rows = db.execute("SELECT assignee_orca_session_id,status,created_at > datetime(?,'unixepoch','-7 days') "
+                          "FROM dispatch_contexts WHERE assignee_orca_session_id IS NOT NULL ORDER BY rowid",
+                          (now,)).fetchall()
+    running = {sid for sid, status, _ in rows if status in ("pending", "dispatched")}
+    ended = list(dict.fromkeys(sid for sid, _, recent in reversed(rows) if recent and sid not in running))
+    known, until = {k: v for k, v in known.items() if k in ended}, time.monotonic() + 20
+    with contextlib.closing(oa_mod().db()) as db:
+        for sid in ended:
+            row = db.execute("SELECT record_json FROM agent_session_records WHERE session_id=?", (sid,)).fetchone()
+            rec = json.loads(row[0]) if row else {}
+            has = (rec.get("options") or {}).get("model")
+            if rec.get("provider") != "claude" or not has or time.monotonic() > until:
+                continue
+            want = OPUS if spent(has, out) else known[sid] if sid in known and not spent(known[sid], out) else has
+            if want == has:
+                continue
+            if DRY_RUN:
+                print(f"[dry-run] would set finished worker chat {sid} from {has} to {want}")
+                continue
+            try:
+                done = oa_mod().set_option(sid, "model", want)
+            except (SystemExit, sqlite3.Error):
+                done = False
+            if not done:
+                print(f"finished worker chat {sid}: model not changed", file=sys.stderr)
+            elif want == OPUS:
+                known.setdefault(sid, has)
+            else:
+                known.pop(sid, None)
+    return known
 
 
 def queue_early(kinds, now):
@@ -793,7 +935,8 @@ def move_text(moved, failed, target, until, why, fable, week, agy, now):
     if target == "agy" and "codex" in sources:
         why = f"AGY 剩余额度已恢复，达到 {AGY_SKIP_BELOW}% 切换线"
     elif target == "codex":
-        reason = f"AGY 剩余额度低于 {AGY_SKIP_BELOW}%" if agy else "未读到 AGY 额度"
+        reason = ("AGY 刚被拒，额度用完" if "antigravity" in worker_hits(now) else
+                  f"AGY 剩余额度低于 {AGY_SKIP_BELOW}%" if agy else "未读到 AGY 额度")
         why = f"{why}，{reason}" if why and set(sources) != {"agy"} else reason
     lines.append(card_field(why or "重试上次未完成的切换"))
     if target != "fable" and moved:
@@ -874,9 +1017,12 @@ def main():
         print(pick_agy()[0])
         return 0
     if cmd == "pick" and sys.argv[2:3] == ["worker"]:
-        best = next(ladder(state, now), None)
+        barred = sys.argv[4].split(",") if sys.argv[3:4] == ["--not"] and len(sys.argv) > 4 else ()
+        best = next(ladder(state, now, barred), None)
         if not best:
-            print("every model is out of quota", file=sys.stderr)
+            back, at = first_back(state, now)
+            print("every model " + (f"except {', '.join(barred)} " if barred else "") + "is out of quota; first back: "
+                  + (f"{back} at {hm(at)}" if back else "unknown"), file=sys.stderr)
             return 3
         print(*(x or "-" for x in best))
         return 0
@@ -889,7 +1035,7 @@ def main():
         print(best, EFFORT)
         return 0
     if cmd == "locked":
-        print(*sorted(out_of_quota(state, now)))
+        print(*sorted(out_of_quota(state, now) | ({"codex"} & set(worker_hits(now)))))
         return 0
     if cmd == "status":
         print(f"tier: {tier} ({state.get('why', '')}); back to Fable at {hm(state.get('until'))}")
@@ -897,6 +1043,11 @@ def main():
             print(f"lock {kind}: since {hm(lock['at'])}, until {hm(lock['until'])}"
                   + (f"; ends early only on a reading under {lock['floor']:g}%" if "floor" in lock else "")
                   + ("" if "locks" in state else " (worked out from a state saved before 2026-12-23)"))
+        for kind, h in worker_hits(now).items():
+            if kind not in LOCKS:
+                print(f"refused {kind}: at {hm(h['at'])}, skipped until {hm(h['reset'] or h['at'] + HIT_UNKNOWN)}")
+        if OUTAGE.exists():
+            print("no model is usable: first back %s at %s" % ((lambda t, at: (t, hm(at)))(*first_back(state, now))))
         d = decide(state, fable, week, [], [], now, claude_live())
         ahead = "agy or codex" if "claude" in d["locks"] else "opus" if "fable" in d["locks"] else "fable"
         if tier not in ahead.split(" or "):           # by the readings alone; apply also scans for refusals
@@ -953,32 +1104,48 @@ def main():
     agy = None
     if "claude" in locks:
         agy = agy_usage()
-        want = "agy" if agy_choice(agy, now)[0] != "codex" else "codex"
-        if "claude" in d["fresh"] and want == "codex":
+        # None: nothing is usable. The bots stay where they are and refused turns wait in the queue.
+        best = next(ladder({"locks": locks, "scanned": now}, now, usage=lambda: agy), None)
+        want = {"antigravity": "agy", "codex": "codex"}[best[0]] if best else None
+        if "claude" in d["fresh"] and want != "agy":
             why += "，AGY 额度也不够"
     else:
         want = "opus" if "fable" in locks else "fable"
+    if want is None:
+        outage({"locks": locks, "scanned": now}, now)
+    elif not DRY_RUN:
+        outage_over(now)
 
     # A partial switch leaves the global tier unchanged. Keep the target until every move is verified.
     moved, failed, handed = {}, {}, {}
-    if want != tier:
+    if want is None:
+        pass
+    elif want != tier:
         # Back up the chain (to Fable, or from AGY/Codex to Opus while Fable is still out): every bot.
         up = want == "fable" or (want == "opus" and tier in ("agy", "codex"))
         moved, failed, handed = move(want, why, every_bot=up)
-    elif retry or hits:
+    else:
         # A failed or manually reverted bot may still be on the refused model.
         folders = {h["folder"] for h in retry + hits if not h.get("pending")}
-        only = {b["name"] for b in bots() if b["folder"] in folders and tier_of(b) != want}
+        # So may one that was put on Antigravity or Codex by hand and was refused there.
+        refused = {"antigravity": "agy", "codex": "codex"}
+        gone = {refused[k] for k in worker_hits(now) if k in refused} - {want}
+        only = {b["name"] for b in bots() if tier_of(b) in gone or b["folder"] in folders and tier_of(b) != want
+                } if folders or gone else set()
+        if gone and not folders:
+            reason = "、".join(SHORT[t] for t in TIERS if t in gone) + " 额度用完"
         if only:
             moved, failed, handed = move(want, why, every_bot=True, only=only)
     report_move(moved, failed, want, until, reason or why, fable, week, agy, now)
 
-    new_tier = tier if failed else want
+    new_tier = tier if failed or want is None else want
     st = {"tier": new_tier, "why": why, "until": until, "scanned": now, "at": now,
           "model": OPUS if new_tier != "fable" else FABLE, "locks": locks, "early": d["early"],
           "resumed": {k: v for k, v in (state.get("resumed") or {}).items() if now - v < 7 * 86400}}
     if refreshed:
         st["refreshed"] = refreshed
+    if state.get("ended"):
+        st["ended"] = state["ended"]
     if moving:
         st["workers_pending"] = sorted(moving)
     if failed:
@@ -992,7 +1159,7 @@ def main():
         seen.add(h["session"])
         name, _ = actual[h["folder"]]
         if not h.get("pending"):
-            h["target"] = want
+            h["target"] = want or "wait"
         if name in handed:
             h["handover"] = handover_text(*handed.pop(name))
         queue.append(h)
@@ -1014,7 +1181,7 @@ def main():
                     fp_mod().note_event("resume", push_key(name) or name, "接手请求已送达，待核对进展")
                 continue
             h.pop("pending")
-            h["target"] = want
+            h["target"] = want or "wait"
         if name in failed or (current != h["target"] and not (DRY_RUN and name in moved)):
             continue
         h["wake_op"] = oa_mod().new_op()
@@ -1036,6 +1203,14 @@ def main():
             save_state(st)
     for name, (old, new, why_) in handed.items():  # moved bots with no refused turn: the hand-over alone
         wake(name, handover_text(old, new, why_) + "不用回复这条。")
+    ended = state.get("ended") or {}
+    try:
+        ended = set_ended_workers({"locks": locks, "scanned": now}, now, ended)
+    except (Exception, SystemExit) as e:  # noqa: BLE001 - a convenience: quota-recovery catches what slips through
+        print(f"finished workers not checked ({type(e).__name__}: {e})", file=sys.stderr)
+    st.pop("ended", None)
+    if ended:
+        st["ended"] = ended
     save_state(st)
     return 1 if failed else 0
 

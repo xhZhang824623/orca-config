@@ -21,7 +21,7 @@ loader = importlib.machinery.SourceFileLoader("model_policy", str(root / "bin/mo
 mp = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
 loader.exec_module(mp)
 mp.READINGS, mp.STATE, mp.AGY_CACHE = (home / f for f in ("usage", "state", "agy"))
-mp.WORKER_HITS = home / "hits"
+mp.WORKER_HITS, mp.OUTAGE, mp.RUNS = home / "hits", home / "outage", home / "no-runs"
 mp.queue_early = Mock(return_value=0)
 mp.refusals = Mock(return_value=[])
 mp.wake = Mock(return_value=True)

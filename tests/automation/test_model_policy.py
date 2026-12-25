@@ -41,6 +41,7 @@ def update(method, params):
         b.update(params["updates"])
 mp.orca_rpc=update
 mp.WORKER_HITS=Path(tempfile.mkdtemp())/"hits.json"; mp.EARLY=mp.WORKER_HITS.parent/"early"   # never the real ones
+mp.OUTAGE=mp.WORKER_HITS.parent/"outage.json"; mp.RUNS=mp.WORKER_HITS.parent/"no-runs"
 real_queue_early=mp.queue_early; EARLY_ASKED=[]
 mp.queue_early=lambda kinds,n: EARLY_ASKED.append(sorted(kinds)) or 0
 mp.fp_mod().quiet_now=lambda n, *_: False
@@ -555,5 +556,72 @@ check("a steep rise, 85% to 91% in ten minutes, still switches early", got[:2] =
 got = moved_at("12-25 09:37:30", "fable", [], [[T("12-25 02:42:08"),89,R2],[T("12-25 09:36:49"),95,R2]])
 check("95% still switches", got[0] == "opus", got)
 mp.claude_live = lambda refresh=False: None
+
+# --- one ring (2026-12-25): the bots skip a refused Antigravity or Codex until it is back
+def ring(tier, locks, hits, when="12-25 12:00:00", agy=60):
+    """The tiers of the bots, the state and the calls after one apply."""
+    mp.WORKER_HITS.unlink(missing_ok=True)
+    world({"tier": tier, "scanned": T(when) - 60, "at": T(when) - 60, "until": None, "retry": [], "resumed": {},
+           "locks": {k: {"at": T(when) - 600, "until": u} for k, u in locks.items()}}, tier, [], [])
+    mp.agy_usage = lambda: {"week": (agy, None)}
+    for kind, reset in hits.items():
+        mp.note_worker_hit(kind, T(when) - 30, reset, T(when) - 20)
+    rc, c, st = at(when)
+    return tiers(), st, c
+OUT = T("12-31 09:00:00")
+got = ring("agy", {"claude": OUT}, {"antigravity": T("12-25 13:00:00")})
+check("bots on Antigravity, it refuses: Codex", got[0] == ["codex"], got)
+got = ring("codex", {"claude": OUT}, {"codex": None})
+check("bots on Codex, it refuses: Antigravity", got[0] == ["agy"], got)
+rc, c, st = at("12-25 13:30:00")
+check("and they stay there when Codex is back, it is lower on the ladder", tiers() == ["agy"], st)
+got = ring("fable", {}, {"codex": None})
+check("a refused Codex does not move a bot that isn't on it", got[0] == ["fable"] and not [x for x in got[2] if x[0] == "move"], got)
+fleet[0].update(agent="codex", launch={})
+rc, c, st = at("12-25 12:02:00")
+check("one bot put on Codex by hand is taken off it", tiers() == ["fable"], (tiers(), c))
+got = ring("codex", {"claude": T("12-25 15:00:00")}, {"codex": T("12-26 12:00:00"), "antigravity": T("12-25 14:00:00")})
+cards = [x for x in got[2] if x[0] == "push"]
+check("nothing usable: the bots stay, one card", got[0] == ["codex"] and len(cards) == 1 and mp.OUTAGE.exists(), got)
+check("it knows who is back first", mp.first_back(got[1], T("12-25 12:01:00")) == ("agy", T("12-25 14:00:00")))
+rc, c, st = at("12-25 12:30:00")
+check("no second card for the same outage", not [x for x in c if x[0] == "push"], c)
+rc, c, st = at("12-25 14:01:00")
+check("the first one is back: the bots move there by themselves", tiers() == ["agy"] and not mp.OUTAGE.exists(), (tiers(), c))
+check("a new outage later gets its own card", len([x for x in ring("codex", {"claude": OUT}, {"codex": None,
+      "antigravity": OUT}, "12-26 12:00:00")[2] if x[0] == "push"]) == 1)
+mp.OUTAGE.unlink()
+mp.WORKER_HITS.unlink()
+world({"tier": "opus", "scanned": T("12-25 12:00:00"), "locks": {}}, "opus", [], [])
+check("pick worker --not leaves a family out", pick("pick", "worker", "--not", "claude,agy") == (0, "codex - -"))
+
+# --- a finished worker that gets a follow-up must not start on a model that is out (2026-12-25 16:41)
+mp.RUNS = Path(tempfile.mkdtemp()) / "runs"
+with sqlite3.connect(mp.RUNS) as db:
+    db.execute("create table dispatch_contexts(assignee_orca_session_id, status, created_at)")
+    db.executemany("insert into dispatch_contexts values (?,?,?)", [
+        ("done", "completed", "2026-12-25"), ("busy", "completed", "2026-12-25"), ("busy", "dispatched", "2026-12-25"),
+        ("old", "completed", "2026-12-01"), ("agy", "completed", "2026-12-25")])
+with sqlite3.connect(mp.oa_mod().DB) as db:
+    for sid in ("done", "busy", "old", "agy"):
+        db.execute("insert into agent_session_records values (?,?)", (sid, json.dumps(
+            {"provider": "antigravity" if sid == "agy" else "claude", "options": {"model": mp.FABLE}})))
+sets = []
+def set_option(sid, key, value):
+    sets.append((sid, key, value))
+    with sqlite3.connect(mp.oa_mod().DB) as db:
+        db.execute("update agent_session_records set record_json=json_set(record_json,'$.options.model',?) where session_id=?",
+                   (value, sid))
+    return True
+real_set, mp.oa_mod().set_option = mp.oa_mod().set_option, set_option
+when = T("12-25 12:00:00")
+fable_out = {"locks": {"fable": {"at": when, "until": OUT}}, "scanned": when}
+known = mp.set_ended_workers(fable_out, when, {})
+check("Fable is out: only the finished Claude worker's chat is put on Opus", sets == [("done", "model", mp.OPUS)]
+      and known == {"done": mp.FABLE}, sets)
+check("once", mp.set_ended_workers(fable_out, when, known) == known and len(sets) == 1)
+check("Fable is back: so is the chat", mp.set_ended_workers({"locks": {}, "scanned": when}, when, known) == {}
+      and sets[1:] == [("done", "model", mp.FABLE)], sets)
+mp.oa_mod().set_option = real_set
 
 sys.exit(bool(failures))

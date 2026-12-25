@@ -329,9 +329,10 @@ Docker 或镜像不可用时使用 bubblewrap，临时家目录，网络隔离�
 
 起因：当天 12:20 两个开发 worker 撞到 Fable 上限。一个因为派工对话写了进度备注就被当成已恢复，另一个复用终端，根本没被发现。
 
-- `quota-recovery.timer`（每分钟）停掉以额度拒绝结尾的 worker，并用 `worker-start --retry-of` 重派。服务里没有调用终端，所以带 `--from orca_session_id:<派工对话>`，新 worker 照常向原来的对话汇报。2026-12-25 在 Orca 1.4.318 实测可用，升级后用下面的演练重新核对。
-- 状态文件：`~/.local/state/quota-recovery/state.json`（每一路的经过）、同目录 `early/`（`model-policy` 排队要提前换的）、`~/.orca/model-policy-workers.json`（worker 撞到的额度）。换机时带第一个即可。
-- 演练：先派一个标题以「演练」开头的一次性 worker，再跑 `bin/quota-recovery drill --dispatch <派工> --kind claude`，每跑一次相当于定时器的一轮；加 `--fail` 走失败路径，飞书卡默认只打印，`--send` 才真发。演练的状态写在 `…/quota-recovery/drill/`，不影响真实额度锁，也拒绝碰标题不带「演练」的任务。
+- `quota-recovery.timer`（每分钟）停掉以额度拒绝结尾的 worker，选好模型，让派工的对话用 `worker-start --retry-of` 重派。为什么要对话来做：Orca 只认对话自己的身份，服务带 `--from orca_session_id:<bot 对话>` 会被拒（`session_caller_chat_not_declarable`），不带 `--from` 也被拒（`no_active_sender_terminal`）。不要去仿造对话的身份。所以服务把写全的命令发给那个对话（`agentSession.send`），由它运行，服务再绑定登记、告诉新 worker 接手。只有派工的本身是 worker 时，服务才能带 `--from` 直接重派。
+- Orca 升级后重新核对三件事：发给对话的消息还能叫醒它；bot 对话派出的 worker 能接上（下面的演练）；`send --to dispatch:<已结束的派工>` 重开时用的是对话里设的模型（`model-policy` 靠它让已结束的 worker 不用锁着的模型重开）。如果以后 Orca 允许服务直接启动，程序会自动走直接启动，不用改。
+- 状态文件：`~/.local/state/quota-recovery/state.json`（每一路的经过）、同目录 `early/`（`model-policy` 排队要提前换的）、`~/.orca/model-policy-workers.json`（worker 和 bot 对话撞到的额度）、`~/.orca/model-policy-outage.json`（全部没额度时才有，防止重复发卡）。换机时带第一个即可。
+- 演练要用 **bot 对话** 派的 worker，用开发自己的对话派不算数（12-25 上线前就是这样漏掉的）：在 Assistant 开一个一次性对话，让它用 `worker-start` 派一个标题以「演练」开头的一次性 worker，再跑 `bin/quota-recovery drill --dispatch <派工> --kind claude`，每跑一次相当于定时器的一轮，`--kind` 还可以是 fable、antigravity、codex。2026-12-25 实测：叫醒对话 3 秒，新派工 12 秒，第一次工具调用 15 秒；加 `--fail` 走失败路径，飞书卡默认只打印，`--send` 才真发。演练的状态写在 `…/quota-recovery/drill/`，不影响真实额度锁，也拒绝碰标题不带「演练」的任务。
 - 复用对话时改模型用 Orca 内部接口 `agentSession.setOption`（`bin/orca-answer` 的 `set_option`），下一轮生效。Orca 升级后若失效，`worker-start` 会改为开新 worker。
 - `task-relay` 接力失败时，输出留在 `~/.local/state/task-relay/<名字>-last.err`。
 

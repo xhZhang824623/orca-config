@@ -20,7 +20,7 @@
 1. **接活**：理解需求或 Bug，读相关代码和文档，弄清影响面。
 2. **计划**：拆成任务，标出依赖；能并行的并行，会改同一批文件的不并行。
 3. **派发**：每个任务派一个 Orca worker，一个任务一个新工作区：
-   `/home/nealzhang/orca/projects/Orca环境搭建/bin/worker-start --environment local --worktree new-top-level --repo id:{{ORCA_REPO_ID}} --name <类型-简述> --agent <agent> --spec-file <任务说明>`（用这个包装脚本，不直接调 `orca orchestration worker-start`：它按 `config/agent-roles.yaml` 自动补 `--model`/`--effort`，不要自己加；它说 Antigravity 额度不够时，按提示改派 Codex）
+   `/home/nealzhang/orca/projects/Orca环境搭建/bin/worker-start --environment local --worktree new-top-level --repo id:{{ORCA_REPO_ID}} --name <类型-简述> --agent <agent> --spec-file <任务说明>`（用这个包装脚本，不直接调 `orca orchestration worker-start`：它按 `config/agent-roles.yaml` 自动补 `--model`/`--effort`，不要自己加；高风险加 `--risk high`，疑难 Bug 加 `--risk hard_bug`；某家没额度时它自己换能用的最好的并说明）
    任务说明要自包含：目标、改动范围、约束、按仓库哪个剧本交付、什么证据算完成。
 4. **把关**：核对每个 worker 的结果（diff、用例、CI，主人要求另一家审查时还有审查结论），不合格就打回或改派。
 5. **汇报**：每个节点给主人一行进展；完成时给结论、证据和 MR 链接。

@@ -9,6 +9,7 @@ import os
 import sqlite3
 import sys
 import tempfile
+import time
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -34,6 +35,8 @@ bot = dict(name="Assistant", folder="assistant", agent="codex", chatSessionId="h
 rec = dict(provider="antigravity", location=dict(executionHostId="local"),
            lease=dict(runtimeFence=7), lastTurn=dict(state="settled", outcome="failure", at=1000000))
 limit = dict(kind="usageLimitReached")
+q.mp.STATE, q.mp.WORKER_HITS, q.mp.EARLY, q.mp.OUTAGE = d / "policy", d / "hits", d / "early", d / "outage"
+q.mp.agy_usage = lambda *a, **k: {"week": (60, None)}
 with sqlite3.connect(q.oa.DB) as db:
     db.executescript("""CREATE TABLE agent_session_records(session_id, record_json);
     CREATE TABLE journal_items(session_id, epoch, item_id, turn_item_id, opener_item_id,
@@ -105,7 +108,7 @@ s = {}
 q.reconcile(1060, s, *snapshot)
 msg = q.oa.say.call_args
 check("one targeted handover to original chat with all three exact attempts and correct fence",
-      q.oa.say.call_count == 1 and msg.args[0] == "topic" and msg.kwargs["target"]["agent"] == "codex"
+      q.oa.say.call_count == 1 and msg.args[0] == "topic" and msg.kwargs["target"] == {"agent": "claude", "options": {"model": q.mp.FABLE, "effort": "high"}}
       and msg.kwargs["expected"] == 7 and all(k in msg.args[1] for k in ("old0", "old1", "old2", "--retry-of", "10 分钟")))
 args = q.oa.send_params("topic", "test", "op", {"agent": "codex"}, 7)
 check("target included in RPC fields and fingerprint", args["targetSelection"]["agent"] == "codex"
@@ -199,4 +202,77 @@ q.reconcile(1370, stuck, busy, dead, {})
 check("work that can't be delivered to a blocked chat: one card and one event",
       q.mp.push.call_count == 1 and "没交到它手上" in q.mp.push.call_args.args[0][-1]
       and [c.args[0] for c in q.mp.fp_mod().note_event.call_args_list] == ["resume-failed"])
+
+# --- a bot chat refused on Antigravity or Codex goes on at once on the best model usable (2026-12-25)
+real = time.time
+
+
+def refused_chat(provider, locks, reset=None, at=None, reuse=False):
+    """One run over a single bot chat whose last turn was refused `at`; returns (state, clock)."""
+    at = at or real()
+    if not reuse:
+        for f in (q.STATE, q.mp.WORKER_HITS, q.mp.OUTAGE):
+            f.unlink(missing_ok=True)
+        q.oa.say.reset_mock()
+        q.mp.push.reset_mock()
+    q.mp.STATE.write_text(json.dumps({"tier": "codex", "locks": locks, "scanned": at}))
+    r = dict(rec, provider=provider, lastTurn=dict(state="settled", outcome="failure", at=at * 1000))
+    f = dict(limit, usageLimit=dict(resetsAt=reset * 1000)) if reset else limit
+    with sqlite3.connect(q.oa.DB) as db:
+        db.execute("DELETE FROM journal_items WHERE session_id='chat'")
+        db.execute("DELETE FROM agent_session_records WHERE session_id='chat'")
+        db.execute("INSERT INTO agent_session_records VALUES ('chat',?)", (json.dumps(r),))
+        db.execute("INSERT INTO journal_items VALUES ('chat',1,'turn',NULL,'ask','turn',0,?,2,'{}',NULL,'completed')",
+                   (at * 1000,))
+        db.execute("INSERT INTO journal_items VALUES ('chat',1,'limit','turn',NULL,'status',0,NULL,3,?,NULL,NULL)",
+                   (json.dumps({"body": {"failure": f}}),))
+    return at
+
+
+def run_at(when):
+    q.time.time = lambda: when
+    try:
+        st = json.loads(q.STATE.read_text()) if q.STATE.exists() else {}
+        q.reconcile(when, st, *q.collect(when))
+        return json.loads(q.STATE.read_text())
+    finally:
+        q.time.time = real
+
+
+rows.clear()
+q.recover_workers = replaced
+q.oa.say.return_value = q.mp.push.return_value = True
+q.local = lambda *a: (dict(chats=[dict(id="chat")]) if a[:2] == ("bot", "chats") else
+                      dict(workers=[], page=dict(hasMore=False)))
+gone = {"claude": {"at": real() - 60, "until": real() + 9000}}
+at = refused_chat("codex", {})
+run_at(at + 30)
+check("a chat refused on Codex goes back to the top of the ladder, with its original message",
+      q.oa.say.call_args.kwargs["target"]["options"]["model"] == q.mp.FABLE and "ask" in q.oa.say.call_args.args[1])
+check("the refusal is remembered, so workers and bots skip Codex too", "codex" in q.mp.worker_hits(at + 60)
+      and "codex" not in q.mp.worker_hits(at + 3700))
+at = refused_chat("antigravity", gone, reset=real() + 1500)
+run_at(at + 30)
+check("refused on Antigravity while Claude is out: Codex", q.oa.say.call_args.kwargs["target"] == {"agent": "codex"}
+      and 1400 < q.mp.worker_hits(at + 60)["antigravity"]["reset"] - at < 1600)
+at = refused_chat("codex", gone)
+run_at(at + 30)
+check("refused on Codex while Claude is out: Antigravity",
+      q.oa.say.call_args.kwargs["target"] == {"agent": "antigravity", "options": {"model": "gemini-4-carbon",
+                                                                                 "effort": "high"}})
+at = refused_chat("codex", {"claude": {"at": real() - 60, "until": real() + 7200}}, reset=real() + 90000)
+q.mp.note_worker_hit("antigravity", at, at + 90000, at)
+run_at(at + 30)
+s = run_at(at + 90)
+check("nothing usable: the chat waits, one card names the first model back and when", not q.oa.say.called
+      and q.mp.push.call_count == 1 and "Claude Fable 5.2" in q.mp.push.call_args.args[0][-1]
+      and q.mp.hm(at + 7200) in q.mp.push.call_args.args[0][-1] and s["chat:chat:ask"]["phase"] == "waiting")
+run_at(at + 4000)
+check("still waiting after an hour, still one card", not q.oa.say.called and q.mp.push.call_count == 1)
+run_at(at + 7260)
+check("Claude is back: the chat goes on by itself", q.oa.say.call_count == 1
+      and q.oa.say.call_args.kwargs["target"]["agent"] == "claude")
+at = refused_chat("codex", {}, at=real() - 8000)
+run_at(real())
+check("an old refusal nobody was waiting on is left alone", not q.oa.say.called)
 sys.exit(bool(bad))

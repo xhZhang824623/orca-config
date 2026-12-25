@@ -166,7 +166,10 @@ class R:
 
 calls = []
 version.tool = lambda *a: calls.append(a) or R
+r = version.propose("rule", "会议纪要写结论", "这周纠正了 2 次")
+version.amend(r["id"], "会议纪要先写结论", "这周纠正了 3 次")
 r = version.propose("rule", "会议纪要先写结论", "这周纠正了 3 次")
+check("an amended proposal is still one proposal, with the final text", r["title"] == "会议纪要先写结论" and r["rev"] == 2)
 check("Friday card lists it", "会议纪要先写结论" in version.friday())
 check("not approved, not published", "没有批准过" in refused(version.publish))
 version.answer("1", "批 1")
@@ -178,6 +181,17 @@ version.friday()
 version.answer("all", "全批")
 version.evaluated(r["id"], "x.json")
 check("one version a week", "这周已经发过" in refused(version.publish))
+four = [version.propose("rule", f"规则{x}", "试") for x in "甲乙丙丁"]
+version.friday()
+version.answer("1", "批 1", refuse="3")
+def status():
+    with version.state.Store(version.W, "bot") as st:
+        return [st.get(p["id"])["status"] for p in four]
+check("only what Neal named is decided; the rest keeps waiting", status() == ["approved", "asked", "refused", "asked"], status())
+check("and is on the next card", "规则乙" in version.friday() and "规则丁" in version.friday())
+check("approved and refused at once is not accepted", "又批又不批" in refused(lambda: version.answer("1", "x", refuse="1")))
+version.answer("none", "都不批")
+check("「都不批」 refuses the rest", status() == ["approved", "refused", "refused", "refused"], status())
 check("an urgent fix may go", version.publish(urgent=True)[0] == "v2.5")
 check("rollback needs Neal's words", "原话" in refused(version.rollback, None, ""))
 check("rollback goes to the one before", version.rollback(None, "退回上个版本") == "v2.4" and ("partner-core", "rollback", "v2.4", "--yes") in calls)

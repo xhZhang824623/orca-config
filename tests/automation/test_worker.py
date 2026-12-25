@@ -42,7 +42,7 @@ with tempfile.TemporaryDirectory() as tmp:
     (home / "lib").symlink_to(BIN.parent / "lib")
     policy.write_text("""#!/bin/sh
 case "$1 $2" in
- "pick worker") echo "$BEST";; "pick antigravity") echo "$AGY";; "locked ") echo "$LOCKED";; status*) echo "antigravity: 3% left";;
+ "pick worker") [ -n "$BEST" ] || exit 3; echo "$BEST";; "pick antigravity") echo "$AGY";; "locked ") echo "$LOCKED";; status*) echo "antigravity: 3% left";;
 esac
 """)
     policy.chmod(0o700)
@@ -102,9 +102,46 @@ print(json.dumps({"ok": True, "result": {"ok": os.environ["SET"] == "yes", "valu
     code, cmd, rpc, _ = start("--terminal", "h2", agy="gemini-4-neon-xhigh")
     check("reused Antigravity chat: set to the policy model", cmd == "--terminal h2" and rpc ==
           ["agentSession.setOption model=gemini-4-neon", "agentSession.setOption effort=xhigh"], rpc)
-    check("Antigravity low: refused, new or reused", start("--terminal", "h2", agy="codex")[0] == 3
-          and start("--agent", "antigravity", agy="codex")[0] == 3
-          and start("--agent", "antigravity")[1] == "--agent antigravity --model gemini-4-carbon-high")
+    code, cmd, _, err = start("--agent", "antigravity", agy="codex")
+    check("Antigravity out: the best model left, with a warning about reviews", cmd == opus and "不算另一家审查" in err, err)
+    check("a reused Antigravity chat too, in its workspace", start("--terminal", "h2", agy="codex")[1]
+          == "--worktree folder:f " + opus and start("--agent", "antigravity")[1] == "--agent antigravity --model gemini-4-carbon-high")
+    check("Codex out: the best model left, new or reused", start("--agent", "codex", locked="codex")[1] == opus
+          and start("--terminal", "h4", locked="codex")[1] == "--worktree id:repo::/w4 " + opus)
+    code, cmd, _, err = start("--agent", "codex", locked="codex", best="")
+    check("nothing left: exit 3, nothing started", code == 3 and not cmd and "nothing can take over" in err, err)
+
+    # 2026-12-25: 「高风险和疑难 Bug 用 xhigh」; what Neal names for a task wins while it has quota
+    xhigh = "--agent claude --model claude-opus-5-6 --effort xhigh"
+    check("high risk and hard bugs: xhigh, and Orca never sees --risk", start("--agent", "claude", "--risk", "high")[1]
+          == xhigh and start("--agent", "claude", "--risk", "hard_bug")[1] == xhigh
+          and start("--agent", "claude", "--risk", "medium")[1] == opus)
+    check("an unknown risk is refused", start("--agent", "claude", "--risk", "hgih")[0] != 0)
+    check("an explicit effort beats the risk", start("--agent", "claude", "--risk", "high", "--effort", "max")[1]
+          == "--agent claude --model claude-opus-5-6 --effort max")
+    check("a named model out of quota: the best one left keeps the requested effort", start("--agent", "claude", "--model",
+          "claude-fable-5-2", "--effort", "xhigh")[1] == xhigh)
+    code, cmd, _, err = start("--agent", "claude", "--effort", "xhigh", locked="claude", best="codex - -")
+    check("an agent without that effort says so", cmd == "--agent codex" and "xhigh is not available" in err, err)
+    code, cmd, rpc, _ = start("--terminal", "h1", "--risk", "high")
+    check("a reused chat gets the effort too", cmd == "--terminal h1" and rpc[-1].endswith("effort=xhigh"), (cmd, rpc))
+    sys.path.insert(0, str(BIN.parent / "lib"))
+    import os
+    os.environ.update(HOME=tmp, PARTNER_STATE=str(home / "partner"))
+    from partnerlib import state
+    with state.Store("company", "ds") as st:
+        order = st.add("order", "权限改造", "doing", risk="high", require_cross=True, executor="claude", reviewer="agy")
+    (home / "spec.md").write_text(f"按工单 {order['id']} 做")
+    picks = home / "picks"
+    policy.write_text(policy.read_text().replace("#!/bin/sh", f'#!/bin/sh\necho "$*" >> {picks}', 1))
+    env, real_run = os.environ, subprocess.run
+    subprocess.run = lambda *a, env=None, **k: real_run(*a, env=dict(env, PARTNER_STATE=str(home / "partner")), **k)
+    check("the risk is read from the order named in the instructions", start("--agent", "claude", "--spec-file",
+          str(home / "spec.md"))[1] == f"--spec-file {home}/spec.md " + xhigh)
+    start("--agent", "antigravity", "--spec-file", str(home / "spec.md"), agy="codex")
+    check("a reviewer Neal asked for is never replaced by the author's family", "pick worker --not claude" in picks.read_text(),
+          picks.read_text())
+    subprocess.run = real_run
     check("reused Codex chat or unknown terminal: unchanged", start("--terminal", "h4")[1] == "--terminal h4"
           and start("--terminal", "nobody")[1] == "--terminal nobody")
 

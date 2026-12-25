@@ -154,6 +154,37 @@ def guard(task, dispatch=None, version=None, workspace=None, claim=False, fault=
         return True
 
 
+def open_orders(task=None, text=""):
+    """Open work orders this Task belongs to, or whose number (or-…) stands in `text`, the worker's instructions.
+    Without either: every open order."""
+    for world in sorted(state.WORLDS):
+        if not (state.root() / (world + ".db")).exists():
+            continue
+        with state.Store(world, ACTOR) as s:
+            for o in s.find("order"):
+                if o["status"] not in ("superseded", "closed", "cancelled") and (
+                        not task and not text or task and task in json.dumps(o, ensure_ascii=False)
+                        or text and o["id"] in text):
+                    yield o
+
+
+def other_side(task=None, text="", asked=None):
+    """Families ("claude", "agy", "codex") that may not take this work: Neal asked for a review by another family, and
+    they are the other side of it. `asked`: the family wanted for a worker whose Task does not exist yet."""
+    barred = set()
+    for o in open_orders(task, text):
+        if not o.get("require_cross"):
+            continue
+        if task and task in json.dumps(o, ensure_ascii=False):
+            author = ((o.get("same") or {}).get("author") or {}).get("task")
+            barred.add(o.get("reviewer") if task == author else o.get("executor"))
+        elif task or text:
+            barred |= {o.get("executor"), o.get("reviewer")} - {asked}
+        elif asked != o.get("executor"):         # maybe a reviewer for this order: keep it off the author's family
+            barred.add(o.get("executor"))
+    return barred - {None}
+
+
 def takeover(task, evidence):
     """quota-recovery takes the execution right of an interrupted task before it starts the replacement, so the
     coordinator cannot start a second one. False: not registered here, nothing to hold. Refused: stopped, finished,
