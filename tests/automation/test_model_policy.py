@@ -40,6 +40,9 @@ def update(method, params):
     if MOVE_FAIL[0]!="unchanged":
         b.update(params["updates"])
 mp.orca_rpc=update
+mp.WORKER_HITS=Path(tempfile.mkdtemp())/"hits.json"; mp.EARLY=mp.WORKER_HITS.parent/"early"   # never the real ones
+real_queue_early=mp.queue_early; EARLY_ASKED=[]
+mp.queue_early=lambda kinds,n: EARLY_ASKED.append(sorted(kinds)) or 0
 mp.fp_mod().quiet_now=lambda n, *_: False
 mp.push=lambda args:calls.append(("push",args[args.index("--title")+1])) or True
 real_agy_usage=mp.agy_usage
@@ -460,5 +463,69 @@ check("Opus tier is 5.6; a bot left on 5.5 is Opus too",
 moved,failed,_=mp.move("agy","test",False)
 check("a bot left on Opus 5.5 still moves to AGY", set(moved)=={"Legacy","New"} and not failed
       and {mp.tier_of(b) for b in fleet}=={"agy"}, (moved, failed))
+
+# 2026-12-25: workers. A lock that starts asks quota-recovery to move the workers on it; `pick` never names a model
+# that is out of quota; a limit that hits a worker first locks the bots' quota as well.
+class P:
+    def __init__(self, result): self.returncode=0; self.stderr=""; self.stdout=json.dumps({"ok":True,"result":result})
+def row(name, model, provider="claude", outcome="in_progress", host="local"):
+    return {"dispatchId":name,"projection":{"host":{"kind":host},"outcome":outcome,"provider":{"id":provider,"model":model}}}
+def pick(*args, when="12-25 12:00:00"):
+    out=io.StringIO()
+    with patch.object(time,"time",return_value=T(when)), patch.object(sys,"argv",["model-policy",*args]), \
+            contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+        rc=mp.main()
+    return rc, out.getvalue().strip()
+import contextlib, io
+NEXT=T("12-31 09:00:00")
+FREE={"tier":"fable","locks":{},"scanned":T("12-25 11:58:00")}
+world(FREE, "fable", [[T("12-25 11:50:00"),50,NEXT]], [[T("12-25 11:50:00"),90,NEXT]])
+check("nothing locked: pick gives Fable", pick("pick")==(0,"claude-fable-5-2 high") and pick("pick","worker")==(0,"claude claude-fable-5-2 high")
+      and pick("locked")==(0,""))
+EARLY_ASKED.clear()
+at("12-25 12:00:00"); check("no lock, nothing to move", not EARLY_ASKED)
+readings([[T("12-25 11:50:00"),50,NEXT]], [[T("12-25 11:50:00"),90,NEXT],[T("12-25 12:01:00"),95,NEXT]])
+rc,c,st=at("12-25 12:02:00")
+check("Fable reaches 95%: the workers on it are queued in the same run", EARLY_ASKED==[["fable"]] and "fable" in st["locks"], EARLY_ASKED)
+check("pick follows at once: Opus", pick("pick",when="12-25 12:03:00")==(0,"claude-opus-5-6 high") and pick("locked",when="12-25 12:03:00")==(0,"fable"))
+at("12-25 12:04:00"); check("only when the lock starts, not on every run", len(EARLY_ASKED)==1)
+def no_list(kinds, n): EARLY_ASKED.append("down"); raise ValueError("Orca is not running")
+world(FREE, "fable", [[T("12-25 11:50:00"),50,NEXT]], [[T("12-25 12:01:00"),96,NEXT]]); EARLY_ASKED.clear()
+good_queue, mp.queue_early = mp.queue_early, no_list
+rc,c,st=at("12-25 12:02:00"); mp.queue_early=good_queue
+rc,c,st2=at("12-25 12:04:00")
+check("Orca can't list the workers: asked again on the next run", st["workers_pending"]==["fable"]
+      and EARLY_ASKED==["down",["fable"]] and "workers_pending" not in st2, (st, EARLY_ASKED))
+pages=[{"workers":[row("w1",mp.FABLE),row("w2",mp.OPUS),row("w3","gemini-4-carbon","antigravity")],"page":{"hasMore":True,"nextCursor":"n"}},
+       {"workers":[row("w4",mp.FABLE),row("w5",mp.FABLE,host="ssh"),row("w6",mp.FABLE,outcome="succeeded")],"page":{"hasMore":False}}]
+todo=list(pages); mp.subprocess.run=lambda cmd,**k: P(todo.pop(0))
+check("queued: running local workers on the locked model, across pages", real_queue_early({"fable"},1.0)==2
+      and sorted(f.name for f in mp.EARLY.iterdir())==["w1.json","w4.json"])
+todo=list(pages)
+check("the whole Claude quota: Opus workers too", real_queue_early({"claude"},1.0)==3)
+mp.subprocess.run=run
+
+world(FREE, "fable", [[T("12-25 11:50:00"),50,NEXT]], [[T("12-25 11:50:00"),90,NEXT]]); EARLY_ASKED.clear()
+mp.note_worker_hit("fable", T("12-25 12:00:10"), NEXT, T("12-25 12:01:00"))
+check("a worker was refused: pick avoids Fable before the next apply", pick("pick",when="12-25 12:01:10")==(0,"claude-opus-5-6 high"))
+rc,c,st=at("12-25 12:02:00")
+check("the next apply locks Fable and moves the bots too", tiers()==["opus"] and st["locks"]["fable"]["until"]==NEXT
+      and EARLY_ASKED==[["fable"]] and st["retry"]==[], st)
+readings([[T("12-25 11:50:00"),50,NEXT]], [[T("12-25 12:30:00"),3,NEXT]])
+rc,c,st=at("12-25 12:32:00")
+check("quota back early: the old refusal does not lock again", tiers()==["fable"] and not st["locks"]
+      and pick("pick",when="12-25 12:33:00")==(0,"claude-fable-5-2 high"), st)
+mp.WORKER_HITS.unlink()
+world(dict(FREE,locks={"claude":{"at":T("12-25 11:00:00"),"until":NEXT}},tier="agy"), "agy", [], [])
+check("Claude gone: pick refuses, pick worker gives Antigravity", pick("pick")[0]==3 and pick("pick","worker")==(0,"antigravity gemini-4-carbon-high -"))
+mp.agy_usage=lambda:{"week":(3, None)}
+check("Antigravity gone too: Codex on its default", pick("pick","worker")==(0,"codex - -"))
+mp.note_worker_hit("antigravity", T("12-25 11:59:00"), None, T("12-25 11:59:30")); mp.agy_usage=lambda:{"week":(60, None)}
+check("Antigravity refused a worker a minute ago: not picked, whatever its reading says", pick("pick","antigravity")==(0,"codex"))
+check("a refusal without a reset time counts for an hour", pick("pick","antigravity",when="12-25 13:00:00")==(0,"gemini-4-carbon-high"))
+mp.WORKER_HITS.unlink()
+check("limit_kind reads the text, then Orca's scope", [mp.limit_kind("claude","You've hit your Fable limit · resets 9am"),
+      mp.limit_kind("claude","You've hit your limit · resets 9pm"), mp.limit_kind("claude",None,["fableWeekly"]),
+      mp.limit_kind("codex","x")]==["fable","claude","fable","codex"])
 
 sys.exit(bool(failures))

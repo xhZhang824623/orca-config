@@ -166,6 +166,22 @@ def send_params(session, text, op, target=None, expected=None):
             **fields}
 
 
+def set_option(session, key, value):
+    """Change one option ("model", "effort") of an existing chat, as Orca's own model menu does; it counts from the
+    chat's next turn and the conversation is kept. True only when Orca answers with the new value."""
+    fields = {"key": key, "value": value}
+    envelope = {"sessionId": session, "clientOperationId": new_op(), "expectedRuntimeFence": fence(session),
+                "payloadFingerprint": hashlib.sha256(canonical(
+                    {"method": "agentSession.setOption", "sessionId": session, "fields": fields}).encode()).hexdigest()}
+    try:
+        r = subprocess.run([str(HERE / "orca-rpc"), "agentSession.setOption",
+                            json.dumps({"envelope": envelope, **fields})], capture_output=True, text=True, timeout=30)
+        reply = json.loads(r.stdout)["result"] if r.returncode == 0 else {}
+        return reply.get("ok") is True and reply["value"]["options"].get(key) == value
+    except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
 def say(session, text, op=None, *, target=None, expected=None, still_valid=None):
     """Put one message in an Orca chat; it wakes the chat. True = Orca took it, False = refused, None = unknown.
     Works from a systemd service: `orca orchestration send` does not (it needs a calling terminal, and its status

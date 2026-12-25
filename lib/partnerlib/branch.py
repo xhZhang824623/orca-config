@@ -5,6 +5,8 @@ import json
 from . import state
 from .change import allowed, require
 
+ACTOR = "quota-recovery"
+
 
 def row(s, task):
     rows = s.find("branch", task=task)
@@ -44,6 +46,16 @@ def stopped(s, b):
     return b["status"] in ("stopping", "stopped", "done") or (
         b.get("job") and s.get(b["job"])["status"] != "doing"
     )
+
+
+def clear_fault(s, b):
+    """A new execution (bound) or a finished task ends the interruption. A progress note never does: on 2026-12-25
+    a coordinator's note two minutes after a Fable limit closed the fault while the worker stood still."""
+    if b.get("fault"):
+        seconds = state.now() - b["fault"]
+        s.log("recovery_result", task=b["task"], fault=b["fault"], cause=b.get("cause", "quota"), seconds=seconds,
+              late=seconds > 600)
+    return dict(fault=None, cause=None)
 
 
 def update(s, b, op, version, note, dispatch=None):
@@ -87,31 +99,22 @@ def update(s, b, op, version, note, dispatch=None):
             "请核实新派工",
         )
         require(not b.get("dispatch") or b.get("claim"), "尚未取得执行权")
-        return s.update(b, op, status="running", dispatch=dispatch, release=None, claim=None, started=t)
+        return s.update(b, op, status="running", dispatch=dispatch, release=None, claim=None, started=t,
+                        **clear_fault(s, b))
     require(b["status"] not in ("starting", "ready"), "先绑定已开始的派工")
     require(not b.get("dispatch") or dispatch == b["dispatch"], "派工已更新")
     require(
         len(note.strip()) >= 6 and note.strip() not in ("进程运行中", "已收到接手请求"),
         "写明实际产物及核对结果",
     )
-    if b.get("fault"):
-        s.log(
-            "recovery_result",
-            task=b["task"],
-            fault=b["fault"],
-            cause=b["cause"],
-            seconds=t - b["fault"],
-            late=t - b["fault"] > 600,
-        )
     return s.update(
         b,
         op,
         status="done" if op == "done" else "running",
         proof=note,
         last=t,
-        fault=None,
-        cause=None,
         stalled=None,
+        **(clear_fault(s, b) if op == "done" else {}),
     )
 
 
@@ -149,6 +152,38 @@ def guard(task, dispatch=None, version=None, workspace=None, claim=False, fault=
                 require(dispatch == b["dispatch"] and b["status"] == "ready", "旧执行未确认停止")
             s.update(b, "claim", status="starting", claim=state.now())
         return True
+
+
+def takeover(task, evidence):
+    """quota-recovery takes the execution right of an interrupted task before it starts the replacement, so the
+    coordinator cannot start a second one. False: not registered here, nothing to hold. Refused: stopped, finished,
+    or someone is starting it right now."""
+    hit = lookup(task)
+    if not hit:
+        return False
+    with state.Store(hit[0], ACTOR) as s:
+        b = row(s, task)
+        require(not stopped(s, b), "任务已停或已完成")
+        require(not b.get("claim") or b.get("claimed_by") == ACTOR, "执行权已被取走，先核实上次启动")
+        s.update(b, "takeover", status="starting", release=evidence, claim=state.now(), claimed_by=ACTOR)
+    return True
+
+
+def handed(task, dispatch, note):
+    """After takeover(): bind the replacement, or (dispatch=None) give the right back for a normal worker-start."""
+    hit = lookup(task)
+    if not hit:
+        return
+    with state.Store(hit[0], ACTOR) as s:
+        b = row(s, task)
+        if b.get("claimed_by") != ACTOR:
+            return
+        if dispatch:
+            s.update(b, "bound", status="running" if b["status"] == "starting" else b["status"], dispatch=dispatch,
+                     release=None, claim=None, claimed_by=None, started=state.now(), note=note, **clear_fault(s, b))
+        else:
+            s.update(b, "not_dispatched", status="ready" if b["status"] == "starting" else b["status"], claim=None,
+                     claimed_by=None, note=note)
 
 
 def stats():

@@ -89,6 +89,7 @@ managers:
   to_opus_when: Fable 周额度 ≥ 95%，或照趋势 15 分钟内到 100%，或 bot 被拒「hit your Fable limit」
   to_agy_when: Claude 总周额度 ≥ 95%，或照趋势 15 分钟内到 100%，或 bot 被拒「hit your limit」（非 Fable）
   to_codex_when: 该换 AGY 但 Gemini 剩余 < 5%
+  workers: 撞额度的 worker 由 bin/quota-recovery 自动换模型重派；额度上锁时还在用它的 worker 提前换（主人 2026-12-25）
   back_to_fable: 额度重置时刻（读数或拒绝消息里的 resets 时间），所有 bot 一律切回 claude + Fable
   interrupted_message: 在该 bot 与主人的私聊发卡片「这条消息被额度打断了」，请主人重发；不自动重做
   never: [claude-sonnet-*, claude-haiku-*]

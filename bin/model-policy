@@ -36,16 +36,24 @@ Each run (model-policy.timer, every 2 minutes):
      and tells Neal on Feishu.
 Only tier changes touch bots: a model Neal picks by hand in between stays until the next change.
 
+Workers (Neal 2026-12-25: 「不让模型用量阻挡开发任务，任何时候都用当前能用的最好的模型」): when a lock starts, every worker
+still running on that quota is queued for quota-recovery, which moves it at a safe point (between two tool calls)
+before it hits the limit. A limit that hits a worker first comes back here from quota-recovery and starts the lock.
+
 Usage:
   model-policy apply [--dry-run]  # the timer
   model-policy status
   model-policy pick               # Claude model for a Claude worker, e.g. "claude-fable-5-2 high" (worker-start)
+                                  # never a model that is out of quota; exit 3 when no Claude model is left
+  model-policy pick worker        # best model any agent can start on now: "<agent> <model|-> <effort|->"
   model-policy pick antigravity   # "gemini-4-carbon-high" / "gemini-4-neon-xhigh" / "codex" (worker-start)
+  model-policy locked             # Claude quotas nobody should start on now: "", "fable", "claude" or both
 """
 import hashlib
 import importlib.machinery
 import importlib.util
 import json
+import os
 import re
 import shutil
 import sqlite3
@@ -61,6 +69,12 @@ PROFILE_STATE = Path.home() / ".config/orca/profiles/local-default/profile-state
 CLAUDE_LOGS = Path.home() / ".claude/projects"
 STATE = Path.home() / ".orca/model-policy.json"
 AGY_CACHE = Path.home() / ".orca/model-policy-agy.json"
+# limits that hit a worker (quota-recovery writes them): the newest per kind
+WORKER_HITS = Path.home() / ".orca/model-policy-workers.json"
+# one file per worker to move before it hits a limit; quota-recovery reads and removes them
+EARLY = Path(os.getenv("XDG_STATE_HOME", Path.home() / ".local/state")) / "quota-recovery/early"
+SHIM = Path.home() / ".config/orca/linux-orca-cli-shim/orca"
+HIT_UNKNOWN = 3600                         # a worker's limit without a reset time counts this long
 # by full path: the systemd unit's PATH has no ~/.local/bin, and without a reading AGY looked plentiful
 # (2026-12-19 night: bots sat on AGY with 1% Gemini weekly left)
 AGY_BIN = shutil.which("agy") or str(Path.home() / ".local/bin/agy")
@@ -227,7 +241,11 @@ def agy_usage(fresh=False, *, strict=False):
 
 
 def pick_agy():
-    return agy_choice(agy_usage(), time.time())
+    now = time.time()
+    hit = worker_hits(now).get("antigravity")
+    if hit:
+        return "codex", f"a worker was refused at {hm(hit['at'])} (resets {hm(hit['reset'])}): give the job to Codex"
+    return agy_choice(agy_usage(), now)
 
 
 def agy_choice(u, now):
@@ -264,6 +282,90 @@ def parse_reset(text, now):
         if t > now - 86400:
             return t
     return None
+
+
+def limit_kind(provider, text, scopes=()):
+    """Which quota a refusal is about: "fable", "claude" (every Claude model), "antigravity" or "codex"."""
+    if provider != "claude":
+        return provider
+    m = LIMIT_RE.search(text or "")
+    return "fable" if (m and (m.group(1) or "").lower() == "fable") or "fableWeekly" in scopes else "claude"
+
+
+def worker_hits(now):
+    """{kind: {"at", "reset", "noted"}} for limits that hit a worker and are not over yet."""
+    try:
+        saved = json.loads(WORKER_HITS.read_text())
+        return {k: h for k, h in saved.items() if now < (h["reset"] or h["at"] + HIT_UNKNOWN)}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {}
+
+
+def note_worker_hit(kind, at, reset, now):
+    """A worker was refused: `pick` skips that quota from now on, and the next `apply` locks it for the bots too."""
+    hits = worker_hits(now)
+    old = hits.get(kind)
+    if old and old["at"] >= at:
+        return
+    hits[kind] = {"at": at, "reset": reset, "noted": now}
+    WORKER_HITS.parent.mkdir(parents=True, exist_ok=True)
+    tmp = WORKER_HITS.with_suffix(".tmp")
+    tmp.write_text(json.dumps(hits, indent=1))
+    tmp.replace(WORKER_HITS)
+
+
+def out_of_quota(state, now):
+    """The Claude quotas ("claude", "fable") nobody should start on now. A worker's refusal counts by itself only
+    until the next `apply` has turned it into a lock; after that the lock's own rules say when the quota is back."""
+    out = {k for k, lock in saved_locks(state, now).items() if not lock["until"] or now < lock["until"]}
+    out |= {k for k, h in worker_hits(now).items() if k in LOCKS and h["noted"] > (state.get("scanned") or 0)}
+    return out
+
+
+def spent(model, out):
+    """Is this Claude model on a quota in `out`?"""
+    return "claude" in out or ("fable" in out and "fable" in (model or "").lower())
+
+
+def ladder(state, now):
+    """(agent, model, effort) a new worker can start on now, best first: Fable, Opus, Antigravity, Codex.
+    A generator: Antigravity's usage is read only when no Claude model was good enough for the caller."""
+    out = out_of_quota(state, now)
+    for model in (FABLE, OPUS):
+        if not spent(model, out):
+            yield "claude", model, EFFORT
+    agy = pick_agy()[0]
+    if agy != "codex":
+        yield "antigravity", agy, None
+    if "codex" not in worker_hits(now):
+        yield "codex", None, None
+
+
+def queue_early(kinds, now):
+    """A quota just ran low: ask quota-recovery to move the workers still running on it, at a safe point, before
+    they hit the limit. Raises when Orca can't list the workers; the caller tries again on the next run."""
+    cursor, n = [], 0
+    while True:
+        r = subprocess.run([str(SHIM), "orchestration", "worker-list", "--full", "--terminal-state", "active", *cursor,
+                            "--environment", "local", "--json"], capture_output=True, text=True, timeout=30)
+        page = json.loads(r.stdout)["result"]
+        for row in page["workers"]:
+            p = row["projection"]
+            provider = p.get("provider") or {}
+            if (p["host"]["kind"] != "local" or p["outcome"] != "in_progress" or provider.get("id") != "claude"
+                    or not spent(provider.get("model"), kinds)):
+                continue
+            n += 1
+            if DRY_RUN:
+                print(f"[dry-run] would move worker {row['dispatchId']} off {provider.get('model')}")
+                continue
+            EARLY.mkdir(parents=True, exist_ok=True)
+            tmp = EARLY / (row["dispatchId"] + ".tmp")
+            tmp.write_text(json.dumps({"dispatch": row["dispatchId"], "at": now, "kinds": sorted(kinds)}))
+            tmp.replace(tmp.with_suffix(".json"))
+        if not page["page"]["hasMore"]:
+            return n
+        cursor = ["--cursor", page["page"]["nextCursor"]]
 
 
 def iso(ts):
@@ -758,8 +860,23 @@ def main():
     if cmd == "pick" and len(sys.argv) > 2 and sys.argv[2] in ("antigravity", "agy"):
         print(pick_agy()[0])
         return 0
+    if cmd == "pick" and sys.argv[2:3] == ["worker"]:
+        best = next(ladder(state, now), None)
+        if not best:
+            print("every model is out of quota", file=sys.stderr)
+            return 3
+        print(*(x or "-" for x in best))
+        return 0
     if cmd == "pick":
-        print(FABLE if tier == "fable" else OPUS, EFFORT)
+        out = out_of_quota(state, now)
+        best = next((m for m in (FABLE, OPUS) if not spent(m, out)), None)
+        if not best:
+            print("every Claude model is out of quota; use `model-policy pick worker`", file=sys.stderr)
+            return 3
+        print(best, EFFORT)
+        return 0
+    if cmd == "locked":
+        print(*sorted(out_of_quota(state, now)))
         return 0
     if cmd == "status":
         print(f"tier: {tier} ({state.get('why', '')}); back to Fable at {hm(state.get('until'))}")
@@ -788,6 +905,8 @@ def main():
     # Old queues did not store their target. Recover the refusal signal once when upgrading.
     signals = hits + [h for h in retry if not h.get("target") and not h.get("pending")
                       and (not h.get("reset") or now < h["reset"])]
+    signals += [{"kind": k, **h} for k, h in worker_hits(now).items() if k in LOCKS and h["noted"] > since]
+    signals.sort(key=lambda h: h["at"])
     fable_hit = [h for h in signals if h["kind"] == "fable"]
     claude_hit = [h for h in signals if h["kind"] == "claude"]
 
@@ -803,6 +922,14 @@ def main():
                 live = claude_live(refresh=True) or live
     d = decide(state, fable, week, fable_hit, claude_hit, now, live)
     locks, why, reason, until = d["locks"], d["why"], d["reason"], d["until"]
+    # A lock that starts now: workers still on that quota move too, before they hit the limit.
+    moving = (set(state.get("workers_pending") or []) | (set(locks) - set(saved_locks(state, now)))) & set(locks)
+    if moving:
+        try:
+            print(f"{queue_early(moving, now)} worker(s) to move off {', '.join(sorted(moving))}")
+            moving = set()
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as e:
+            print(f"worker list unavailable ({type(e).__name__}); next run", file=sys.stderr)
     agy = None
     if "claude" in locks:
         agy = agy_usage()
@@ -832,6 +959,8 @@ def main():
           "resumed": {k: v for k, v in (state.get("resumed") or {}).items() if now - v < 7 * 86400}}
     if refreshed:
         st["refreshed"] = refreshed
+    if moving:
+        st["workers_pending"] = sorted(moving)
     if failed:
         st["move_target"] = want
     actual = {b["folder"]: (b["name"], tier_of(b)) for b in bots()} if retry or hits else {}

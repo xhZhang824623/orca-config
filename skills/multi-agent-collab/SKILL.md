@@ -34,7 +34,7 @@ description: 项目开发经理的多 Agent 协作剧本：按风险等级定协
 
 - `pick: one` 取第一个可用；`pick: all` 全派；`pick: rotate` 在候选里轮换——查成绩记录里该角色上一次用的是谁，这次换另一个。
 - **派 worker 一律用 `/home/nealzhang/orca/projects/Orca环境搭建/bin/worker-start`**（参数和 `orca orchestration worker-start` 完全一样），它按角色分配表自动补模型，不要自己加 `--model`/`--effort`：
-  - `--agent claude`：补上 `model-policy pick` 的结果（Fable 5.2 high；Fable 周额度用到 98% 时是 Opus 5.6 high）。用 Fable 启动失败（额度、限流）就加 `--model claude-opus-5-6 --effort high` 重派（显式写的 `--model` 会原样保留）。
+  - `--agent claude`：补上当前能用的最好模型（Fable 5.2 high；Fable 锁着时是 Opus 5.6 high；Claude 全锁时改派 Antigravity 或 Codex，并在输出里说明）。显式写的 `--model` 有额度才保留。跑到一半撞额度的由 `quota-recovery` 自动换模型接上并通知你，不要自己再派。
   - `--agent codex`：不加，用 Codex 自己的默认。
   - `--agent antigravity`：补上 `model-policy pick antigravity` 的结果（Gemini 剩余 ≥20% 是 `gemini-4-carbon-high`，5–20% 是 `gemini-4-neon-xhigh`）。剩不到 5% 时脚本拒绝启动（退出码 3）：轮换类角色（审查、对抗）这次给 Codex；主人要了两家审查的高风险需要两个不同家族审查者时，不能用 Codex 顶两份，等 Gemini 额度重置或出决策卡问 Neal；赛马就少一路。用 Carbon 启动失败就加 `--model gemini-4-neon-xhigh` 重派一次。Antigravity 永远不用 Claude 模型。
 - 逐条检查 `constraints`：派了审查者时，作者 ≠ 审查者（agent 和模型家族都不能相同）；主人要了两家审查的高风险，至少 2 个不同家族的审查者；trial 不担任 author/fixer/shipper。

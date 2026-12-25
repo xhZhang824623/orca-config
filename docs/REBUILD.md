@@ -325,6 +325,16 @@ Docker 或镜像不可用时使用 bubblewrap，临时家目录，网络隔离�
 
 - 2026-12-25：Opus 档从 Opus 5.5 换成 Opus 5.6（`claude-opus-5-6`，effort 仍是 high；Neal 当天选「都换」）。改在 `bin/model-policy` 的 `OPUS` 常量和 `config/agent-roles.yaml` v7，Fable 5.2 仍排第一，门槛不变。还在 5.5 上的 bot 仍算 Opus 档（`OPUS_IDS`），下次换档才换到 5.6；正在跑的 worker 不打断。重建后在 Opus 档 `bin/model-policy pick` 应输出 `claude-opus-5-6 high`。Codex 不走本策略，默认模型在 `~/.codex/config.toml`（当天核对为 gpt-6.3-astra · xhigh），换机时核对。
 
+## worker 撞额度自动换模型（2026-12-25）
+
+起因：当天 12:20 两个开发 worker 撞到 Fable 上限。一个因为派工对话写了进度备注就被当成已恢复，另一个复用终端，根本没被发现。
+
+- `quota-recovery.timer`（每分钟）停掉以额度拒绝结尾的 worker，并用 `worker-start --retry-of` 重派。服务里没有调用终端，所以带 `--from orca_session_id:<派工对话>`，新 worker 照常向原来的对话汇报。2026-12-25 在 Orca 1.4.318 实测可用，升级后用下面的演练重新核对。
+- 状态文件：`~/.local/state/quota-recovery/state.json`（每一路的经过）、同目录 `early/`（`model-policy` 排队要提前换的）、`~/.orca/model-policy-workers.json`（worker 撞到的额度）。换机时带第一个即可。
+- 演练：先派一个标题以「演练」开头的一次性 worker，再跑 `bin/quota-recovery drill --dispatch <派工> --kind claude`，每跑一次相当于定时器的一轮；加 `--fail` 走失败路径，飞书卡默认只打印，`--send` 才真发。演练的状态写在 `…/quota-recovery/drill/`，不影响真实额度锁，也拒绝碰标题不带「演练」的任务。
+- 复用对话时改模型用 Orca 内部接口 `agentSession.setOption`（`bin/orca-answer` 的 `set_option`），下一轮生效。Orca 升级后若失效，`worker-start` 会改为开新 worker。
+- `task-relay` 接力失败时，输出留在 `~/.local/state/task-relay/<名字>-last.err`。
+
 ## 中断接手和七个助手的共同规则
 
 在新环境用 `bin/quota-recovery scan` 只读核对原话题、工作区和派工关系。先确认原助手的运行时支持带目标模型的消息，备份 SOUL，执行 `bin/partner-rules apply --dry-run` 核对差异。按批准的版本发布共同规则并检查 `bin/partner-rules check`。

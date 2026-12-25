@@ -17,7 +17,8 @@ Usage:
 Rules for the agents: append to the journal at least every --stale minutes while working; the brief must say
 what may and may not be done (Codex runs with workspace-write in --cwd plus the --add-dir folders, no network
 sends unless the brief allows them). A relay round appends '### … (Codex, HH:MM)' to the journal. While a round
-runs, STATE/NAME.relaying exists: an agent coming back checks it before touching the work.
+runs, STATE/NAME.relaying exists: an agent coming back checks it before touching the work. The output of the last
+failed round stays in STATE/NAME-last.err.
 """
 import contextlib
 import fcntl
@@ -122,6 +123,16 @@ def registration_lock():
         yield
 
 
+def keep_error(name, head, output):
+    """The last failed round's output (its last 200 KB), readable by Neal only: it can quote the task's files."""
+    path = STATE / f"{name}-last.err"
+    try:
+        path.touch(mode=0o600, exist_ok=True)
+        path.write_text(head + output[-200_000:])
+    except OSError as e:
+        print(f"{path}: {e}", file=sys.stderr)
+
+
 def check(dry):
     start = time.time()
     for f, _ in tasks():
@@ -192,18 +203,24 @@ def check(dry):
         with open(t["journal"], "a") as j:
             j.write(f"\n{stamp} task-relay: quiet for {int(age // 60)} min, Codex takes one round "
                     f"(marker {marker}; at most {int(timeout // 60)} min)\n")
+        output = ""
         try:
-            r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+            r = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=timeout)
             result = f"exit {r.returncode}"
-        except subprocess.TimeoutExpired:
+            output = f"--- stderr\n{r.stderr}\n--- stdout\n{r.stdout}"
+        except subprocess.TimeoutExpired as e:
             result = "timed out"
-        except OSError:
-            result = "could not start"
+            err, out = (x.decode(errors="replace") if isinstance(x, bytes) else x or "" for x in (e.stderr, e.stdout))
+            output = f"--- stderr\n{err}\n--- stdout\n{out}"
+        except OSError as e:
+            result, output = "could not start", str(e)
         finally:
             marker.unlink(missing_ok=True)
         with open(t["journal"], "a") as j:
             j.write(f"{time.strftime('%H:%M')} task-relay: Codex round finished ({result})\n")
         success = result == "exit 0"
+        if not success:                                # what the agent said: the only way to learn why it failed
+            keep_error(name, f"{time.strftime('%Y-%m-%d %H:%M')} {result}\n", output)
         try:
             with (Path.home() / ".local/state/partner-events.jsonl").open("a") as ev:
                 ev.write(json.dumps({"at": time.time(), "bot": name,

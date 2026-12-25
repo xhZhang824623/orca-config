@@ -1,7 +1,7 @@
 # Agent 模型使用与调度策略
 
 > 唯一来源是 `config/agent-roles.yaml`（当前 v7）。本文是它的说明版；两者不一致时以 yaml 为准，改了 yaml 要同步本文。
-> 最后更新：2026-12-25（Opus 档换成 Opus 5.6）
+> 最后更新：2026-12-25（Opus 档换成 Opus 5.6；worker 撞额度自动换模型接上）
 
 ## 一句话
 
@@ -12,7 +12,7 @@
 | Agent | 干什么 | 默认模型 | 额度紧张时 | 额度来源 | 谁来切 |
 |---|---|---|---|---|---|
 | **bot 本身**（7 个） | 开发经理、前台、各助理 | Claude Fable 5.2 · high | Opus 5.6 → AGY（Gemini 4 Carbon）→ Codex，见下 | Fable 周额度、Claude 总周额度、`agy usage`、bot 聊天记录里的拒绝 | `model-policy apply`，systemd 定时器每 2 分钟 |
-| **Claude worker** | 写代码、修复、发布、出方案、赛马 | Fable 5.2 · high | Opus 5.6 · high | 同上 | bot 派活前跑 `model-policy pick` |
+| **Claude worker** | 写代码、修复、发布、出方案、赛马 | Fable 5.2 · high | Opus 5.6 · high → AGY → Codex | 同上，加 worker 自己的拒绝 | `bin/worker-start` 派活时选；跑到一半由 `quota-recovery` 换 |
 | **Codex** | 审查、对抗测试、第二方案、赛马 | gpt-6.3-astra · xhigh（`~/.codex/config.toml`） | 不切 | 读不到 | 失败时 bot 换同角色下一个候选 |
 | **Antigravity** | 和 Codex 轮流审查、对抗测试、第二方案、赛马 | Gemini 4 Carbon (High) | Neon (XHigh)；再低就不派，交给 Codex | `agy usage` 的 Gemini 额度 | bot 派活前跑 `model-policy pick antigravity` |
 
@@ -39,7 +39,7 @@
 - Orca 不保证一直在读 Claude 用量。锁定期间如果 Orca 自己的最近一次读取超过 30 分钟，`model-policy` 请 Orca 重读一次（`accounts.list` 带 `refreshProvider`，是对 Anthropic 用量接口的一次 GET，不调用模型、不耗 token），最多每 30 分钟一次。不会为了探测额度去发真实对话。
 - 只在换档时动 bot；中间手动改的模型保留到下一次换档。
 - 换模型只改变默认选择。新助手先读工作现场、原进度卡和已执行动作。切换提示只报告默认配置，消息送达只报告已请求接手。
-- 额度中断按每一路首次失败时间计时，上限 **10 分钟**。原话题由原助手接手，后台派工由原协调对话逐项核实。健康的任务继续，用户不用另开话题。详细流程见 [伙伴方案](PARTNER.md)。
+- 额度中断按每一路首次失败时间计时，上限 **10 分钟**。原话题由原助手接手，后台派工由 `quota-recovery` 自动换模型接上（见下）。健康的任务继续，用户不用另开话题。详细流程见 [伙伴方案](PARTNER.md)。
 - `model-policy` 每两分钟处理默认档和 Claude 的合成拒绝记录，`quota-recovery` 每分钟核对已有话题和当前派工。Gemini 额度读不到时先选 Codex。
 - 完整角色和（主人要求时的）独立审查约束始终有效。没有合规替补时标明受阻，超过时限照记超时。
 
@@ -47,9 +47,22 @@
 
 | 情况 | 用什么 |
 |---|---|
-| bot 处于 Fable 档 | Fable 5.2 · high |
-| 其他档 | Opus 5.6 · high |
-| 用 Fable 启动的 worker 报额度/限流错误 | 用 Opus 5.6 · high 重派 |
+| Fable 有额度 | Fable 5.2 · high |
+| Fable 锁着 | Opus 5.6 · high |
+| Claude 总额度锁着 | `bin/worker-start` 改派 AGY，AGY 也不够就派 Codex，并在输出里说明 |
+| 指定的模型正锁着（`--model claude-fable-5-2`），或重派时会沿用旧模型 | 换成上面的结果 |
+| 复用已有对话（`--terminal`） | 先把那个对话改成上面的模型，对话内容保留；改不了又没额度，就在同一工作区开新的 |
+
+### worker 撞额度或快撞额度：自动换（2026-12-25 起）
+
+Neal：「不让模型用量阻挡开发任务，任何时候都用当前能用的最好的模型」。`quota-recovery` 每分钟查一次所有本机 worker：
+
+- **撞上了**：对话最后一条是额度拒绝就算已停，不看终端和活动状态。停掉它，用同一个 Task、同一个工作区重派，没提交的文件保留，不等派工的对话空闲。
+- **快撞上了**：Fable 或 Claude 总额度一上锁（95%、或照趋势快用完），`model-policy` 就把还在用它的 worker 排队，在两次工具调用之间提前换。空闲或在等回答的不动。
+- **换成什么**：Claude worker 按 Fable → Opus → AGY（Carbon，剩余低时 Neon）→ Codex。AGY、Codex worker 多半在审 Claude 写的代码，所以先互换，最后才用 Claude，并在通知里提醒这次不算另一家审查。主人要求两家审查的工单，不换成另一方的家族。
+- **怎样算接上**：新派工（或原派工）在中断后有工具调用。进度备注不算。
+- **没接上**：没有模型能启动、换了 5 分钟没动静、派工的对话 5 分钟收不到通知，就给 Neal 发飞书卡，之后每 5 分钟再试。
+- worker 的拒绝也会给 bot 上锁，bot 不用自己再撞一次。
 
 ### Antigravity：看 Gemini 额度「剩余」
 

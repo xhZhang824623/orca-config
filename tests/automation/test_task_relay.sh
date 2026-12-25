@@ -62,3 +62,13 @@ old 40 $S/ja.md
 python3 "$TR" check >/dev/null
 pass "new registration survives expired predecessor" 'python3 "$TR" list | grep -q "^b[[:space:]]"'
 pass "failed round recorded separately" 'tail -1 "$HOME/.local/state/partner-events.jsonl" | grep -q relay-round-failed'
+
+# 2026-12-25: a failed round's output is kept (the rounds only said "exit 1").
+printf '#!/bin/bash\necho "half an answer"; echo "usage limit reached" >&2; exit 1\n' > $S/agent4.sh; chmod +x $S/agent4.sh
+export TASK_RELAY_AGENT=$S/agent4.sh; E=$HOME/.local/state/task-relay/a-last.err
+old 40 $S/ja.md; python3 "$TR" check >/dev/null
+pass "failed round keeps stdout and stderr" 'grep -q "exit 1" $E && grep -q "usage limit reached" $E && grep -q "half an answer" $E'
+pass "only its owner can read it" '[ "$(stat -c %a $E)" = 600 ]'
+printf '#!/bin/bash\necho fine\n' > $S/agent4.sh
+old 40 $S/ja.md; python3 "$TR" check >/dev/null
+pass "a good round leaves the last failure alone" 'grep -q "usage limit reached" $E'

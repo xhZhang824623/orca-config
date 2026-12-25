@@ -198,6 +198,36 @@ class Acceptance(unittest.TestCase):
         with state.Store("life", "assistant") as s:
             self.assertEqual(len(s.find("v14_snapshot")), 1)
 
+    def test_note_is_not_recovery(self):
+        b.plan("study", "assistant", "t", "medair", "论文", "w", "old")
+        b.guard("t", fault=self.now)
+        with state.Store("study", "medair") as s:
+            r = b.update(s, b.row(s, "t"), "progress", 1, "已核对第一篇的图表", "old")
+            self.assertEqual(r["fault"], self.now)
+        self.assertEqual(b.stats()["verified"], 0)
+
+    def test_takeover(self):
+        self.assertFalse(b.takeover("unknown", "x"))
+        b.plan("study", "assistant", "t", "medair", "论文", "w", "old")
+        b.guard("t", fault=self.now)
+        self.assertTrue(b.takeover("t", "撞额度"))
+        with self.assertRaises(state.Refused):          # the coordinator can't start a second one meanwhile
+            b.guard("t", "old", "1", "w", claim=True)
+        b.handed("t", None, "没启动起来")
+        self.assertTrue(b.guard("t", "old", "1", "w", claim=True))
+        with self.assertRaises(state.Refused):          # and the program can't take it from the coordinator
+            b.takeover("t", "撞额度")
+        b.handed("t", "new", "不该生效")
+        self.assertEqual(b.lookup("t")[1]["dispatch"], "old")
+        with state.Store("study", "medair") as s:
+            b.update(s, b.row(s, "t"), "reset-claim", 1, "查过派工列表，没有新派工")
+        os.environ["PARTNER_NOW"] = str(self.now + 120)
+        self.assertTrue(b.takeover("t", "撞额度"))
+        b.handed("t", "new", "换 Opus")
+        r = b.lookup("t")[1]
+        self.assertEqual((r["dispatch"], r["status"], r.get("claim"), r.get("fault")), ("new", "running", None, None))
+        self.assertEqual((b.stats()["verified"], b.stats()["late"]), (1, 0))
+
     def test_late(self):
         b.plan("study", "assistant", "test", "medair", "论文", "w")
         b.guard("test", fault=self.now)

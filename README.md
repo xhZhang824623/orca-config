@@ -33,7 +33,8 @@
 | `bin/resume-after-boot` | Orca 重新启动后（timer 每 3 分钟查一次；电脑重启、桌面崩溃后重新登录都算，每次 Orca 启动只跑一次）：找出被打断的 worker（进程没了但还是进行中）和还在「进行中」的实时卡，按 bot 分组，在各 bot 私聊里发一条「【重启续跑】」让它检查、接着做；Juan 的不发 |
 | `bin/host-guard` | 常驻（`systemd/host-guard.service`）：盯着 Xorg 日志，桌面一崩（「removing GPU device」/ signal 11）就停掉崩溃前 5 分钟内启动的 `--privileged` 容器，并在助理私聊发一张卡说明；`--check --dry-run` 试跑。起因：2026-12-17 测试容器里一条不加过滤的 `udevadm trigger` 让桌面崩了 12 次 |
 | `bin/lock-after-autologin` | 登录自启动：GDM 自己登录的（开机自动登录，或桌面崩溃后的定时登录）45 秒后锁屏；手动输密码登录的不锁 |
-| `bin/worker-start` | bot 派 worker 的唯一入口：参数同 `orca orchestration worker-start`，按 `model-policy` 自动补 `--model`/`--effort`（不补时 Orca 会用默认的 opus + medium）；Antigravity 额度不够时拒绝并提示改派 Codex |
+| `bin/worker-start` | bot 派 worker 的唯一入口：参数同 `orca orchestration worker-start`，按 `model-policy` 自动补 `--model`/`--effort`（不补时 Orca 会用默认的 opus + medium）；锁着的模型一律换掉，Claude 全没额度就改派 AGY 或 Codex；复用终端时先把那个对话改成当前模型；Antigravity 额度不够时拒绝并提示改派 Codex |
+| `bin/quota-recovery` | 每分钟检查：worker 撞额度就停掉，在原工作区换当前最好的模型接上，通知派工的对话，没接上给 Neal 发飞书卡；被打断的话题和意外退出的 worker 交回原对话。`drill` 演练，见 `docs/REBUILD.md` |
 | `bin/model-policy` | 按额度给 agent 选模型（全貌见 `docs/AGENT-MODELS.md`）：bot 按 Fable 5.2 → Opus 5.6 → AGY（Gemini 4 Carbon）→ Codex 自动换档，95% 或照趋势快用完就切，bot 被拒「hit your limit」时立即切，额度重置或提前恢复后切回 Fable；被打断的飞书消息发卡片请 Neal 重发；`pick` / `pick antigravity` 给 worker 选模型；`apply` 由 systemd `model-policy.timer` 每 2 分钟执行 |
 | `bin/orca-rpc` | 调 `orca` CLI 没有命令的 Orca 接口（如 `bots.update` 换 bot 的 Agent），用当前运行的 Orca 自带的客户端 |
 | `bin/lark-bot-profiles` | 从 Orca 加密保存的飞书应用密钥补建 `feishu-push` 用的 lark-cli bot profile（换机、重装后用；密钥不落盘、不进 git） |

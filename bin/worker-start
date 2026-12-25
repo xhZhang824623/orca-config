@@ -2,22 +2,35 @@
 """`orca orchestration worker-start` with the model filled in from the model policy (config/agent-roles.yaml).
 
 Bots call this instead of worker-start directly, so no worker starts on Orca's default ("opus", medium effort):
-  --agent claude       adds --model/--effort from `model-policy pick` (Fable 5.2 high, or Opus 5.6 high)
+  --agent claude       adds --model/--effort from `model-policy pick worker` (Fable 5.2 high, or Opus 5.6 high).
+                       When every Claude model is out of quota it starts the best agent left instead (Antigravity,
+                       then Codex) and says so on stderr
   --agent antigravity  adds --model from `model-policy pick antigravity` (Carbon High / Neon XHigh); when the
                        Gemini quota is nearly gone it refuses (exit 3) and says to give the job to Codex
   --agent codex        unchanged (Codex uses its own default from ~/.codex/config.toml, gpt-6.3-astra xhigh)
-A full model id given with --model (e.g. claude-opus-5-6 for a quota retry) is kept; a bare alias such as
-"opus" or "sonnet" is replaced by the policy model, because it would silently pick Orca's default effort.
+  --terminal HANDLE    a reused chat keeps its conversation and is set to the policy model first. If its Claude
+                       quota is gone, or the model can't be changed and is out of quota, a fresh agent starts in the
+                       same workspace instead
+  --retry-of ID        without --agent: the agent of the retried worker, with the policy model (Orca would carry
+                       the old model over, which may be the one that just ran out)
+A full model id given with --model (e.g. claude-opus-5-6 for a quota retry) is kept unless it is out of quota; a
+bare alias such as "opus" or "sonnet" is replaced by the policy model, because it would silently pick Orca's
+default effort.
 Every other argument is passed through unchanged.
 
 Usage: worker-start <worker-start arguments…>
 """
+import importlib.machinery
+import importlib.util
+import json
 import os
+import sqlite3
 import subprocess
 import sys
 from pathlib import Path
 
 POLICY = str(Path(__file__).resolve().parent / "model-policy")
+RUNS = Path.home() / ".config/orca/orchestration.db"
 
 
 def opt(args, name):
@@ -54,6 +67,138 @@ def pick(*extra):
     return r.stdout.split()
 
 
+def say(text):
+    print("worker-start: " + text, file=sys.stderr)
+
+
+def query(path, sql, *args):
+    try:
+        db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=10)
+        try:
+            return db.execute(sql, args).fetchone()
+        finally:
+            db.close()
+    except sqlite3.Error:
+        return None
+
+
+def orca_answer():
+    loader = importlib.machinery.SourceFileLoader("orca_answer", str(Path(POLICY).parent / "orca-answer"))
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(mod)
+    return mod
+
+
+def chat_behind(handle):
+    """(session id, agent, {"model", "effort"}, workspace id) of the worker chat behind a terminal handle, or None."""
+    row = query(RUNS, """SELECT d.assignee_orca_session_id,w.worktree_id,w.start_options FROM dispatch_contexts d
+                         JOIN worker_dispatches w ON w.dispatch_id=d.id WHERE d.assignee_handle=?
+                         ORDER BY d.rowid DESC LIMIT 1""", handle)
+    if not row:
+        return None
+    rec = query(orca_answer().DB, "SELECT record_json FROM agent_session_records WHERE session_id=?", row[0])
+    if rec:
+        rec = json.loads(rec[0])
+        return row[0], rec.get("provider"), rec.get("options") or {}, row[1]
+    launch = json.loads(row[2] or "{}")
+    runtime = launch.get("runtime") or {}
+    return None, ((launch.get("launch") or {}).get("effective") or {}).get("agent"), runtime, row[1]
+
+
+def out_of_quota(model):
+    """Is this Claude model on a quota that is gone right now?"""
+    r = subprocess.run([POLICY, "locked"], capture_output=True, text=True, timeout=60)
+    locked = r.stdout.split() if r.returncode == 0 else []
+    return "claude" in locked or ("fable" in locked and "fable" in (model or "").lower())
+
+
+def launch_args(agent, model, effort):
+    return (["--agent", agent] + (["--model", model] if model != "-" else [])
+            + (["--effort", effort] if effort != "-" else []))
+
+
+def no_antigravity():
+    status = subprocess.run([POLICY, "status"], capture_output=True, text=True).stdout
+    why = next((ln for ln in status.splitlines() if ln.startswith("antigravity:")), "")
+    say("Antigravity 的 Gemini 额度快用完了，这次不派它。\n"
+        f"  {why}\n"
+        "  审查、对抗测试：把 --agent 换成 codex 重跑；高风险需要两个不同家族的审查者时，"
+        "等 Gemini 额度重置或出决策卡问 Neal；赛马就少这一路。")
+    return 3
+
+
+def reuse(args):
+    """--terminal: put the chat on the policy model, or start fresh beside it. Returns (args, exit code or None)."""
+    chat = chat_behind(opt(args, "--terminal"))
+    if not chat or chat[1] not in ("claude", "antigravity"):
+        return args, None
+    sid, provider, now, workspace = chat
+    if provider == "antigravity":
+        (model,) = pick("antigravity")
+        if model == "codex":
+            return args, no_antigravity()
+        best = ["antigravity", *model.rsplit("-", 1)]      # a chat keeps "gemini-4-carbon" and "high" apart
+    else:
+        best = pick("worker")
+    if best[0] == provider:
+        want = {"model": best[1], "effort": best[2]}
+        change = {k: v for k, v in want.items() if now.get(k) != v}
+        if not change:
+            return args, None
+        try:
+            changed = bool(sid) and all(orca_answer().set_option(sid, k, v) for k, v in change.items())
+        except (SystemExit, sqlite3.Error):
+            changed = False
+        if changed:
+            say(f"reused chat set to {best[1]} {best[2]} (was {now.get('model')} {now.get('effort')})")
+            return args, None
+        if provider != "claude" or not out_of_quota(now.get("model")):
+            say(f"could not set the reused chat to {best[1]}; it keeps {now.get('model')}, which still has quota")
+            return args, None
+    args = drop_opt(args, "--terminal")
+    if opt(args, "--worktree") is None:
+        args += ["--worktree", workspace if workspace.startswith("folder:") else "id:" + workspace]
+    say(f"{now.get('model') or provider} is out of quota: a fresh {best[0]} starts in the same workspace; "
+        "the old chat's conversation is not carried over")
+    return args + launch_args(*best), None
+
+
+def with_model(args):
+    """Fill in the model for a new agent. Returns (args, exit code or None)."""
+    agent, given = opt(args, "--agent"), opt(args, "--model")
+    if not agent and opt(args, "--retry-of"):
+        row = query(RUNS, "SELECT start_options FROM worker_dispatches WHERE dispatch_id=?", opt(args, "--retry-of"))
+        agent = (((json.loads(row[0] or "{}") if row else {}).get("launch") or {}).get("effective") or {}).get("agent")
+        if agent in ("claude", "antigravity"):
+            args = args + ["--agent", agent]
+    if agent == "claude":
+        if given and given.lower() in ALIASES:
+            say(f"--model {given} is an alias; using the policy model instead")
+        elif given and not out_of_quota(given):
+            if opt(args, "--effort") is None:
+                args = args + ["--effort", "high"]
+            return args, None
+        elif given:
+            say(f"{given} is out of quota; using the policy model instead")
+        effort = opt(args, "--effort")
+        best = pick("worker")
+        if best[0] != "claude":
+            say(f"every Claude model is out of quota; starting {best[0]} instead")
+        elif effort:
+            best[2] = effort
+        for name in ("--agent", "--model", "--effort"):
+            args = drop_opt(args, name)
+        return args + launch_args(*best), None
+    if agent == "antigravity" and (given is None or not given.startswith("gemini")):
+        (model,) = pick("antigravity")
+        if model == "codex":
+            return args, no_antigravity()
+        return drop_opt(drop_opt(args, "--model"), "--effort") + ["--model", model], None
+    if agent == "antigravity" and pick("antigravity") == ["codex"]:
+        return args, no_antigravity()
+    return args, None
+
+
 def main():
     args = sys.argv[1:]
     if not args or args[0] in ("-h", "--help"):
@@ -61,36 +206,14 @@ def main():
         return 0
     version = opt(args, "--partner-version")
     args = drop_opt(args,"--partner-version")
-    agent = opt(args, "--agent")
-    extra = []
-    given = opt(args, "--model")
-    if agent == "claude" and given and given.lower() in ALIASES:
-        print(f"worker-start: --model {given} is an alias; using the policy model instead", file=sys.stderr)
-        args = drop_opt(args, "--model")
-    elif agent == "claude" and given and opt(args, "--effort") is None:
-        extra = ["--effort", pick()[1]]
-    if agent and opt(args, "--model") is None and opt(args, "--terminal") is None:
-        if agent == "claude":
-            model, effort = pick()
-            extra = ["--model", model]
-            if opt(args, "--effort") is None:
-                extra += ["--effort", effort]
-        elif agent == "antigravity":
-            (model,) = pick("antigravity")
-            if model == "codex":
-                status = subprocess.run([POLICY, "status"], capture_output=True, text=True).stdout
-                why = next((ln for ln in status.splitlines() if ln.startswith("antigravity:")), "")
-                print("worker-start: Antigravity 的 Gemini 额度快用完了，这次不派它。\n"
-                      f"  {why}\n"
-                      "  审查、对抗测试：把 --agent 换成 codex 重跑；高风险需要两个不同家族的审查者时，"
-                      "等 Gemini 额度重置或出决策卡问 Neal；赛马就少这一路。", file=sys.stderr)
-                return 3
-            extra = ["--model", model]
+    args, code = reuse(args) if opt(args, "--terminal") else with_model(args)
+    if code:
+        return code
     shim = Path.home() / ".config/orca/linux-orca-cli-shim/orca"
     if not shim.is_file() or not os.access(shim, os.X_OK):
         sys.exit("worker-start: Orca CLI shim missing or not executable")
-    cmd = [str(shim), "orchestration", "worker-start", *args, *extra]
-    print("worker-start: " + " ".join(extra or ["(model unchanged)"]), file=sys.stderr)
+    cmd = [str(shim), "orchestration", "worker-start", *args]
+    say(" ".join(f"{k} {v}" for k in ("--agent", "--model", "--effort") if (v := opt(args, k))) or "(model unchanged)")
     task = opt(args,"--task")
     if task:
         sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"lib"))

@@ -1,5 +1,7 @@
 #!/usr/bin/python3
-"""Real SQLite journal shapes and CLI receipts. No network or running desktop needed."""
+"""Bot chats stopped by a limit, and workers whose process died: both go to the chat that owns them.
+Workers at a limit are replaced by the program itself: test_quota_workers.py.
+Real SQLite journal shapes and CLI receipts. No network or running desktop needed."""
 import importlib.machinery
 import importlib.util
 import json
@@ -14,6 +16,7 @@ root = Path(__file__).resolve().parents[2]
 tmp = tempfile.TemporaryDirectory()
 d = Path(tmp.name)
 os.environ["XDG_STATE_HOME"] = str(d)
+os.environ["HOME"] = str(d)
 loader = importlib.machinery.SourceFileLoader("recovery", str(root / "bin/quota-recovery"))
 q = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
 loader.exec_module(q)
@@ -46,13 +49,13 @@ with sqlite3.connect(q.oa.DB) as db:
         WHERE session_id='topic'""")
 with sqlite3.connect(q.RUNS) as db:
     db.executescript("""CREATE TABLE runs(id, coordinator_orca_session_id);
-    CREATE TABLE dispatch_contexts(id, assignee_orca_session_id);
+    CREATE TABLE dispatch_contexts(id, assignee_orca_session_id, creator_orca_session_id, status, task_id, created_at);
     CREATE TABLE worker_dispatches(dispatch_id);
-    INSERT INTO dispatch_contexts VALUES ('old0','executor');
+    INSERT INTO dispatch_contexts VALUES ('old0','executor','topic','dispatched','0',NULL);
     INSERT INTO worker_dispatches VALUES ('old0');
     INSERT INTO runs VALUES ('r','topic');
-    CREATE TABLE tasks(id, run_id, status, completed_at);""")
-    db.executemany("INSERT INTO tasks VALUES (?,'r','dispatched',NULL)", [(str(i),) for i in range(4)])
+    CREATE TABLE tasks(id, run_id, status, completed_at, result, task_title);""")
+    db.executemany("INSERT INTO tasks VALUES (?,'r','dispatched',NULL,NULL,'t')", [(str(i),) for i in range(4)])
 
 
 def worker(i, activity="done"):
@@ -79,6 +82,8 @@ def cli(*args):
 
 q.local, q.mp.bots = cli, lambda: [bot]
 q.oa.say = Mock(return_value=True)
+replaced = q.recover_workers
+q.recover_workers = Mock()
 q.mp.push = Mock()
 q.mp.fp_mod().quiet_now = lambda t: False
 q.mp.fp_mod().note_event = Mock()
@@ -88,10 +93,12 @@ check("an executor in bot chats is handled only via its coordinator",
       "executor" not in chats and all(x["sid"] == "topic" for x in hits.values()) and "old0" in hits)
 check("S10 three stalled workers and one original topic, across pages, no foreign task or quoted refusal",
       len(hits) == 4 and "old3" not in hits and "old9" not in hits)
-unknown = worker(2)
-unknown["projection"]["liveness"]["verdict"] = "unverifiable"
-check("a busy or unverifiable worker is left alone", q.last_limit(worker(1, "working")) is None
-      and q.last_limit(unknown) is None)
+check("workers at a limit are the program's own job, not the coordinator's",
+      all(x["reason"] == "quota" for x in hits.values() if "task" in x))
+# From here on the same workers are ones whose process died.
+for x in hits.values():
+    if "task" in x:
+        x["reason"] = "exit"
 q.reconcile(1060, {}, *snapshot, dry=True)
 check("scan cannot send or save", not q.STATE.exists() and not q.oa.say.called)
 s = {}
@@ -130,14 +137,14 @@ with sqlite3.connect(q.oa.DB) as db:
                   WHERE item_id='p'""")
     check("native tool-call appears before the chat settles", q.proof(dict(at=1000, sid="topic", op=msg.args[2]),
           {}, db, 1620) == 1599.8)
-edge = {"original": dict(sid="topic", task="0", at=1000, run="r", workspace="ws0")}
+edge = {"original": dict(sid="topic", reason="exit", task="0", at=1000, run="r", workspace="ws0")}
 logs["retry0"][0]["timestamp"] = 1600000
 q.reconcile(1640, edge, chats, {}, active)
 check("the ten minute limit uses the first tool time, not the next poll",
       edge["original"]["progress"] == 1600 and not edge["original"]["late"])
 with sqlite3.connect(q.RUNS) as db:
     db.execute("UPDATE tasks SET status='completed',completed_at='1970-01-01T00:26:39.738Z' WHERE id='2'")
-edge = {"old2": dict(sid="topic", task="2", at=1000, run="r", workspace="ws2")}
+edge = {"old2": dict(sid="topic", reason="exit", task="2", at=1000, run="r", workspace="ws2")}
 q.reconcile(1640, edge, chats, {}, {})
 check("a completed task uses its actual timestamp", edge["old2"]["completed"] == 1599.738 and not edge["old2"]["late"])
 stale = {"chat:executor:request": dict(sid="executor", opener="request", phase="accepted", at=1000)}
@@ -150,7 +157,7 @@ check("an exited executor's duplicate chat is retired without a false alarm or r
 q.oa.say.reset_mock()
 q.oa.say.return_value = None
 timeout = {}
-one = {"old0": dict(at=1000, sid="topic", task="0", run="r", workspace="ws0", source="agy")}
+one = {"old0": dict(reason="exit", at=1000, sid="topic", task="0", run="r", workspace="ws0", source="agy")}
 q.reconcile(1010, timeout, chats, one, active)
 op = q.oa.say.call_args.args[2]
 with sqlite3.connect(q.oa.DB) as db:
@@ -174,43 +181,22 @@ with sqlite3.connect(q.RUNS) as db:
     db.execute("UPDATE tasks SET status='cancelled' WHERE id='0'")
 q.reconcile(2000, timeout, chats, {}, {})
 check("cancellation is final without another launch", timeout["old0"]["phase"] == "cancelled" and q.oa.say.call_count == 2)
-chain = {"d1": dict(sid="topic", task="1", at=1000, run="r", workspace="ws1", source="agy")}
+chain = {"d1": dict(reason="exit", sid="topic", task="1", at=1000, run="r", workspace="ws1", source="agy")}
 next_hit = {"d2": dict(chain["d1"], source="codex", at=1320)}
 q.reconcile(1360, chain, chats, next_hit, active)
 check("another provider failing cannot reset the original ten minutes",
       chain["d1"]["phase"] == "superseded" and chain["d2"]["at"] == 1000)
-# Two original owners, three supervised research tasks and one engineering task.
-os.environ["PARTNER_STATE"]=str(d/"p14")
-os.environ["PARTNER_NOW"]="1000"
-for i in range(4):
-    q.branch.plan("study" if i<3 else "company","assistant",str(i),"medair" if i<3 else "tele",
-                  "模拟任务","ws"+str(i),"old"+str(i))
-with sqlite3.connect(q.oa.DB) as db:
-    db.execute("INSERT INTO agent_session_records VALUES ('other',?)",(json.dumps(rec),))
-with sqlite3.connect(q.RUNS) as db:
-    db.execute("UPDATE tasks SET status='dispatched',completed_at=NULL")
-chats14={"topic":(bot,rec),"other":(dict(bot,folder="telesurgery",name="TeleSurgery"),rec)}
-hits14={"old"+str(i):dict(at=1000,sid="topic" if i<3 else "other",run="r",task=str(i),workspace="ws"+str(i),source="agy") for i in range(4)}
+# The owning chat is busy or waits for an answer: after five minutes Neal hears about it, once.
+busy = {"topic": (bot, dict(rec, lastTurn=dict(state="open")))}
 q.oa.say.reset_mock()
-s14={}
-q.reconcile(1050,s14,chats14,hits14,{str(i):worker(i) for i in range(4)})
-check("four branches notify only two owners",q.oa.say.call_count==2 and all(("old3" in call.args[1])==(call.args[0]=="other") for call in q.oa.say.call_args_list))
-newrows={}
-for i in range(4):
-    w=worker(i,"working")
-    w["dispatchId"]="next"+str(i)
-    logs[w["dispatchId"]]=[dict(timestamp=1100000,role="assistant",blocks=[dict(type="tool-call")])]
-    newrows[str(i)]=w
-q.reconcile(1120,s14,chats14,{},newrows)
-check("ordinary tool activity is not delivery evidence",all(not x.get("closed") and x.get("first_activity") for x in s14.values()))
-for i in range(4):
-    os.environ["PARTNER_NOW"]=str(1200+i)
-    with q.branch.state.Store("study" if i<3 else "company","medair" if i<3 else "tele") as st:
-        q.branch.update(st,q.branch.row(st,str(i)),"released",1,"已核实旧派工退出","old"+str(i))
-    q.branch.guard(str(i),"old"+str(i),"1","ws"+str(i),claim=True)
-    with q.branch.state.Store("study" if i<3 else "company","medair" if i<3 else "tele") as st:
-        current=q.branch.update(st,q.branch.row(st,str(i)),"bound",1,"绑定原工作区","next"+str(i))
-        q.branch.update(st,current,"progress",1,"已核对新产出与原来的约定","next"+str(i))
-q.reconcile(1640,s14,chats14,{},newrows)
-check("four proof times survive a late poll",all(x.get("phase")=="verified" and not x["late"] for x in s14.values()))
+q.mp.fp_mod().note_event.reset_mock()
+stuck = {}
+dead = {"old1": dict(reason="exit", at=1000, sid="topic", task="1", run="r", workspace="ws1", source="agy")}
+q.reconcile(1200, stuck, busy, dead, {})
+check("a busy owner is not alerted about in the first minutes", not q.mp.push.called and not q.oa.say.called)
+q.reconcile(1310, stuck, busy, dead, {})
+q.reconcile(1370, stuck, busy, dead, {})
+check("work that can't be delivered to a blocked chat: one card and one event",
+      q.mp.push.call_count == 1 and "没交到它手上" in q.mp.push.call_args.args[0][-1]
+      and [c.args[0] for c in q.mp.fp_mod().note_event.call_args_list] == ["resume-failed"])
 sys.exit(bool(bad))
