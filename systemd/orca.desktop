@@ -2,7 +2,7 @@
 Type=Application
 Name=Orca
 Comment=Start Orca at login so bots and paired devices stay reachable
-Exec=/home/nealzhang/Downloads/orca-linux.AppImage
+Exec=/home/nealzhang/orca/projects/Orca环境搭建/bin/orca-guard start
 Terminal=false
 StartupNotify=false
 X-GNOME-Autostart-enabled=true

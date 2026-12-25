@@ -1,0 +1,8 @@
+[Unit]
+Description=Keep the local test environment copies within their count and memory limits (stops idle ones, never deletes)
+
+[Service]
+Type=oneshot
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/python3 /home/nealzhang/orca/projects/Orca环境搭建/bin/test-copies sweep
+TimeoutStartSec=5min

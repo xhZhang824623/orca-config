@@ -14,7 +14,8 @@ profile：
   backend  起后端栈 + 从主栈刷库（用真实数据复现后端问题）
   full     backend + npm ci（可以 ./start-dev.sh -f 在页面上验证）
 
-规则：序号池 1–9，同时最多 CAP 个活跃租约（默认 2，环境变量 SLOT_LEASE_CAP 可覆盖）。
+规则：序号池 1–9。能不能再起一套由 bin/test-copies 决定：按实际开着的副本数和内存算（上限在 config/test-copies.json），
+先停闲置的腾位置；没有位置就说明原因并以 3 退出，急用时加 --force。
 只操作登记在租约表里的槽位，绝不碰主栈、GPU 服务或其他项目。
 """
 import argparse
@@ -36,7 +37,7 @@ LEASES = STATE / "leases.json"
 LOCK = STATE / ".lock"
 LOGS = STATE / "logs"
 POOL = range(1, 10)
-CAP = int(os.environ.get("SLOT_LEASE_CAP", "2"))
+COPIES = Path(__file__).resolve().parent / "test-copies"
 PROFILE_FLAGS = {"tests": ["--no-npm", "--no-db"], "backend": ["--no-npm"], "full": []}
 CLEANUP_IMAGE = "postgres:17"  # 用来删容器写出的 root 属主文件
 
@@ -247,16 +248,17 @@ def cmd_prep(_args=None):
 def cmd_acquire(args):
     wt = current_worktree()
     with locked():
+        have = wt in load()
+    if not have and not args.force:
+        room = sh([sys.executable, str(COPIES), "room"])
+        if room.returncode == 3:        # 3 = 没有位置；检查本身出错不挡开发
+            print(f"拒绝：{(room.stdout + room.stderr).strip()}\n一定要起就加 --force。")
+            sys.exit(3)
+    with locked():
         leases = load()
         reap(leases)
         lease = leases.get(wt)
         if lease is None:
-            active = len(leases)
-            if active >= CAP:
-                names = "、".join(f"{l['name']}（{Path(l['worktree']).name}）" for l in leases.values())
-                save(leases)
-                print(f"拒绝：已有 {active} 个活跃槽位（上限 {CAP}）：{names}。请排队，或请经理先归还一个。")
-                sys.exit(3)
             used = {l["idx"] for l in leases.values()}
             busy = listening_ports()
             idx = next((i for i in POOL if i not in used
@@ -322,9 +324,9 @@ def cmd_status(_args):
     with locked():
         leases = load()
     if not leases:
-        print(f"没有活跃租约（上限 {CAP}）。")
+        print("没有活跃租约。")
         return
-    print(f"活跃租约 {len(leases)}/{CAP}：")
+    print(f"活跃租约 {len(leases)} 个（开着几套副本、占多少内存：test-copies status）：")
     for l in sorted(leases.values(), key=lambda x: x["idx"]):
         running = len(out(["docker", "ps", "-q", "--filter",
                            f"label=com.docker.compose.project=sde-{l['name']}"]).split())
@@ -350,6 +352,7 @@ def main():
     a = sub.add_parser("acquire")
     a.add_argument("--profile", choices=PROFILE_FLAGS, default="tests")
     a.add_argument("--quiet", action="store_true", help="不把 init-slot.sh 输出打到终端（仍写日志）")
+    a.add_argument("--force", action="store_true", help="没有位置也起（内存不够时整台电脑会变慢）")
     sub.add_parser("release")
     sub.add_parser("status")
     sub.add_parser("reap")

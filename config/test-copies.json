@@ -1,0 +1,18 @@
+{
+  "_note": "Limits for the local test environment copies (bin/test-copies). After adding memory, change tests_max_gb, then run `test-copies limit` for the one command that applies it.",
+  "max_full": 3,
+  "max_test_db": 1,
+  "tests_max_gb": 12,
+  "tests_swap_gb": 1,
+  "host_free_gb": 4,
+  "idle_minutes": 30,
+  "slice": "sdecopies.slice",
+  "full_test_lock": "/tmp/five-scratch/test.lock",
+  "keep": [
+    {"port": 8300, "why": "学苑试用环境"},
+    {"port": 8320, "why": "学苑干净环境"},
+    {"port": 8101, "why": "看板 3190 的后端", "extra": true}
+  ],
+  "project": "^sde-o\\d+-",
+  "test_containers": "^five-fe-"
+}

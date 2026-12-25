@@ -1,0 +1,227 @@
+#!/usr/bin/python3
+"""Reopen Orca when it goes away by accident; leave it closed when Neal closed it.
+
+On 2026-12-25 the kernel killed one Orca renderer for memory. systemd then stopped the other processes of the same
+unit (OOMPolicy=stop), the GPU process went with them, and Orca quit. Nothing brought it back.
+
+This runs as the user service orca-guard.service. At login ~/.config/autostart/orca.desktop calls `orca-guard start`,
+which starts the service, so there is one way in. The service opens Orca (or, if Orca is already open, just watches
+it) and then:
+  - crash, kill, error exit      open it again within about 10 s
+  - quit normally                leave it closed; keep watching, and guard it again once somebody opens it
+  - Orca restarts itself         (an update) watch the new process
+  - logout, shutdown             do nothing; systemd stops this service with the desktop session
+  - 3 failures within 10 min     stop trying, tell Neal once on Feishu
+
+How it tells a quit from a crash: the exit status, when this service opened Orca. For an Orca opened by hand:
+Electron removes <user data>/SingletonLock when it quits; after a crash the link is still there, naming the dead pid.
+
+Orca inherits the environment of the systemd user manager, the same one the login autostart gives it. Nothing from
+the environment is written to a unit file or a log.
+
+  orca-guard start    open Orca under the guard (login autostart, or by hand); without the service, open it directly
+  orca-guard run      the service itself
+  orca-guard status   is Orca guarded, and what happened lately
+"""
+import json
+import os
+import signal
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+E = os.environ.get
+APP = E("ORCA_GUARD_APP", str(Path.home() / "Downloads/orca-linux.AppImage"))
+DATA = Path(E("ORCA_GUARD_DATA", str(Path.home() / ".config/orca")))
+STATE = Path(E("ORCA_GUARD_STATE", str(Path.home() / ".local/state/orca-guard")))
+PUSH = E("ORCA_GUARD_PUSH", str(HERE / "feishu-push"))
+SESSION = E("ORCA_GUARD_SESSION")                 # tests: a file that exists while the desktop session is up
+POLL = float(E("ORCA_GUARD_POLL", "1"))
+SETTLE = float(E("ORCA_GUARD_SETTLE", "5"))       # after an exit: a logout or shutdown shows itself in this time
+RELAUNCH = float(E("ORCA_GUARD_RELAUNCH", "15"))  # after a normal exit: an update brings its new process up in this
+WINDOW = float(E("ORCA_GUARD_WINDOW", "600"))
+MAX_FAILS = 3
+UNIT = "orca-guard.service"
+
+
+def log(event, **data):
+    print(f"orca-guard: {event} {json.dumps(data, ensure_ascii=False) if data else ''}".rstrip(), flush=True)
+    STATE.mkdir(parents=True, exist_ok=True)
+    with (STATE / "events.jsonl").open("a") as f:
+        f.write(json.dumps({"at": time.strftime("%Y-%m-%d %H:%M:%S"), "event": event, **data}, ensure_ascii=False) + "\n")
+
+
+def started_at(pid):
+    """Epoch second the process started; None when it is gone or only a zombie."""
+    try:
+        f = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+        boot = next(int(x.split()[1]) for x in Path("/proc/stat").read_text().splitlines() if x.startswith("btime"))
+    except OSError:
+        return None
+    return None if f[0] in "ZX" else boot + int(f[19]) / os.sysconf("SC_CLK_TCK")
+
+
+def lock_pid():
+    """The pid Orca's single-instance lock names, dead or alive; None without a lock."""
+    try:
+        return int(os.readlink(DATA / "SingletonLock").rsplit("-", 1)[1])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def running():
+    """Pid of the open Orca, or None."""
+    pid = lock_pid()
+    if pid is None:
+        return None
+    start = started_at(pid)
+    try:
+        made = os.lstat(DATA / "SingletonLock").st_mtime
+    except OSError:
+        return None
+    return pid if start is not None and start <= made + 2 else None  # started after the lock: a reused pid
+
+
+def session_up():
+    """The desktop session this service belongs to is really there: not logging out, not shutting down, X answering."""
+    if SESSION:
+        return Path(SESSION).exists()
+    if subprocess.run(["systemctl", "--user", "is-active", "-q", "graphical-session.target"]).returncode:
+        return False
+    if subprocess.run(["systemctl", "is-system-running"], capture_output=True, text=True).stdout.strip() == "stopping":
+        return False
+    display = os.environ.get("DISPLAY", "")
+    if display.startswith(":"):
+        with socket.socket(socket.AF_UNIX) as s:
+            try:
+                s.connect(f"/tmp/.X11-unix/X{display[1:].split('.')[0]}")
+            except OSError:
+                return False
+    return True
+
+
+def stopped_by_oom(pid):
+    """systemd stopped Orca's own scope because the kernel killed something in it. Orca then quits politely."""
+    r = subprocess.run(["journalctl", "--user", "--since", "-2min", "-o", "cat", "--no-pager"], capture_output=True, text=True)
+    return any(f"-{pid}.scope: Failed with result 'oom-kill'" in x for x in r.stdout.splitlines())
+
+
+def verdict(code, lock, oom):
+    """'quit' or a short reason it counts as an accident. code: exit status, None if Orca was not our child.
+    lock: what became of its single-instance lock: 'left', 'removed' or 'never' (it did not get that far)."""
+    if oom:
+        return "systemd stopped it after a memory kill"
+    if code is None:
+        return "gone without cleaning up" if lock == "left" else "quit"
+    if code < 0:                                        # a signal after the lock was removed: it was quitting already
+        return "quit" if lock == "removed" else f"killed by signal {-code}"
+    return f"exit status {code}" if code else "quit"
+
+
+def tell_neal(reason):
+    text = ("Orca 在 10 分钟内连续 3 次自己退出，我已经停止自动重开，免得反复弹窗。\n"
+            "现在各个助理都收不到消息。请在电脑上手动打开 Orca；打开以后会自动恢复看护。\n"
+            "如果还是打不开，多半是内存满了或者刚更新的版本有问题，可以先重启电脑。")
+    r = subprocess.run([PUSH, "--as", "assistant", "--to", "dm", "--title", "Orca 打不开了，需要你看一下", "--text", text],
+                       capture_output=True, text=True, timeout=120)
+    log("gave up", reason=reason, told_neal=r.returncode == 0)
+
+
+def nap(seconds, until=lambda: False):
+    end = time.time() + seconds
+    while time.time() < end and not until():
+        time.sleep(min(POLL, max(0.01, end - time.time())))
+
+
+def watch(child, pid):
+    """Wait until Orca is gone. Returns (exit status or None, what became of its lock)."""
+    held = child is None
+    while child.poll() is None if child else running() == pid:
+        held = held or lock_pid() == pid
+        time.sleep(POLL)
+    lock = "left" if lock_pid() == pid else "removed" if held else "never"
+    return child.returncode if child else None, lock
+
+
+def open_app():
+    """Start Orca; a missing or broken file counts as a failed start, not as a crash of this service."""
+    try:
+        return subprocess.Popen([APP], start_new_session=True)
+    except OSError as e:
+        return subprocess.Popen(["/bin/sh", "-c", "echo \"$0\" >&2; exit 127", f"orca-guard: cannot start Orca: {e}"])
+
+
+def run():
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))  # logout or `systemctl stop`: go, leave Orca alone
+    fails, want_open = [], True
+    while True:
+        child, pid = None, running()
+        if pid:
+            log("watching", pid=pid)
+        elif want_open:
+            nap(float("inf"), until=lambda: session_up() or running())
+            if running():
+                continue
+            child = open_app()
+            pid = child.pid
+            log("opened", pid=pid)
+        else:
+            time.sleep(POLL)
+            continue
+        code, lock = watch(child, pid)
+        nap(SETTLE)
+        why = verdict(code, lock, stopped_by_oom(pid))
+        if why == "quit":
+            nap(RELAUNCH - SETTLE, until=running)       # an update: the new process takes over
+            log("quit", pid=pid, reopened_itself=bool(running()))
+            want_open, fails = False, []
+            continue
+        if not session_up():                            # the desktop went away, and Orca with it
+            log("desktop session ended", pid=pid)
+            want_open = True                            # only if the session comes back without a new login
+            continue
+        now = time.time()
+        fails = [t for t in fails if now - t < WINDOW] + [now]
+        log("went away", pid=pid, reason=why, failures=len(fails))
+        want_open = len(fails) < MAX_FAILS
+        if not want_open:
+            fails = []
+            tell_neal(why)
+
+
+def start():
+    if running():                                       # already open: a second launch only brings its window up
+        subprocess.run(["systemctl", "--user", "start", UNIT], capture_output=True)
+        os.execv(APP, [APP])
+    subprocess.run(["systemctl", "--user", "reset-failed", UNIT], capture_output=True)
+    if subprocess.run(["systemctl", "--user", "restart", UNIT]).returncode == 0:
+        time.sleep(2)
+        if subprocess.run(["systemctl", "--user", "is-active", "-q", UNIT]).returncode == 0:
+            return 0
+    print("orca-guard: the service did not start; opening Orca without it", file=sys.stderr)
+    os.execv(APP, [APP])
+
+
+def status():
+    active = subprocess.run(["systemctl", "--user", "is-active", UNIT], capture_output=True, text=True).stdout.strip()
+    pid = running()
+    print(f"看护：{'在跑' if active == 'active' else '没在跑（' + active + '）'}")
+    print(f"Orca：{f'开着（进程 {pid}）' if pid else '没开'}")
+    try:
+        lines = (STATE / "events.jsonl").read_text().splitlines()[-10:]
+    except OSError:
+        lines = []
+    for x in lines:
+        e = json.loads(x)
+        print(f"  {e.pop('at')}  {e.pop('event')}  {' '.join(f'{k}={v}' for k, v in e.items())}")
+    return 0
+
+
+if __name__ == "__main__":
+    cmd = sys.argv[1] if len(sys.argv) == 2 else ""
+    if cmd not in ("start", "run", "status"):
+        sys.exit(__doc__)
+    sys.exit({"start": start, "run": run, "status": status}[cmd]())

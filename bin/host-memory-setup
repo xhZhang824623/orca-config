@@ -1,0 +1,99 @@
+#!/usr/bin/python3
+"""Install or remove the two host-memory guards for this user: orca-guard (reopen Orca) and test-copies (limit the
+test environment copies). Nothing is restarted: an open Orca is only watched, running containers are only counted.
+
+  host-memory-setup install [--dry-run]
+  host-memory-setup undo [--dry-run]
+  host-memory-setup status
+
+The memory ceiling for all copies needs sudo and is separate: `test-copies limit` prints its two commands.
+"""
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[1]
+CONFIG = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
+UNITS = CONFIG / "systemd/user"
+AUTOSTART = CONFIG / "autostart/orca.desktop"
+SAVED = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "orca-guard/autostart-before.desktop"
+FILES = ["orca-guard.service", "test-copies.service", "test-copies.timer"]
+# Orca's main process moves itself into app-orca\\x2dide-<pid>.scope, and a login start sits in app-gnome-orca-<pid>.scope.
+# systemd's default there is to stop the whole unit when the kernel kills one process in it.
+DROPINS = [r"app-orca\x2dide-.scope.d/10-oom.conf", "app-gnome-orca-.scope.d/10-oom.conf"]
+DROPIN = "# host-memory-setup: one Orca process killed for memory must not take the others along\n[Scope]\nOOMPolicy=continue\n"
+DRY = "--dry-run" in sys.argv
+
+
+def do(what, fn):
+    print(("would " if DRY else "") + what)
+    if not DRY:
+        fn()
+
+
+def systemctl(*args, check=True):
+    do("systemctl --user " + " ".join(args), lambda: subprocess.run(["systemctl", "--user", *args], check=check))
+
+
+def put(path, text):
+    def write():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    do(f"write {path}", write)
+
+
+def remove(path):
+    def rm():
+        path.unlink()
+        if path.parent.name.endswith(".d") and not any(path.parent.iterdir()):
+            path.parent.rmdir()
+    if path.exists():
+        do(f"remove {path}", rm)
+
+
+def install():
+    wanted = (REPO / "systemd/orca.desktop").read_text()
+    for name in FILES + ["orca.desktop"]:       # the units name the main checkout: it must have these programs by now
+        for line in (REPO / "systemd" / name).read_text().splitlines():
+            for word in line.split() if line.startswith(("ExecStart=", "Exec=")) else []:
+                path = word.split("=", 1)[-1]
+                if "/bin/" in path and not Path(path).exists():
+                    sys.exit(f"{path} is not there yet: merge to master and update the main checkout first")
+    if AUTOSTART.exists() and AUTOSTART.read_text() != wanted:
+        do(f"keep the old login entry as {SAVED}",
+           lambda: (SAVED.parent.mkdir(parents=True, exist_ok=True), shutil.copy2(AUTOSTART, SAVED)))
+    for name in FILES:
+        put(UNITS / name, (REPO / "systemd" / name).read_text())
+    for name in DROPINS:
+        put(UNITS / name, DROPIN)
+    put(AUTOSTART, wanted)
+    systemctl("daemon-reload")                  # applies the drop-ins to the Orca that is open now, too
+    systemctl("start", "orca-guard.service")
+    systemctl("enable", "--now", "test-copies.timer")
+
+
+def undo():
+    systemctl("disable", "--now", "test-copies.timer", check=False)
+    systemctl("stop", "orca-guard.service", check=False)   # KillMode=process: Orca stays open
+    if SAVED.exists():
+        do(f"put back {AUTOSTART}", lambda: shutil.copy2(SAVED, AUTOSTART))
+        remove(SAVED)
+    for name in FILES + DROPINS:
+        remove(UNITS / name)
+    systemctl("daemon-reload")
+
+
+def status():
+    for unit in ("orca-guard.service", "test-copies.timer"):
+        r = subprocess.run(["systemctl", "--user", "is-active", unit], capture_output=True, text=True)
+        print(f"{unit}: {r.stdout.strip()}")
+    print(f"login entry goes through the guard: {'yes' if AUTOSTART.exists() and 'orca-guard' in AUTOSTART.read_text() else 'no'}")
+
+
+if __name__ == "__main__":
+    cmd = next((a for a in sys.argv[1:] if not a.startswith("-")), "")
+    if cmd not in ("install", "undo", "status"):
+        sys.exit(__doc__)
+    {"install": install, "undo": undo, "status": status}[cmd]()

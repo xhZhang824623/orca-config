@@ -1,0 +1,15 @@
+[Unit]
+Description=Reopen Orca when it crashes or is killed; leave it closed when Neal quits it
+PartOf=graphical-session.target
+After=graphical-session.target
+StartLimitIntervalSec=600
+StartLimitBurst=4
+
+[Service]
+ExecStart=/usr/bin/python3 /home/nealzhang/orca/projects/Orca环境搭建/bin/orca-guard run
+# Orca's helper processes live in this unit: one of them killed for memory must not take the rest along,
+# and stopping or restarting the guard must not close Orca.
+OOMPolicy=continue
+KillMode=process
+Restart=on-failure
+RestartSec=5

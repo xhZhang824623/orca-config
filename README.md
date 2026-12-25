@@ -8,7 +8,8 @@
 |---|---|
 | `config/agent-roles.yaml` | 角色分配表：哪个 agent/模型担任什么角色。只在主人通过决策卡选择后修改 |
 | `skills/multi-agent-collab/` | 多 Agent 协作剧本，链接到各个开发经理 bot 的 `skills/` 目录 |
-| `bin/slot-lease` | 本地槽位按需租用工具（acquire / release / status / reap / prep），每小时由 systemd 定时任务 `slot-lease-reap` 回收孤儿槽位 |
+| `bin/slot-lease` | 本地槽位按需租用工具（acquire / release / status / reap / prep），能不能再起一套由 `test-copies` 按实际副本数和内存决定；每小时由 systemd 定时任务 `slot-lease-reap` 回收孤儿槽位 |
+| `bin/test-copies` | 本地测试环境副本的上限（每分钟由 `test-copies.timer` 检查）：按副本数和内存算，直接用 `docker compose` 起的也算；超了先停最久没人用、没标保留的，只停不删；都在用就只提醒负责的 bot。`status` 看全貌，`start` / `stop` / `keep` / `room` / `full-test` / `limit`。数字都在 `config/test-copies.json` |
 | `bin/feishu-push` | bot 推送飞书卡片，只用中文、说人话（脚本拦英文、超长和只写编号的标题）。`--task` 开一张实时进度卡并原地更新（改卡不响铃）；需要拍板时 `--ask/--about/--now/--option` 单独发一张黄色决策卡到对话底部，卡头就是问题、每个 bot 固定编号 D12，锁屏预览带问题和选项；`--decided` 接受「A」「1A 2B」「D12 A」「都按建议」。完成默认静默，`--notify --headline --you` 发结果卡，失败自动发红色结果卡。`--pending` 给所有待定问题编号 #1 #2，`--answer '#1 A'` 在早报里代答并叫醒 bot；`--recent` 列 24 小时内的结果。免打扰 23:00–08:30 新卡压到 08:30 再发（`--urgent` 例外）。没回复默认等着，`--default` 只用于 `config/feishu-defaults.json` 里预先授权的动作，到点由定时任务叫醒 bot。`--demo` 用单独的状态目录发演示卡。systemd 定时任务 `feishu-push-reap` 每 10 分钟：发出压着的卡、叫醒到点的默认、按助手最近的活动更新超时卡，可能卡住时才标红并提醒一次 |
 | `config/feishu-defaults.json` | Neal 预先授权的「没回复就按默认做」的动作（只放可撤回的）；空表示 bot 一律等回复 |
 | `bin/partner-core` | 每晚 23:30（`partner-core.timer`）把各助手的 SOUL 和自带技能、Neal 的画像偏好、全局规则从原处收进私有仓库 `~/partner`（GitHub `partner-core`），每处改动都提交；推到 GitHub，刷新 Dropbox 里的只读副本。`drift` 只看不改；`status` 给早报一句话。Juan-Assistant 和其他助手一样收。第二阶段：别处（笔记本、GitHub 网页）推上来的规则改动，`sync` 只取不合，早报提示「要你合并」；`review` 列出改动并查密钥，Neal 同意后 `apply --yes` 先收本机改动、再合并、查密钥、写回原处（被替换的文件先备份）、推送；有冲突或像密钥就整个撤销。`apply` 只合 `review` 记下的那个版本（之后又有新提交就要重看），一次同意只合一次；只写回这次合并改到的文件，且原处文件在这几秒里被改过就不动；符号链接一律不收，Dropbox 副本也不跟链接；改到 `secrets/recipients.txt`（新设备能开机密）要另加 `--devices` |
@@ -32,6 +33,8 @@
 | `bin/worklog-card` | 日报部分的排版（day-card 调用；也能单独发）：每个 KR 一个模块，下面【项目】和编号事项，行末状态变彩色标签（完成绿、进行中橙、观察灰），明日计划和问题并排，折叠区放纯文本供复制粘贴 |
 | `bin/resume-after-boot` | Orca 重新启动后（timer 每 3 分钟查一次；电脑重启、桌面崩溃后重新登录都算，每次 Orca 启动只跑一次）：找出被打断的 worker（进程没了但还是进行中）和还在「进行中」的实时卡，按 bot 分组，在各 bot 私聊里发一条「【重启续跑】」让它检查、接着做；Juan 的不发 |
 | `bin/host-guard` | 常驻（`systemd/host-guard.service`）：盯着 Xorg 日志，桌面一崩（「removing GPU device」/ signal 11）就停掉崩溃前 5 分钟内启动的 `--privileged` 容器，并在助理私聊发一张卡说明；`--check --dry-run` 试跑。起因：2026-12-17 测试容器里一条不加过滤的 `udevadm trigger` 让桌面崩了 12 次 |
+| `bin/orca-guard` | 常驻（`systemd/orca-guard.service`，登录时由自启项拉起）：Orca 崩溃、被杀、报错退出就约 10 秒内重开；正常退出不重开；注销关机不重开；10 分钟内连续失败 3 次停手并在飞书提醒一次。`orca-guard status` 看最近发生了什么 |
+| `bin/host-memory-setup` | 一条命令安装或撤销上面的 `orca-guard` 和 `test-copies`（`install` / `undo` / `status`，可加 `--dry-run`），不影响正在开着的 Orca 和容器 |
 | `bin/lock-after-autologin` | 登录自启动：GDM 自己登录的（开机自动登录，或桌面崩溃后的定时登录）45 秒后锁屏；手动输密码登录的不锁 |
 | `bin/worker-start` | bot 派 worker 的唯一入口：参数同 `orca orchestration worker-start`，按 `model-policy` 自动补 `--model`/`--effort`（不补时 Orca 会用默认的 opus + medium）；锁着的模型一律换掉，按 Fable → Opus → AGY → Codex 取能用的最好的；`--risk high|hard_bug` 用 xhigh；复用终端时先把那个对话改成当前模型；Antigravity 额度不够时拒绝并提示改派 Codex |
 | `bin/quota-recovery` | 每分钟检查：worker 撞额度就停掉、选好当前最好的模型，叫醒派工的对话原样运行接手命令，没接上给 Neal 发飞书卡；被打断的话题和意外退出的 worker 交回原对话。`drill` 演练，见 `docs/REBUILD.md` |

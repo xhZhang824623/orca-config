@@ -1,0 +1,591 @@
+#!/usr/bin/python3
+"""Keep the local test environment copies from eating the workstation's memory, without getting in anybody's way.
+
+A copy is a set of containers that talk to each other: gateway, API, web, worker, its own database. One Orca workspace
+can hold many, and developers start them with plain `docker compose`, so this looks at the containers themselves:
+those of a compose project named sde-o<number>-…, grouped by the network they share. Everything else on the machine
+(the main stack, GPU services, other projects) is never touched, and this program can only run four docker commands:
+ps, inspect, stop, start. It cannot delete anything.
+
+Every minute (test-copies.timer) it checks four limits, all in config/test-copies.json: full copies, test databases,
+the memory all test containers use together (it acts 1 GB below tests_max_gb), and the memory the host has left.
+Over a limit it stops the copy unused for the longest time. If every copy is in use or kept, it stops nothing and
+tells the bot that owns them, once.
+
+A copy is in use if, in the last idle_minutes: somebody reached its gateway, API or pages (network traffic), its
+containers were working (CPU), a test or an exec ran in it, another container was attached to its network, or a
+container of it was started. Whatever cannot be measured counts as in use.
+
+  test-copies status                 the copies: memory, who uses them, which are kept
+  test-copies start NAME [--force]   bring a stopped copy back (NAME: pt, o2-…/pt, or a port such as 8300)
+  test-copies stop NAME [--force]    stop one now; the data stays (--force: even if it is in use)
+  test-copies keep NAME [WHY]        never stop this one
+  test-copies unkeep NAME
+  test-copies room                   before you start a new copy: make room; exit 3 and say why if there is none
+  test-copies full-test -- CMD …     run a full test suite, one at a time on this machine (shared lock)
+  test-copies sweep [--dry-run]      the timer's check
+  test-copies limit                  the memory ceiling for all copies: the command to install it, and to undo it
+"""
+import argparse
+import fcntl
+import http.client
+import importlib.machinery
+import importlib.util
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+import time
+from collections import Counter
+from contextlib import contextmanager
+from datetime import datetime
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+CONF = json.loads(Path(os.environ.get("TEST_COPIES_CONFIG", HERE.parent / "config/test-copies.json")).read_text())
+STATE = Path(os.environ.get("TEST_COPIES_STATE", Path.home() / ".local/state/test-copies"))
+ME = "~/orca/projects/Orca环境搭建/bin/test-copies"
+GB = 1024 ** 3
+HIGH_GB = CONF["tests_max_gb"] - 1          # reclaim starts here in the slice, and so does making room here
+IDLE = CONF["idle_minutes"] * 60
+CPU_BUSY = 0.10                             # of one core, all containers of a copy together; idle ones use 0.01-0.05
+PACKETS, BYTES = 20, 3000                   # per minute and network; an idle container gets 10-15 packets, <2000 bytes
+MIN_GAP, MAX_GAP = 30, 600                  # seconds between two samples for a rate to mean anything
+NOTICE_AGAIN = 6 * 3600
+DB = ("pg", "postgres", "redis")
+BACKGROUND = DB + ("worker", "beat")
+TEST_RE = re.compile(r"manage\.py test|pytest|vitest|run-tests")
+
+
+# ---- the outside world (tests replace these) ----
+
+def docker(verb, *args):
+    if verb not in ("ps", "inspect", "stop", "start"):
+        raise ValueError(f"docker {verb} is not allowed here")
+    r = subprocess.run(["docker", verb, *args], capture_output=True, text=True, timeout=300)
+    if r.returncode and verb != "inspect":     # inspect: a container may vanish in between; the rest is still printed
+        raise RuntimeError(f"docker {verb}: {r.stderr.strip()[:300]}")
+    return r.stdout
+
+
+def docker_get(path):
+    """GET on Docker's socket (counters that `docker stats` needs seconds for)."""
+    c = http.client.HTTPConnection("docker", timeout=10)
+    c.sock = socket.socket(socket.AF_UNIX)
+    c.sock.settimeout(10)
+    try:
+        c.sock.connect("/var/run/docker.sock")
+        c.request("GET", path)
+        r = c.getresponse()
+        body = r.read()
+        return json.loads(body) if r.status == 200 else None
+    finally:
+        c.close()
+
+
+def host_free():
+    return int(re.search(r"MemAvailable:\s+(\d+)", Path("/proc/meminfo").read_text()).group(1)) * 1024
+
+
+def tell(owner_dir, text):
+    """Wake the bot that owns the copies, the same way resume-after-boot does. True if it went out."""
+    loader = importlib.machinery.SourceFileLoader("resume_after_boot", str(HERE / "resume-after-boot"))
+    rb = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(rb)
+    return rb.fp.wake(rb.bot_of(owner_dir), text)
+
+
+# ---- state ----
+
+@contextmanager
+def state():
+    STATE.mkdir(parents=True, exist_ok=True)
+    with open(STATE / ".lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        f = STATE / "state.json"
+        try:
+            s = json.loads(f.read_text())
+        except (OSError, json.JSONDecodeError):
+            s = {}                             # lost: every copy counts as used just now
+        for k in ("used", "samples", "keep", "stopped", "notice"):
+            s.setdefault(k, {})
+        yield s
+        tmp = f.with_suffix(".tmp")
+        tmp.write_text(json.dumps(s, ensure_ascii=False, indent=1))
+        tmp.replace(f)
+
+
+def log(event, **data):
+    STATE.mkdir(parents=True, exist_ok=True)
+    with (STATE / "events.jsonl").open("a") as f:
+        f.write(json.dumps({"at": time.strftime("%Y-%m-%d %H:%M:%S"), "event": event, **data}, ensure_ascii=False) + "\n")
+
+
+# ---- what is there ----
+
+def epoch(iso):
+    return datetime.fromisoformat(iso[:19] + "+00:00").timestamp()
+
+
+class Box:
+    """One container."""
+    def __init__(self, d):
+        labels = d["Config"].get("Labels") or {}
+        self.id, self.name = d["Id"], d["Name"].lstrip("/")
+        self.project = labels.get("com.docker.compose.project", "")
+        self.service = labels.get("com.docker.compose.service", "")
+        self.oneoff = labels.get("com.docker.compose.oneoff") == "True"
+        self.dir = labels.get("com.docker.compose.project.working_dir", "")
+        self.running = d["State"]["Status"] in ("running", "restarting", "paused")
+        self.started = epoch(d["State"]["StartedAt"]) if self.running else 0
+        self.nets = set((d.get("NetworkSettings") or {}).get("Networks") or {}) - {"bridge", "host", "none"}
+        self.ports = {int(b["HostPort"]) for v in (d["HostConfig"].get("PortBindings") or {}).values() for b in v or []
+                      if b.get("HostPort")}
+        self.slice = d["HostConfig"].get("CgroupParent") or ""
+        self.vanishes = bool(d["HostConfig"].get("AutoRemove"))   # `--rm`: stopping it would delete it
+        self.execs = d.get("ExecIDs") or []
+        self.health = " ".join((d["Config"].get("Healthcheck") or {}).get("Test") or [])
+        self.command = " ".join((d["Config"].get("Entrypoint") or []) + (d["Config"].get("Cmd") or []))
+        # a copy's container: compose project sde-o<number>-…, and the container is named after it
+        self.ours = bool(re.search(CONF["project"], self.project)) and self.name.startswith(self.project + "-")
+        self.mem = self.stat = None
+
+    def role(self, kinds):
+        return self.service.endswith(kinds)
+
+    def measure(self):
+        """Memory now, and the counters that only grow: CPU, packets, bytes. None if Docker does not say."""
+        try:
+            s = docker_get(f"/containers/{self.id}/stats?stream=false&one-shot=true")
+            m = s["memory_stats"]
+            self.mem = m["usage"] - m.get("stats", {}).get("inactive_file", 0)
+            nets = (s.get("networks") or {}).values()
+            self.stat = {"cpu": s["cpu_stats"]["cpu_usage"]["total_usage"] / 1e9, "nets": len(nets),
+                         "packets": sum(n["rx_packets"] for n in nets), "bytes": sum(n["rx_bytes"] for n in nets)}
+        except (OSError, KeyError, TypeError, ValueError, http.client.HTTPException):
+            self.mem = self.stat = None
+
+    def someone_inside(self):
+        """A `docker exec` is running in it (the container's own health check does not count)."""
+        for i in self.execs:
+            e = docker_get(f"/exec/{i}/json")
+            if e and e.get("Running"):
+                args = " ".join(e["ProcessConfig"].get("arguments") or [])
+                if not (self.health and args and args.removeprefix("-c ") in self.health):
+                    return True
+        return False
+
+
+class Copy:
+    def __init__(self, project, name, boxes, conf_keep):
+        self.boxes, self.short = boxes, name
+        self.key = f"{project.removeprefix('sde-')}/{name}"
+        self.nets = set().union(*(b.nets for b in boxes))
+        self.ports = sorted(set().union(*(b.ports for b in boxes)))
+        self.up = [b for b in boxes if b.running]
+        parts = [b for b in boxes if not b.oneoff]
+        self.kind = "test" if not parts else "db" if all(b.role(DB) for b in parts) else "full"
+        self.dir = next((b.dir for b in sorted(self.up or boxes, key=lambda b: b.oneoff)), "")
+        k = next((k for k in conf_keep if k["port"] in self.ports), {})
+        self.keep, self.extra = k.get("why"), bool(k.get("extra"))
+        self.used, self.why, self.busy = 0, "", None
+
+    @property
+    def mem(self):
+        return sum(b.mem or 0 for b in self.up)
+
+    @property
+    def counted(self):
+        return bool(self.up) and not self.extra
+
+    def label(self):
+        front = sorted(set().union(*(b.ports for b in self.boxes if not b.role(DB)))) or self.ports
+        return (self.key.split("/")[0] if self.short == "main" else self.short) + (f"（{front[0]}）" if front else "")
+
+
+def group(boxes):
+    """Copies: containers of one project that share a network. One-off test runs join the copy whose network they use."""
+    copies, by_project = [], {}
+    for b in boxes:
+        if b.ours:
+            by_project.setdefault(b.project, []).append(b)
+    for project, members in sorted(by_project.items()):
+        sets = []
+        for b in members:
+            tag = b.nets or {"prefix:" + b.service.split("-")[0]}
+            joined = [s for s in sets if s[0] & tag]
+            sets = [s for s in sets if s not in joined]
+            sets.append((set(tag).union(*(s[0] for s in joined)), [b] + [x for s in joined for x in s[1]]))
+        taken = set()
+        for tags, group_ in sorted(sets, key=lambda s: sorted(s[0])):
+            parts = [b for b in group_ if not b.oneoff] or group_
+            prefix = Counter(b.service.split("-")[0] for b in sorted(parts, key=lambda b: b.name)).most_common(1)[0][0]
+            name = "main" if prefix == "sde" else prefix
+            if name in taken:
+                name = sorted(tags)[0].removeprefix(project + "_").removeprefix("prefix:")
+            taken.add(name)
+            copies.append(Copy(project, name, sorted(group_, key=lambda b: b.name), CONF["keep"]))
+    return copies
+
+
+class World:
+    """Everything at one moment, with who uses what. Reading it updates the samples in the state."""
+    def __init__(self, s):
+        self.s, self.now = s, time.time()
+        ids = docker("ps", "-aq", "--no-trunc").split()
+        self.boxes = [Box(d) for d in (json.loads(docker("inspect", *ids) or "[]") if ids else [])]
+        self.copies = group(self.boxes)
+        for c in self.copies:
+            hand = s["keep"].get(c.key)
+            if hand:
+                c.keep = hand["why"] if hand["on"] else None
+        self.others = [b for b in self.boxes if b.running and not b.ours and re.search(CONF["test_containers"], b.name)]
+        seen = [b for c in self.copies for b in c.up] + self.others
+        for b in seen:
+            b.measure()
+        self.freed = 0                         # dry run: what the stops would have given back
+        for c in self.copies:
+            if c.up:
+                c.busy = self.evidence(c)
+                newest = max(b.started for b in c.up)
+                last = s["used"].get(c.key)
+                if c.busy or last is None:     # never seen before: nobody knows, so it counts as used now
+                    s["used"][c.key] = last = {"at": self.now, "why": c.busy or "刚开始观察"}
+                elif newest > last["at"]:
+                    s["used"][c.key] = last = {"at": newest, "why": "刚启动过"}
+                c.used, c.why = last["at"], last["why"]
+        fresh = {}
+        for b in seen:
+            old = s["samples"].get(b.id)
+            if old and self.now - old["at"] < MIN_GAP:
+                fresh[b.id] = old              # too soon for a rate: keep the older sample to measure from
+            elif b.stat:
+                fresh[b.id] = {"at": self.now, **b.stat}
+        s["samples"] = fresh
+
+    def evidence(self, c):
+        """Why the copy is in use right now, or None."""
+        if any(b.oneoff for b in c.up):
+            return "正在跑测试"
+        if any(b.vanishes for b in c.up):
+            return "里面有停了就会被删掉的容器"
+        guest = next((b for b in self.boxes if b.running and b not in c.boxes and b.nets & c.nets), None)
+        if guest:
+            return f"有别的容器在用它（{guest.name}）"
+        cpu = 0
+        for b in c.up:
+            try:
+                if b.someone_inside():
+                    return "有人在容器里执行命令"
+            except (OSError, ValueError, KeyError, http.client.HTTPException):
+                return "读不到数据，按在用算"
+            old = self.s["samples"].get(b.id)
+            if b.stat is None:
+                return "读不到数据，按在用算"
+            if old is None:
+                if self.now - b.started > MAX_GAP:
+                    return "刚开始观察"
+                continue                       # just started: its start time already counts
+            gap = self.now - old["at"]
+            if gap < MIN_GAP:
+                continue
+            if gap > MAX_GAP:
+                return "隔了太久没观察，按在用算"
+            d = {k: b.stat[k] - old[k] for k in ("cpu", "packets", "bytes")}
+            if min(d.values()) < 0:
+                return "刚重启过"
+            cpu += d["cpu"] / gap
+            per = gap / 60 * max(1, b.stat["nets"])
+            if not b.role(BACKGROUND) and (d["packets"] / per >= PACKETS or d["bytes"] / per >= BYTES):
+                return "有人在访问"
+        return "后台在忙" if cpu >= CPU_BUSY else None
+
+    # --- limits ---
+    def total(self):
+        return sum(c.mem for c in self.copies) + sum(b.mem or 0 for b in self.others)
+
+    def free(self):
+        return host_free() + self.freed
+
+    def count(self, kind):
+        return sum(c.counted and c.kind == kind for c in self.copies)
+
+    def over(self, more_full=0, more_gb=0):
+        """The limits that are broken, in plain words; with what is about to be added."""
+        out = {}
+        full, db, total, free = self.count("full") + more_full, self.count("db"), self.total() / GB, self.free() / GB
+        if full > CONF["max_full"]:
+            out["full"] = f"完整副本 {full} 套，上限 {CONF['max_full']} 套"
+        if db > CONF["max_test_db"]:
+            out["db"] = f"测试数据库 {db} 套，上限 {CONF['max_test_db']} 套"
+        if total + more_gb > HIGH_GB:
+            out["total"] = f"测试容器一共用了 {total:.1f} GB{f'，还要加 {more_gb:g} GB' if more_gb else ''}，上限 {HIGH_GB:g} GB"
+        if free - more_gb < CONF["host_free_gb"]:
+            out["free"] = f"电脑只剩 {free:.1f} GB 可用内存{f'，还要用掉 {more_gb:g} GB' if more_gb else ''}，至少要留 {CONF['host_free_gb']:g} GB"
+        return out
+
+    def idle(self):
+        """What may be stopped, the longest unused first."""
+        return sorted((c for c in self.copies if c.up and not c.keep and not c.busy and self.now - c.used >= IDLE),
+                      key=lambda c: c.used)
+
+    def make_room(self, dry=False, **more):
+        """Stop idle copies until nothing is over its limit. Returns (what is still over, what was stopped)."""
+        stopped = []
+        while True:
+            over = self.over(**more)
+            pick = next((c for c in self.idle() if over and (
+                "total" in over or "free" in over or (c.kind in over and not c.extra))), None)
+            if pick is None:
+                return over, stopped
+            self.stop(pick, "；".join(over.values()), dry)
+            stopped.append(pick)
+
+    def stop(self, c, why, dry=False):
+        assert all(b.ours for b in c.boxes) and not c.keep
+        mem = c.mem
+        up = [b for b in c.up if not (b.oneoff or b.vanishes)]     # those would be deleted by a stop
+        names = [b.name for b in up]
+        if not dry:
+            app, db = [b.id for b in up if not b.role(DB)], [b.id for b in up if b.role(DB)]
+            for ids in (app, db):              # the database last, so it closes cleanly
+                if ids:
+                    docker("stop", "-t", "20", *ids)
+            self.s["stopped"][c.key] = {"at": self.now, "why": why, "containers": names}
+            log("stopped", copy=c.key, why=why, mem_gb=round(mem / GB, 2), last_used=c.why,
+                idle_min=int((self.now - c.used) / 60), containers=names)
+        else:
+            self.freed += mem
+        c.up = []
+
+    # --- for people ---
+    def find(self, name):
+        hits = [c for c in self.copies if name in (c.key, c.short, c.key.split("/")[0]) or
+                (name.isdigit() and int(name) in c.ports)]
+        exact = [c for c in hits if c.key == name] or ([c for c in hits if c.up] if len(hits) > 1 else hits) or hits
+        if len(exact) != 1:
+            names = "、".join(c.key for c in (exact or self.copies))
+            sys.exit(f"{'不止一套叫' if exact else '没有找到'} {name}。{'写全名' if exact else '现有的'}：{names}")
+        return exact[0]
+
+    def line(self, c):
+        ago = int((self.now - c.used) / 60)
+        used = "现在在用" if c.busy else f"{ago} 分钟没人用" if ago else "刚用过"
+        return (f"{c.label()} {c.mem / GB:.1f} GB，{used}（{c.why}）" + (f"，保留：{c.keep}" if c.keep else ""))
+
+    def tests(self):
+        """Who has a full test run going: test containers up for more than five minutes. Parallel parts count as one."""
+        def full(b):
+            return b.running and self.now - b.started > 300 and TEST_RE.search(b.command)
+        return ([c.label() for c in self.copies if any(b.oneoff and full(b) for b in c.up)]
+                + [b.name for b in self.others if full(b)][:1])
+
+
+def explain(w, over):
+    return ("；".join(over.values()) + "。\n现在开着的：\n" + "\n".join(f"- {w.line(c)}" for c in w.copies if c.up)
+            + f"\n没有能自动停的：每一套要么在用、要么标了保留、要么闲置不到 {CONF['idle_minutes']} 分钟。")
+
+
+def notice(w, over):
+    """Tell the owner once that everything is taken; again only when the set of copies changes, or after six hours."""
+    tests = w.tests()
+    if len(tests) > 1:
+        over = {**over, "tests": f"同时在跑 {len(tests)} 份全量测试（{'、'.join(tests)}），应该一份一份跑"}
+    n = w.s["notice"]
+    if not over:
+        w.s["notice"] = {k: n[k] for k in ("sent", "at") if k in n}
+        return
+    up = [c for c in w.copies if c.up]
+    sig = "|".join(sorted(over) + sorted(c.key for c in up))
+    if n.get("seen") != sig:
+        n.update(seen=sig, since=w.now)
+    by_count = set(over) <= {"full", "db"}     # memory is urgent; one too many can wait, it is often a quick swap
+    if w.now - n["since"] < (600 if by_count else 50):
+        return
+    if by_count and any(c.up and not c.keep and w.now - c.used > 300 for c in w.copies):
+        return                                 # only one too many, and one is falling idle: it will go by itself
+    if w.now - n.get("tried", 0) < 600 or (n.get("sent") == sig and w.now - n.get("at", 0) < NOTICE_AGAIN):
+        return
+    newest = max(up, key=lambda c: max(b.started for b in c.up), default=None)
+    text = ("【测试环境超出上限】" + explain(w, over) + "\n所以什么都没停，谁的工作都没受影响。"
+            + (f"\n最后开起来的是 {newest.label()}，它可以继续用。" if newest else "")
+            + f"\n请看看哪一套已经用完：`{ME} stop 名字`，数据都会留着，`{ME} start 名字` 就能重新起来。"
+              f"开新的一套之前先跑 `{ME} room`；全量测试排队跑（`{ME} full-test -- 命令`）。这条不用回复，回 NO_REPLY。")
+    n["tried"] = w.now
+    if tell(newest.dir if newest else "sentireecosystem", text):
+        n.update(sent=sig, at=w.now)
+        log("told the owner", over=list(over.values()))
+
+
+# ---- commands ----
+
+def cmd_sweep(a):
+    with state() as s:
+        w = World(s)
+        over, stopped = w.make_room(dry=a.dry_run)
+        for c in stopped:
+            print(f"{'会停' if a.dry_run else '已停'}：{c.key}（{int((w.now - c.used) / 60)} 分钟没人用）")
+        if a.dry_run:
+            print("；".join(over.values()) or "没有超出上限")
+        else:
+            notice(w, over)
+
+
+def cmd_room(a):
+    with state() as s:
+        w = World(s)
+        over, stopped = w.make_room(more_full=1, more_gb=1.5)
+        for c in stopped:
+            print(f"已停下闲置的 {c.label()} 腾位置，数据都在；要用时：{ME} start {c.key}")
+        if not over:
+            print("有位置，可以起新的一套。")
+            return 0
+        print(f"现在没有位置再起一套：{explain(w, over)}\n"
+              f"可以：用完一套就停掉它（{ME} stop 名字），或者等一套闲下来再试。实在急，直接起也不会被拦，但内存不够时整台电脑会变慢。")
+        return 3
+
+
+def cmd_status(a):
+    with state() as s:
+        w = World(s)
+    up = [c for c in w.copies if c.up]
+    print(f"完整副本 {w.count('full')}/{CONF['max_full']}，测试数据库 {w.count('db')}/{CONF['max_test_db']}，"
+          f"测试容器共用 {w.total() / GB:.1f} GB（到 {HIGH_GB:g} GB 开始腾位置），电脑还剩 {w.free() / GB:.1f} GB（低于 {CONF['host_free_gb']:g} GB 开始腾位置）")
+    for c in up:
+        where = f"{len(c.up)} 个容器，" + ("在总上限里" if all(b.slice == CONF["slice"] for b in c.up) else "还没进总上限")
+        print(f"● {c.key}  {'测试库' if c.kind == 'db' else '完整副本'}{'（不占名额）' if c.extra else ''}  端口 {'/'.join(map(str, c.ports)) or '无'}")
+        print(f"    {w.line(c)}；{where}\n    归属：{c.dir}")
+    for b in w.others:
+        print(f"● {b.name}  测试容器  {(b.mem or 0) / GB:.1f} GB")
+    down = [c for c in w.copies if not c.up]
+    if down:
+        print(f"停着的（{ME} start 名字 可以重新起来）：" + "、".join(
+            c.key + ("（自动停的）" if c.key in s["stopped"] else "") for c in down))
+    over = w.over()
+    if over:
+        print("超出：" + "；".join(over.values()))
+
+
+def cmd_start(a):
+    with state() as s:
+        w = World(s)
+        c = w.find(a.name)
+        names = s["stopped"].get(c.key, {}).get("containers")
+        want = [b for b in c.boxes if not b.running and not b.oneoff and (not names or b.name in names or c.up)]
+        if not want:
+            print(f"{c.key} 已经在跑。")
+            return 0
+        if not a.force and not c.up:
+            over, stopped = w.make_room(more_full=int(c.kind == "full" and not c.extra), more_gb=1.5)
+            for x in stopped:
+                print(f"已停下闲置的 {x.label()} 腾位置，数据都在。")
+            if over:
+                print(f"没有起：{explain(w, over)}\n一定要起就加 --force。")
+                return 3
+        db, app = [b.id for b in want if b.role(DB)], [b.id for b in want if not b.role(DB)]
+        if db:
+            docker("start", *db)
+            time.sleep(3)
+        if app:
+            docker("start", *app)
+        s["stopped"].pop(c.key, None)
+        s["used"][c.key] = {"at": time.time(), "why": "刚启动过"}
+        log("started", copy=c.key, containers=[b.name for b in want])
+        print(f"已起来：{c.key}（{len(want)} 个容器，端口 {'/'.join(map(str, c.ports)) or '无'}）")
+
+
+def cmd_stop(a):
+    with state() as s:
+        w = World(s)
+        c = w.find(a.name)
+        if not c.up:
+            print(f"{c.key} 本来就停着。")
+            return 0
+        if c.keep:
+            sys.exit(f"{c.key} 标了保留（{c.keep}），不停。真要停，先 {ME} unkeep {c.key}")
+        if c.busy and not a.force:
+            sys.exit(f"{c.key} {c.busy}，没有停。确认是你自己的，再加 --force。")
+        w.stop(c, "有人让停的")
+        print(f"已停：{c.key}。数据都在，{ME} start {c.key} 重新起来。")
+
+
+def cmd_keep(a, on=True):
+    with state() as s:
+        c = World(s).find(a.name)
+        s["keep"][c.key] = {"on": on, "why": getattr(a, "why", None) or "手动保留", "at": time.time()}
+        log("keep" if on else "unkeep", copy=c.key)
+        print(f"{c.key}：{'以后不会自动停' if on else '取消保留，闲置时可以自动停'}")
+
+
+def cmd_full_test(a):
+    """The lock is the one the 学苑 test kit already takes (its be.sh, fe.sh and full.sh), so both queue together."""
+    cmd = a.command[1:] if a.command[:1] == ["--"] else a.command
+    if not cmd:
+        sys.exit("要跑什么？例：test-copies full-test -- ./run-tests.sh")
+    path, end = Path(CONF["full_test_lock"]), time.time() + a.wait * 60
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a") as lock:
+        said = False
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.time() > end:
+                    sys.exit(f"等了 {a.wait} 分钟，前面的全量测试还没跑完，这次没有跑。")
+                if not said:
+                    print("前面有一份全量测试在跑，排队中……", flush=True)
+                    said = True
+                time.sleep(2)
+        while True:
+            with state() as s:
+                over, _ = World(s).make_room(more_gb=0)
+            if "free" not in over:
+                break
+            if time.time() > end:
+                sys.exit(f"没有跑：{over['free']}")
+            print(f"{over['free']}，等内存……", flush=True)
+            time.sleep(30)
+        return subprocess.run(cmd, env=dict(os.environ, HELD="1")).returncode   # HELD: be.sh, do not take the lock again
+
+
+def cmd_limit(a):
+    sl, props = CONF["slice"], f"MemoryHigh={HIGH_GB}G MemoryMax={CONF['tests_max_gb']}G MemorySwapMax={CONF['tests_swap_gb']}G"
+    now = Path("/sys/fs/cgroup") / sl
+    if now.is_dir():
+        have = {n: (now / n).read_text().strip() for n in ("memory.current", "memory.high", "memory.max", "memory.swap.max")}
+        print(f"{sl} 现在：" + "，".join(f"{k} {v if v == 'max' else f'{int(v) / GB:.1f} GB'}" for k, v in have.items()))
+    else:
+        conf = Path(f"/etc/systemd/system.control/{sl}.d")
+        print(f"{sl}：{'已经设好，还没有容器在里面' if conf.is_dir() else '还没安装'}")
+    print(f"\n安装（改了数字以后也是再跑一次这条）：\n  sudo systemctl set-property {sl} {props}\n撤销：\n"
+          f"  sudo systemctl set-property {sl} MemoryHigh=infinity MemoryMax=infinity MemorySwapMax=infinity && "
+          f"sudo rm -r /etc/systemd/system.control/{sl}.d")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    for name in ("status", "room", "limit"):
+        sub.add_parser(name)
+    sub.add_parser("sweep").add_argument("--dry-run", action="store_true")
+    for name in ("start", "stop"):
+        p = sub.add_parser(name)
+        p.add_argument("name")
+        p.add_argument("--force", action="store_true")
+    p = sub.add_parser("keep")
+    p.add_argument("name")
+    p.add_argument("why", nargs="?")
+    sub.add_parser("unkeep").add_argument("name")
+    p = sub.add_parser("full-test")
+    p.add_argument("--wait", type=int, default=60, help="minutes to queue at most")
+    p.add_argument("command", nargs=argparse.REMAINDER)
+    a = ap.parse_args()
+    return {"status": cmd_status, "room": cmd_room, "limit": cmd_limit, "sweep": cmd_sweep, "start": cmd_start,
+            "stop": cmd_stop, "keep": cmd_keep, "unkeep": lambda a: cmd_keep(a, False), "full-test": cmd_full_test}[a.cmd](a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

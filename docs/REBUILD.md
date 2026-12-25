@@ -28,7 +28,7 @@
    - `lark-channel-bridge`（飞书 ↔ claude / codex / agy 的聊天桥）
    - `codex`
 3. Claude Code（`claude`，本机 alias 为 `claude --effort max`）。
-4. Orca 桌面端（`orca.desktop` 在仓库 `systemd/`，放到 `~/.local/share/applications/`，并设开机自启）。
+4. Orca 桌面端（`orca.desktop` 在仓库 `systemd/`，放到 `~/.config/autostart/`；它经过 `bin/orca-guard` 打开 Orca，装法见「主机内存」一节）。
 5. `gh auth login`（GitHub，bot 用它读写仓库）。
 
 ## 2. 克隆仓库和项目
@@ -148,6 +148,68 @@ Social-Assistant 已连接「Xianghui家的飞书」，与 Mail-Assistant 同属
 审查通过并授权后，在 Orca Automations 选择 Social-Assistant，时区 Asia/Singapore，每天 09:00 对近期已发帖号清单逐个运行 `bin/social-life monitor x 帖号 --api --live`、`bin/social-life monitor xhs 笔记编号 --live`、`bin/social-life monitor medium 文章编号 --live`。没有 X API 时去掉 `--api`。仅用本人核验过的已发布编号，不能把草稿当成已发。逐条失败报人工处理，禁止自动登录重试。采集结束执行 `bin/social-life digest --days 1`，周一 09:15 再执行 `bin/social-life digest --days 7`。只输出私聊摘要，互动回复逐条另等本人确认。此处只给配置方法，安装脚本不注册任务、不发消息。
 
 
+## 主机内存：Orca 自动重开，测试环境有上限（2026-12-25）
+
+起因：内存用满，内核杀了 Orca 的一个渲染进程，systemd 把同一单元里的其他进程一起停掉，Orca 整个退出，没有东西把它打开。
+
+### 安装、撤销、查看
+
+合并到 master、主检出更新之后运行。不会重启 Orca，也不动任何容器：
+
+```bash
+~/orca/projects/Orca环境搭建/bin/host-memory-setup install    # 先看会做什么：加 --dry-run
+~/orca/projects/Orca环境搭建/bin/host-memory-setup undo       # 撤销：恢复原来的登录自启项，Orca 继续开着
+~/orca/projects/Orca环境搭建/bin/orca-guard status
+~/orca/projects/Orca环境搭建/bin/test-copies status
+```
+
+装了什么：`orca-guard.service`、`test-copies.service/.timer`、两个 `OOMPolicy=continue` 的 drop-in、登录自启项 `orca.desktop`（原件存在 `~/.local/state/orca-guard/`）。
+
+### Orca 看护（`bin/orca-guard`）
+
+- 登录自启项只叫起看护，由看护打开 Orca，所以不会开出两个；看护起不来时，自启项直接打开 Orca，和以前一样。已经开着的 Orca（包括手动打开的）只看着，不重开。
+- 崩溃、被杀、带错误码退出：等 5 秒，确认不是注销或关机，再打开。10 分钟内第 3 次失败就停手，飞书提醒一次；之后有人手动打开，会接着看护。
+- 正常退出不重开。怎么区分：看退出码；手动打开的 Orca 没有退出码可看，就看 `~/.config/orca/SingletonLock`，正常退出会删掉它，崩溃会留下。`kill -9` 和内核杀进程分不开，会重开；想关掉它，用 Orca 自己的退出。
+- 环境变量继承自 systemd 用户管理器，和登录自启程序拿到的一致（2026-12-25 逐个比对过，只差 GNOME 给自启程序加的几个标记），不写进单元文件，也不写进日志。
+- 记录在 `~/.local/state/orca-guard/events.jsonl`。
+
+### 测试环境副本的上限（`bin/test-copies`）
+
+数字只在 `config/test-copies.json` 一处：完整副本 3 套、测试数据库 1 套、测试容器总内存 12 GB（到 11 GB 开始腾位置）、电脑至少留 4 GB、闲置 30 分钟才算没人用。看板那套（3190 页面的后端，端口 8101）保留，另算，不占 3 套的名额。
+
+- 一套副本 = 同一个 compose 项目（`sde-o<数字>-…`）里连在同一个网络上的容器，和在哪个工作区、怎么起的无关。主栈、GPU 服务和其他项目不在范围内。
+- 超了就停「最久没人用、没标保留」的那套，只 `docker stop`。程序只会用 `ps`、`inspect`、`stop`、`start` 四个 docker 命令，删不了东西。
+- 「在用」的依据：网关、接口、页面有网络访问（网关关了访问日志，所以看流量计数），容器在用 CPU，有测试在跑，有人 `docker exec`，有别的容器接在它的网络上，刚启动过。读不到数据、刚开始观察、隔太久没观察，都按在用算。
+- 都在用时什么都不停，只叫醒负责的 bot 一次；情况不变，6 小时后才再提醒。
+- 起新的一套之前跑 `test-copies room`：会先腾位置，没有位置就说明原因（退出码 3）。`slot-lease acquire` 已经自动先跑它。直接 `docker compose up` 不会被拦，一分钟内会被算进去。
+- 停掉的重新起来：`test-copies start 名字`；保留：`test-copies keep 名字 原因`；取消：`unkeep`。
+- 全量测试一次只跑一份：学苑测试脚本（`be.sh`、`fe.sh`、`full.sh`）本来就排在 `/tmp/five-scratch/test.lock` 这把锁上，直接用，不要再包一层。别处的全量测试用 `test-copies full-test -- 命令`，排的是同一把锁。
+- 记录在 `~/.local/state/test-copies/events.jsonl`。
+
+### 所有副本共用的内存总上限（要 sudo，本人运行）
+
+`sdecopies.slice`：到 11 GB 开始回收，12 GB 封顶，交换区最多 1 GB。超了只会在测试容器里面杀进程，不会波及桌面和 Orca。
+
+```bash
+sudo systemctl set-property sdecopies.slice MemoryHigh=11G MemoryMax=12G MemorySwapMax=1G
+```
+
+撤销：
+
+```bash
+sudo systemctl set-property sdecopies.slice MemoryHigh=infinity MemoryMax=infinity MemorySwapMax=infinity && sudo rm -r /etc/systemd/system.control/sdecopies.slice.d
+```
+
+- 加了内存条：改 `config/test-copies.json` 的 `tests_max_gb`，再跑 `bin/test-copies limit`，它按新数字打印这两条命令。
+- 为什么不影响正在跑的容器：`set-property` 只给这一个分组写上限，立即生效，重启后还在；不重启 docker，也不需要 `daemon-reload`（重载可能让正在跑的 GPU 容器丢掉显卡，所以特意避开）。现有容器都在 `system.slice`，不在这个分组里。
+- 现有容器不会自己进去，容器属于哪个分组是创建时定的。下次重建时，在 compose 文件的每个服务里加一行，再照常 `docker compose up -d`：
+
+  ```yaml
+      cgroup_parent: sdecopies.slice
+  ```
+
+  `test-copies status` 会写每一套「在总上限里」还是「还没进总上限」。全部进去之前，靠 `test-copies` 按实际合计用量（超过 11 GB）腾位置，不依赖这个分组。
+
 ## 7. 验证
 
 - [ ] `orca bot list` 能看到所有 bot
@@ -155,6 +217,7 @@ Social-Assistant 已连接「Xianghui家的飞书」，与 Mail-Assistant 同属
 - [ ] `bin/feishu-push --as assistant --to dm --text '重建测试'` 能收到
 - [ ] `systemctl --user list-timers` 里上面 5 个 timer 都在
 - [ ] `bin/slot-lease status` 正常
+- [ ] `bin/host-memory-setup status` 两个单元都在跑，`bin/orca-guard status` 显示 Orca 开着，`bin/test-copies status` 能列出副本
 - [ ] 第二天早上收到早报
 
 ## 规则和每个助手的说明（核心仓库）
