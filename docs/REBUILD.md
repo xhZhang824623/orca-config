@@ -90,7 +90,7 @@ bot 用的 8 个 profile 不用手抄密钥：Orca 链接好各 bot 的飞书应
 | `slot-lease-reap.timer` | 每小时回收孤儿槽位 |
 | `model-policy.timer` | 每 2 分钟按 Claude 和 AGY 额度给所有 bot 换档（Fable 5.2 → Opus 5.6 → AGY → Codex），额度重置或提前恢复时切回；规则见 [AGENT-MODELS](AGENT-MODELS.md) |
 | `feishu-push-reap.timer` | 每 10 分钟：发出免打扰时段压着的卡、叫醒到点的默认决策、把超时的实时进度卡标红；再跑 `needs-you-relay`，把没上飞书的 Orca「Needs you」问题转到飞书 |
-| `feishu-trigger-morning-brief.timer` | 每天早报 |
+| `feishu-trigger-morning-brief.timer` | 工作日 08:45 早报，周末不发（Neal 2026-12-26 定） |
 | `feishu-trigger-feedback-patrol.timer` | 每天 08:30 反馈巡检（结论写进 patrol/<日期>/summary.md 给早报） |
 | `feishu-trigger@.service` | 上面两个 trigger 的模板服务 |
 
