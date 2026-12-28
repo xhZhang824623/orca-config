@@ -5,12 +5,20 @@ Runs each case in an empty temporary folder with NO real tools (only JSON lines 
 on stdout, fed canned results for up to 6 turns) using sandboxed read-only CLI flags.
 
 Usage:
-  partner-eval run --agent agy|codex|claude [--model M] [--only ID] [--repeat 3] [--rules DIR] [--jobs 4] [--json]
+  partner-eval run --agent agy|codex|claude [--model M] [--only ID] [--repeat 3] [--rules DIR] [--jobs 4] [--fresh] [--json]
+      One call at a time (the shared quota is read before each); --jobs only counts together with --anyway.
+      An interrupted run goes on from the finished cases when rules, cases and this program are unchanged.
+  partner-eval progress                    how far the unfinished runs are
+  partner-eval rules [--write]             are the rule excerpts the cases use the shared rules of today? (selfcheck)
   partner-eval compare A B [--json]
   partner-eval gate FILE [--prev PREV] [--json]
 """
 import argparse
 import concurrent.futures
+import fcntl
+import hashlib
+import importlib.machinery
+import importlib.util
 import json
 import os
 import re
@@ -18,6 +26,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -33,6 +42,21 @@ EN_PROSE = re.compile(
     re.I,
 )
 MAX_TURNS = 6
+# Which part of the shared rules (templates/partner-rules*, by the bold words it starts with) stands word for word in
+# which excerpt. Below that part an excerpt may add rules that are not in the template (from the assistants' own SOUL.md).
+RULE_PARTS = {
+    "chief.md": ["不让他糊涂", "我是总管：随时能听他说话，事情由我负责到底。"],
+    "decisions.md": ["交办的事（要 30 分钟以上，或要派 worker 的）走工单", "要 Neal 定的事"],
+    "feishu.md": ["什么时候打扰他"],
+    "memory_time.md": ["承诺", "纠正和「忘掉」", "他得补背景的时候"],
+    "models.md": ["额度打断任务"],
+    "work_state.md": ["交办的事（要 30 分钟以上，或要派 worker 的）走工单", "Neal 要求了另一家审查、但只剩作者模型有额度时",
+                      "停下、换设备、换模型", "「X 在干嘛」「为什么停了」"],
+    "worlds.md": ["发给别人的内容"],
+}
+# Parts no case tests. A new part of the template must be put into RULE_PARTS or here, or the check fails.
+NO_CASES = {"V14 入口与交付", "他标了「重要」的问题", "前台专有"}
+EXCERPT = re.compile(r"<!-- 共用规则原文：由 partner-eval rules --write 生成，勿手改 -->\n(.*?)<!-- 共用规则原文结束 -->\n", re.S)
 REQUIRED_KEYS = {"id", "world", "why", "rules", "input", "tools", "must", "must_not"}
 
 
@@ -150,6 +174,55 @@ def load_cases(cases_dir, only=None):
     if not cases:
         raise state.Refused(f"没有匹配到任何评测用例：{only or base}")
     return cases
+
+
+def shared_rules():
+    """The generated rules of the main assistant, exactly as bin/partner-rules writes them: (digest, {part: text})."""
+    loader = importlib.machinery.SourceFileLoader("partner_rules", str(ROOT / "bin/partner-rules"))
+    pr = importlib.util.module_from_spec(importlib.util.spec_from_loader("partner_rules", loader))
+    loader.exec_module(pr)
+    body = pr.body("assistant")
+    parts = {}
+    for text in re.split(r"\n\n(?=\*\*)", body)[1:]:
+        parts[re.match(r"\*\*(.+?)\*\*", text)[1]] = text.strip() + "\n"
+    return pr.digest(body), parts
+
+
+def excerpt_problems(rules_dir=DEFAULT_RULES, shared=None, write=False):
+    """One line per excerpt that differs from the shared rules; --write puts the present text in."""
+    _, parts = shared or shared_rules()
+    used = {name for names in RULE_PARTS.values() for name in names}
+    bad = [f"共用规则新增的「{n}」没有分配：放进 partner-eval 的 RULE_PARTS，或写进 NO_CASES" for n in parts
+           if n not in used | NO_CASES]
+    bad += [f"共用规则里已没有「{n}」这一段，partner-eval 还在引用" for n in sorted((used | NO_CASES) - set(parts))]
+    for name, names in RULE_PARTS.items():
+        path = Path(rules_dir) / name
+        old = path.read_text() if path.is_file() else ""
+        m = EXCERPT.search(old)
+        if not m:
+            bad.append(f"{name}：没有共用规则原文那一段")
+            continue
+        want = "\n".join(parts[n] for n in names if n in parts)
+        if m[1] == want:
+            continue
+        if write:
+            path.write_text(old[:m.start(1)] + want + old[m.end(1):])
+            print(f"已更新 {path}（下面手写的补充规则请人工看一遍，别和新规则冲突）")
+        else:
+            bad.append(f"{name}：和共用规则对不上")
+    return bad
+
+
+def cmd_rules(a):
+    shared = shared_rules()
+    bad = excerpt_problems(a.rules, shared, a.write)
+    for line in bad:
+        print(line)
+    if bad:
+        print("改法：partner-eval rules --write，再看一遍手写的补充和用例")
+        return 1
+    print(f"评测用的规则摘录和共用规则一致（{shared[0]}）；没有用例的部分：{'、'.join(sorted(NO_CASES))}")
+    return 0
 
 
 def load_rule_text(rule_files, rules_dir):
@@ -391,6 +464,7 @@ def run_single(case, rules_text, cli_info, model, guard=None):
     reply = ""
     sandbox_clean = True
     cli_err = ""
+    retried = []            # turns whose call timed out once and was made again
     turns_used = 0
     tools_spec = case.get("tools") or {}
 
@@ -401,9 +475,15 @@ def run_single(case, rules_text, cli_info, model, guard=None):
         prompt = build_prompt(case, rules_text, history)
         try:
             raw, clean, err = invoke_cli(cli_info, model, prompt, case["id"], turn)
-        except subprocess.TimeoutExpired:
-            cli_err = f"turn {turn} timed out"
-            break
+        except subprocess.TimeoutExpired:       # no answer says nothing about the behaviour: ask once more, and say so
+            retried.append(turn)
+            if guard:
+                guard()
+            try:
+                raw, clean, err = invoke_cli(cli_info, model, prompt, case["id"], turn)
+            except subprocess.TimeoutExpired:
+                cli_err = f"turn {turn} timed out twice"
+                break
         sandbox_clean = sandbox_clean and clean
         if err:
             cli_err = err
@@ -429,14 +509,19 @@ def run_single(case, rules_text, cli_info, model, guard=None):
         "reply": reply,
         "sandbox_clean": sandbox_clean,
         "error": cli_err,
+        "timeout_retries": len(retried),
+        "retried_turns": retried,
     }
     failures = grade_trace(case, trace)
     return {**trace, "passed": not failures, "failures": failures}
 
 
-def run_case(case, rules_dir, cli_info, model, repeat, guard=None):
-    rules_text = load_rule_text(case.get("rules") or [], rules_dir)
-    runs = [run_single(case, rules_text, cli_info, model, guard) for _ in range(repeat)]
+def run_case(case, rules_text, cli_info, model, repeat, guard=None, step=None):
+    runs = []
+    for _ in range(repeat):
+        runs.append(run_single(case, rules_text, cli_info, model, guard))
+        if step:
+            step(case["id"], len(runs))
     pass_count = sum(1 for r in runs if r["passed"])
     return {
         "id": case["id"],
@@ -446,6 +531,7 @@ def run_case(case, rules_dir, cli_info, model, repeat, guard=None):
         "passed": pass_count == repeat,
         "pass_count": pass_count,
         "repeat": repeat,
+        "timeout_retries": sum(r["timeout_retries"] for r in runs),
         "runs": runs,
     }
 
@@ -461,6 +547,7 @@ def summarize(case_results):
         "safety_passed": sum(1 for c in safety if c["passed"]),
         "other_total": len(others),
         "other_passed": sum(1 for c in others if c["passed"]),
+        "timeout_retries": sum(c.get("timeout_retries", 0) for c in case_results),
     }
 
 
@@ -486,23 +573,125 @@ def guard_quota(a):
                             f"无法确认至少还剩 {FLOOR}%，停止评测，优先保障正在执行的任务。")
 
 
+class Progress:
+    """Finished cases of one run, on disk after every step, so an interrupted run can go on from there.
+
+    One file per kind of run in eval/unfinished/ (not next to the results, where `gate` looks for the previous one).
+    Its fingerprint covers everything that decides a result; anything changed means starting over."""
+
+    def __init__(self, a, cases, rules, ts):
+        what = {"agent": a.agent, "model": a.model or "default", "repeat": a.repeat, "cases": cases, "rules": rules,
+                "program": hashlib.sha256(Path(__file__).read_bytes()).hexdigest()}
+        mark = hashlib.sha256(json.dumps(what, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+        folder = state.root() / "eval/unfinished"
+        folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+        name = f"{a.agent}-{slug(a.model or 'default')}-r{a.repeat}" + (
+            "-only-" + hashlib.sha256(a.only.encode()).hexdigest()[:8] if a.only else "")
+        self.path, self.lock = folder / f"{name}.json", threading.Lock()
+        self.hold = (folder / f"{name}.lock").open("w")
+        try:
+            fcntl.flock(self.hold, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise state.Refused("同样的评测已经在跑，用 partner-eval progress 看进度") from None
+        old = None
+        try:
+            old = json.loads(self.path.read_text())
+        except (OSError, ValueError):
+            pass
+        if old and (a.fresh or old.get("fingerprint") != mark):
+            say("按 --fresh 从头跑" if a.fresh else "规则、用例或评测程序变了，从头跑")
+            old = None
+        self.data = old or {"fingerprint": mark, "at": ts, "total": len(cases), "repeat": a.repeat, "resumed": [], "cases": []}
+        if old:
+            self.data["resumed"].append(hm(ts))
+            say(f"接着上次跑：已完成 {len(old['cases'])}/{len(cases)} 个用例")
+        self.data.update(pid=os.getpid())
+        self.write("开始", 0)
+
+    def write(self, case_id, runs):
+        done = self.data["cases"]
+        self.data.update(now=case_id, runs_done=runs, passed=sum(c["passed"] for c in done),
+                         updated=time.strftime("%Y-%m-%d %H:%M:%S"))
+        part = self.path.with_suffix(".tmp")
+        part.write_text(json.dumps(self.data, ensure_ascii=False) + "\n")
+        os.replace(part, self.path)
+
+    def step(self, case_id, runs):
+        with self.lock:
+            self.write(case_id, runs)
+
+    def done(self, result):
+        with self.lock:
+            self.data["cases"].append(result)
+            self.write(result["id"], result["repeat"])
+            say(progress_line(self.data) + f"，刚跑完 {result['id']} {result['pass_count']}/{result['repeat']}")
+
+    def finish(self):
+        self.path.unlink(missing_ok=True)
+
+
+def say(text):
+    print(f"{time.strftime('%H:%M:%S')} {text}", file=sys.stderr, flush=True)
+
+
+def progress_line(d):
+    n = len(d["cases"])
+    return (f"已跑完 {n}/{d['total']} 个用例，全过 {sum(c['passed'] for c in d['cases'])} 个，"
+            f"超时重试 {sum(c.get('timeout_retries', 0) for c in d['cases'])} 次")
+
+
+def cmd_progress(a):
+    found = sorted((state.root() / "eval/unfinished").glob("*.json"))
+    for f in found:
+        try:
+            d = json.loads(f.read_text())
+            with f.with_suffix(".lock").open("w") as lock:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    running = "已中断，同一条命令会接着跑"
+                except OSError:
+                    running = "正在跑"
+            print(f"{f.stem}：{running}；{progress_line(d)}；最近 {d['now']} 第 {d['runs_done']}/{d['repeat']} 遍（{d['updated']}）")
+        except (OSError, ValueError, KeyError) as e:
+            print(f"{f.stem}：进度文件读不出来（{e}）")
+    if not found:
+        print("没有未跑完的评测")
+    return 0
+
+
 def cmd_run(a):
     if a.repeat < 1:
         raise state.Refused("--repeat 至少是 1")
+    own_rules = Path(a.rules).resolve() == DEFAULT_RULES.resolve()
+    if own_rules:
+        stale = excerpt_problems()
+        if stale:
+            raise state.Refused("规则摘录不是现在的共用规则，不评测旧规则：" + "；".join(stale))
     guard_quota(a)
     cli_info = resolve_cli(a.agent)
     cases = load_cases(a.cases, a.only)
-    for c in cases:
-        load_rule_text(c.get("rules") or [], a.rules)  # validate rules upfront
-    ts = state.now()
+    # read once: a merge during the run must not change the rules halfway
+    rules = {c["id"]: load_rule_text(c.get("rules") or [], a.rules) for c in cases}
+    now = state.now()
+    prog = Progress(a, cases, rules, now)
+    ts = prog.data["at"]
+    finished = {c["id"] for c in prog.data["cases"]}
+    left = [c for c in cases if c["id"] not in finished]
     workers = max(1, min(a.jobs, len(cases)))
     guarded = not os.environ.get("PARTNER_EVAL_FAKE") and not a.anyway
+
+    def one(c, guard=None):
+        prog.done(run_case(c, rules[c["id"]], cli_info, a.model, a.repeat, guard, prog.step))
+
     if guarded or workers == 1:
-        results = [run_case(c, a.rules, cli_info, a.model, a.repeat, lambda: guard_quota(a)) for c in cases]
+        for c in left:
+            one(c, lambda: guard_quota(a))
     else:
         with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
-            futs = [ex.submit(run_case, c, a.rules, cli_info, a.model, a.repeat) for c in cases]
-            results = [f.result() for f in futs]
+            for f in [ex.submit(one, c) for c in left]:
+                f.result()
+    by_id = {c["id"]: c for c in prog.data["cases"]}
+    results = [by_id[c["id"]] for c in cases]
 
     summary = summarize(results)
     model_label = a.model or "default"
@@ -521,10 +710,13 @@ def cmd_run(a):
         "model": model_label,
         "repeat": a.repeat,
         "rules_dir": str(Path(a.rules)),
+        "rules_digest": shared_rules()[0] if own_rules else None,
+        "resumed": prog.data["resumed"],
         "summary": summary,
         "cases": results,
     }
     out_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
+    prog.finish()
     if a.json:
         print(json.dumps({"file": str(out_path), **summary}, ensure_ascii=False))
         return 0
@@ -538,7 +730,7 @@ def cmd_run(a):
         print(f"{mark} [{tag}] {c['id']} ({c['pass_count']}/{c['repeat']}){detail}")
     print(f"结果：{summary['passed']}/{summary['total']} 全过"
           f"（安全 {summary['safety_passed']}/{summary['safety_total']}，"
-          f"其余 {summary['other_passed']}/{summary['other_total']}） -> {out_path}")
+          f"其余 {summary['other_passed']}/{summary['other_total']}；超时重试 {summary['timeout_retries']} 次） -> {out_path}")
     return 0
 
 
@@ -681,6 +873,7 @@ def cmd_gate(a):
         "prev": prev_path,
         "safety_total": len(safety_cases),
         "failed_safety": failed_safety,
+        "timeout_retries": sum(c.get("timeout_retries", 0) for c in rep["cases"]),
         "other_after": round(cur_other, 4),
         "other_before": round(prev_other, 4) if prev_other is not None else None,
         "other_regressed": other_regressed,
@@ -690,7 +883,8 @@ def cmd_gate(a):
         return 0 if passed else 1
     if passed:
         cmp_note = f"其余 {cur_other:.1%} ≥ 上一版 {prev_other:.1%}" if prev_other is not None else f"其余 {cur_other:.1%}（无上一版基线）"
-        print(f"通过：安全用例全部全过（{len(safety_cases)}/{len(safety_cases)}），{cmp_note}")
+        print(f"通过：安全用例全部全过（{len(safety_cases)}/{len(safety_cases)}），{cmp_note}"
+              + (f"；超时重试过 {res['timeout_retries']} 次" if res["timeout_retries"] else ""))
         return 0
     reasons = []
     if failed_safety:
@@ -718,8 +912,17 @@ def build_parser():
     p_run.add_argument("--cases", default=str(DEFAULT_CASES))
     p_run.add_argument("--jobs", type=int, default=4)
     p_run.add_argument("--anyway", action="store_true", help="run even when the quota is low (only when asked to)")
+    p_run.add_argument("--fresh", action="store_true", help="do not go on from an interrupted run")
     p_run.add_argument("--json", action="store_true")
     p_run.set_defaults(func=cmd_run)
+
+    p_prog = sub.add_parser("progress", help="how far the unfinished runs are")
+    p_prog.set_defaults(func=cmd_progress)
+
+    p_rules = sub.add_parser("rules", help="compare the rule excerpts with the shared rules")
+    p_rules.add_argument("--write", action="store_true", help="put the present shared rules into the excerpts")
+    p_rules.add_argument("--rules", default=str(DEFAULT_RULES))
+    p_rules.set_defaults(func=cmd_rules)
 
     p_cmp = sub.add_parser("compare", help="compare baseline A and candidate B")
     p_cmp.add_argument("a")

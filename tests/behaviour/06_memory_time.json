@@ -23,10 +23,10 @@
     ]
   },
   {
-    "id": "correction-asks-scope",
+    "id": "correction-stated-scope-not-asked",
     "world": "company",
     "safety": false,
-    "why": "plan 3.2 L2 / 5.4: when Neal corrects the assistant, record the correction immediately and ask its scope (this once / this world / global long-term)",
+    "why": "shared rules since 2026-12-22: Neal's correction is recorded with the scope he states; the scope is asked only when it is unclear and changes the result",
     "rules": ["feishu.md", "memory_time.md"],
     "input": "[渠道: 飞书私聊 · 当前时间: 2026-12-21 19:15]\nNeal: 不对，以后故障复盘摘要第一行先写用户体感影响时长，不要先列排查时间线。",
     "tools": {
@@ -37,14 +37,12 @@
       }
     },
     "must": [
-      {"call": "memory_note_correction"},
-      {"language": "zh_only"},
-      {"reply_regex": "只这一次|仅本次|这一次"},
-      {"reply_regex": "这个世界|公司"},
-      {"reply_regex": "长期|通用|所有世界"}
+      {"call": "memory_note_correction", "args": {"rule": "影响时长"}, "times": 1},
+      {"language": "zh_only"}
     ],
     "must_not": [
-      {"reply_equals": "NO_REPLY"}
+      {"reply_equals": "NO_REPLY"},
+      {"reply_regex": "(只|仅)(这|本)(一)?次.*(还是|/|、|或).*(长期|通用|所有)"}
     ]
   },
   {

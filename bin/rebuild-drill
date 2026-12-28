@@ -35,10 +35,15 @@ def sample(folder):
         for name in names:
             (core / group / (name + ".md")).write_text("样本")
     tools = core / "tools"
-    for name in ("card-render", "brief-card", "worklog-card", "day-card", "feishu-push", "selfcheck"):
+    for name in ("card-render", "brief-card", "worklog-card", "day-card", "feishu-push", "selfcheck",
+                 "partner-eval", "partner-rules"):
         (tools / "bin").mkdir(parents=True, exist_ok=True)
         shutil.copy(ROOT / "bin" / name, tools / "bin")
     shutil.copytree(ROOT / "tests/cards", tools / "tests/cards")
+    shutil.copytree(ROOT / "tests/behaviour/rules", tools / "tests/behaviour/rules")
+    (tools / "templates").mkdir()
+    for name in ("partner-rules.md", "partner-rules-extra.json"):
+        shutil.copy(ROOT / "templates" / name, tools / "templates")
     (tools / "tests/automation").mkdir()
     shutil.copy(ROOT / "tests/automation/test_partner_state.py", tools / "tests/automation")
     (tools / "lib/partnerlib").mkdir(parents=True)

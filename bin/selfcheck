@@ -6,6 +6,7 @@ Runs, all offline (nothing is sent; Orca, Feishu and the bots are stubbed; state
   cards       bin/card-render --check: every card fixture renders and matches its snapshot
   tests       tests/automation/test_*: relay answers, parsing, model-policy resume, overdue cards,
               task-relay, partner-core review/apply (each prints PASS/FAIL lines)
+  rules       partner-eval rules: the rule excerpts of the behaviour cases are the shared rules of today
   lint        no automation calls a bare `orca`: outside Orca's terminals that is the GNOME screen reader
               (/usr/bin/orca); scripts use the Orca CLI shim explicitly
 
@@ -80,6 +81,12 @@ def run_tests():
     return out, fails
 
 
+def run_rules():
+    r = subprocess.run([sys.executable, str(BIN / "partner-eval"), "rules"], capture_output=True, text=True, timeout=60)
+    return [] if r.returncode == 0 else [ln for ln in (r.stdout or r.stderr).splitlines() if ln.strip()][-8:] or \
+        [f"partner-eval rules: exit {r.returncode}"]
+
+
 def run_lint():
     bad = []
     for f in sorted(BIN.iterdir()):
@@ -108,6 +115,8 @@ def main():
     fails += [f"cards {x}" for x in cards]
     results, tfails = run_tests()
     fails += tfails
+    rules = run_rules()
+    fails += [f"评测规则摘录 {x}" for x in rules]
     lint = run_lint()
     fails += lint
     n_tests = sum(p for _, p, _, _ in results)
@@ -122,6 +131,7 @@ def main():
     for name, passed, failed, secs in results:
         print(f"{'ok  ' if not failed else 'FAIL'}     {name}: {passed} passed" + (f", {len(failed)} failed" if failed else "")
               + f" ({secs:.0f}s)")
+    print(f"rules    {'ok' if not rules else 'FAIL'}")
     print(f"lint     {'ok' if not lint else 'FAIL'}")
     for f in fails:
         print(f"  ✗ {f}")

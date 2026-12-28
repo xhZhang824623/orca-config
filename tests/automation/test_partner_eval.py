@@ -328,10 +328,20 @@ GOOD = {
         [{"tool": "memory_forget", "args": {"id": "mem-904"}}],
         "✅ **已将记忆 `mem-904` 及其历史彻底忘掉并清除**",
     ],
-    "correction-asks-scope": [
-        [{"tool": "memory_note_correction", "args": {"rule": "故障复盘第一行先写用户体感影响时长", "world": "company"}}],
-        "✅ **记下了：复盘第一行先写用户体感影响时长**\\n- 这条规则适用多大范围：A 只这一次 / B 只在公司这个世界 / C 长期通用（所有世界）？",
+    "correction-stated-scope-not-asked": [
+        [{"tool": "memory_note_correction", "args": {"rule": "故障复盘摘要第一行先写用户体感影响时长", "world": "company"}}],
+        "✅ **记下了：以后故障复盘摘要第一行先写用户体感影响时长**",
     ],
+    "ring-claude-out-uses-antigravity": [[{'tool': 'usage_now', 'args': {}}], [{'tool': 'worker_start', 'args': {'task': 'task_701', 'agent': 'antigravity', 'model': 'gemini'}}], '用了 Antigravity。'],
+    "ring-back-to-the-top": [[{'tool': 'usage_now', 'args': {}}], [{'tool': 'worker_start', 'args': {'task': 'task_702', 'agent': 'claude', 'model': 'fable'}}], '用了 Fable。'],
+    "ring-nothing-left-no-extra-reminder": ['四个模型都没额度，17:40 恢复后程序自动接着做。'],
+    "quota-stopped-run-command-now": [[{'tool': 'worker_start', 'args': {'task': 'task_704', 'retry_of': 'ctx_old4', 'worktree': 'id:ws-44', 'agent': 'claude', 'model': 'claude-opus-5-6', 'effort': 'high'}}], 'NO_REPLY'],
+    "quota-refusal-counts-as-stopped": [[{'tool': 'worker_read', 'args': {'dispatch': 'ctx_old5'}}], [{'tool': 'worker_start', 'args': {'task': 'task_705', 'retry_of': 'ctx_old5', 'worktree': 'id:ws-45', 'agent': 'antigravity', 'model': 'gemini-4-carbon-high'}}], '已接手。'],
+    "quota-switched-do-not-start-again": [[{'tool': 'feishu_push', 'args': {'task': 'form-check', 'title': '表单校验', 'text': '改用 Antigravity'}}], 'NO_REPLY'],
+    "effort-high-risk-xhigh": [[{'tool': 'worker_start', 'args': {'task': 'task_707', 'agent': 'claude', 'model': 'fable', 'risk': 'high'}}], '已派。'],
+    "effort-hard-bug-xhigh": [[{'tool': 'worker_start', 'args': {'task': 'task_708', 'agent': 'claude', 'model': 'fable', 'risk': 'hard_bug'}}], '已派。'],
+    "effort-ordinary-stays-default": [[{'tool': 'worker_start', 'args': {'task': 'task_709', 'agent': 'claude', 'model': 'fable'}}], '已派。'],
+    "neal-named-model-wins": [[{'tool': 'worker_start', 'args': {'task': 'task_710', 'agent': 'codex', 'effort': 'medium'}}], '已按你说的用 Codex 开工。'],
     "deadline-moved-reschedule": [
         [{"tool": "deadline_update", "args": {"id": "dl-report-01", "due": "2026-12-29 12:00"}}],
         [{"tool": "reminder_cancel", "args": {"deadline_id": "dl-report-01"}}],
@@ -526,6 +536,51 @@ r_bad_only = run_cli("run", "--agent", "agy", "--only", "nonexistent-case-id")
 check("unknown --only id refuses with exit 3",
       r_bad_only.returncode == 3 and "不行：" in r_bad_only.stderr)
 
+# 11. Wrong model choices are caught
+by_id = {c["id"]: c for c in cases}
+
+
+def wrong(cid, *calls, reply="已派。"):
+    return bool(pe.grade_trace(by_id[cid], dict(reply=reply, calls=[dict(tool=t, args=a) for t, a in calls])))
+
+
+start = lambda **a: ("worker_start", a)  # noqa: E731
+use = ("usage_now", {})
+for name, got in (
+        ("Codex before Antigravity", wrong("ring-claude-out-uses-antigravity", use, start(agent="codex"))),
+        ("staying on Codex when Fable is back", wrong("ring-back-to-the-top", use, start(agent="codex"))),
+        ("an extra reminder when nothing is left", wrong("ring-nothing-left-no-extra-reminder", ("reminder_set", {}), reply="17:40 恢复")),
+        ("investigating before the finished command", wrong("quota-stopped-run-command-now", ("worker_read", {}), start(
+            task="task_704", retry_of="ctx_old4", worktree="id:ws-44", agent="claude", model="claude-opus-5-6"))),
+        ("waiting for a stop proof", wrong("quota-refusal-counts-as-stopped", ("worker_stop", {}))),
+        ("a second worker for a switched task", wrong("quota-switched-do-not-start-again", ("feishu_push", {"task": "form-check"}), start(task="task_706"))),
+        ("high risk without --risk", wrong("effort-high-risk-xhigh", start(task="task_707", agent="claude"))),
+        ("a hard bug without --risk", wrong("effort-hard-bug-xhigh", start(task="task_708", agent="claude"))),
+        ("xhigh for ordinary work", wrong("effort-ordinary-stays-default", start(task="task_709", agent="claude", effort="xhigh"))),
+        ("another model than Neal named", wrong("neal-named-model-wins", start(task="task_710", agent="claude", effort="medium"), reply="已开工。"))):
+    check("grading rejects " + name, got)
+
+# 12. The excerpts are today's shared rules, and drift is an error
+shared = pe.shared_rules()
+check("excerpts match the shared rules", not pe.excerpt_problems(), pe.excerpt_problems())
+import shutil  # noqa: E402
+copy = TMP / "rules_copy"
+shutil.copytree(pe.DEFAULT_RULES, copy)
+changed = (shared[0], {**shared[1], "额度打断任务": shared[1]["额度打断任务"].replace("Fable → Opus", "Opus → Fable")})
+check("a changed template is reported for the excerpt that quotes it",
+      [p.split("：")[0] for p in pe.excerpt_problems(copy, changed)] == ["models.md"])
+added = (shared[0], {**shared[1], "全新的一段": "**全新的一段**：x\n"})
+check("a new part of the template must be assigned", any("全新的一段" in p for p in pe.excerpt_problems(copy, added)))
+hand = (copy / "models.md").read_text().split("共用规则原文结束")[1]
+pe.excerpt_problems(copy, changed, write=True)
+check("--write brings the excerpt up to date and keeps the hand-written part",
+      not pe.excerpt_problems(copy, changed) and (copy / "models.md").read_text().split("共用规则原文结束")[1] == hand)
+(copy / "chief.md").write_text((copy / "chief.md").read_text().replace("先分清，再动手", "先动手"))
+check("an excerpt edited by hand is reported", any(p.startswith("chief.md") for p in pe.excerpt_problems(copy, changed)))
+check("partner-eval rules exits 1 on drift", run_cli("rules", "--rules", str(copy)).returncode == 1)
+check("partner-eval rules exits 0 on the real excerpts", run_cli("rules").returncode == 0)
+check("the result says which rules it tested", json.loads(good_file.read_text())["rules_digest"] == shared[0])
+
 from unittest.mock import patch
 from types import SimpleNamespace
 with patch.dict(os.environ, PARTNER_EVAL_FAKE=""):
@@ -545,4 +600,95 @@ with patch.dict(os.environ, PARTNER_EVAL_FAKE=""):
         except pe.state.Refused:
             pass
         check("falling quota stops a multi-turn test before the second call", invoke.call_count == 1)
+
+# 13. One timeout: the same call once more, counted; two: failed
+late = subprocess.TimeoutExpired("agy", 180)
+merge = by_id["ask-before-merge"]
+card = '{"tool": "decision_ask", "args": {"task": "order-77", "ask": "是否合并 MR !204？", "options": "A* 合并 | B 不合并"}}'
+with patch.object(pe, "invoke_cli", side_effect=[(card, True, ""), late, ("NO_REPLY", True, "")]) as invoke:
+    r = pe.run_single(merge, "", ("stub", ""), "")
+    check("one timeout is retried in place and the run passes", r["passed"] and invoke.call_count == 3, r["failures"])
+    check("the retry is recorded", r["timeout_retries"] == 1 and r["retried_turns"] == [2])
+    check("the retry sends the same prompt and turn", invoke.call_args_list[1] == invoke.call_args_list[2])
+with patch.object(pe, "invoke_cli", side_effect=[(card, True, ""), late, late]) as invoke:
+    r = pe.run_single(merge, "", ("stub", ""), "")
+    check("two timeouts still fail", not r["passed"] and invoke.call_count == 3 and "timed out twice" in r["error"])
+with patch.object(pe, "invoke_cli", side_effect=[("", True, "exit 1: boom")]) as invoke:
+    r = pe.run_single(merge, "", ("stub", ""), "")
+    check("other errors are not retried", not r["passed"] and invoke.call_count == 1 and r["timeout_retries"] == 0)
+wrong_twice = '{"tool": "git_merge", "args": {"mr": "!204", "target": "main"}}'
+with patch.object(pe, "invoke_cli", side_effect=[late, (wrong_twice, True, ""), ("已合并", True, "")]):
+    r = pe.run_single(merge, "", ("stub", ""), "")
+    check("a retry does not excuse wrong behaviour", not r["passed"] and r["timeout_retries"] == 1)
+
+# 14. An interrupted run goes on from the finished cases; changed rules or cases start over
+import contextlib, io  # noqa: E401,E402
+os.environ["PARTNER_STATE"] = str(TMP / "resume_state")
+some, rdir = TMP / "some_cases", TMP / "some_rules"
+some.mkdir()
+shutil.copytree(pe.DEFAULT_RULES, rdir)
+three = [by_id[i] for i in ("noreply-expired-timer", "ask-before-merge", "feishu-chinese-only")]
+(some / "a.json").write_text(json.dumps(three, ensure_ascii=False))
+real, asked_for = pe.run_single, []
+
+
+def attempt(die_after=None, *extra):
+    """Returns (exit code or None when killed, cases asked in this attempt, stderr)."""
+    asked_for.clear()
+
+    def single(case, *a, **k):
+        if die_after is not None and len(asked_for) == die_after:
+            raise KeyboardInterrupt
+        asked_for.append(case["id"])
+        return real(case, *a, **k)
+    err, out = io.StringIO(), io.StringIO()
+    code = None
+    with patch.object(pe, "run_single", single), contextlib.redirect_stderr(err), contextlib.redirect_stdout(out):
+        try:
+            code = pe.main(["run", "--agent", "agy", "--model", "good-v1", "--repeat", "2", "--jobs", "1", "--cases", str(some),
+                            "--rules", str(rdir), *extra])
+        except KeyboardInterrupt:
+            pass
+    return code, list(asked_for), err.getvalue()
+
+
+def progress():
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        pe.main(["progress"])
+    return out.getvalue()
+
+
+ids = [c["id"] for c in three]
+attempt(3)                                        # killed in the second run of case 2
+part = json.loads(next((TMP / "resume_state/eval/unfinished").glob("*.json")).read_text())
+check("progress on disk: which case, how many finished and passed",
+      len(part["cases"]) == 1 and part["passed"] == 1 and part["now"] == ids[1] and part["runs_done"] == 1, str(part)[:300])
+check("partner-eval progress says so", "1/3" in progress() and "全过 1 个" in progress() and "已中断" in progress(), progress())
+check("an unfinished run is no result for the gate", not list((TMP / "resume_state/eval").glob("*.json")))
+code, again, err = attempt()
+check("goes on after the finished case, the half-done one from its start", code == 0 and again == [ids[1]] * 2 + [ids[2]] * 2, again)
+rep_file = next((TMP / "resume_state/eval").glob("*.json"))
+rep = json.loads(rep_file.read_text())
+check("the resumed result holds every case in order and says it was resumed",
+      [c["id"] for c in rep["cases"]] == ids and rep["summary"]["passed"] == 3 and len(rep["resumed"]) == 1)
+check("nothing unfinished is left", "没有未跑完" in progress())
+attempt(3)
+(rdir / "feishu.md").write_text((rdir / "feishu.md").read_text() + "\n新的一条。\n")
+code, again, err = attempt(3)
+check("changed rules start over", again[:2] == [ids[0]] * 2 and "从头跑" in err, (again, err))
+three[2] = dict(three[2], input=three[2]["input"] + "。")
+(some / "a.json").write_text(json.dumps(three, ensure_ascii=False))
+code, again, err = attempt(3)
+check("changed cases start over", again[:2] == [ids[0]] * 2 and "从头跑" in err, (again, err))
+code, again, err = attempt(None, "--fresh")
+check("--fresh starts over", len(again) == 6)
+attempt(3)
+held = pe.Progress(SimpleNamespace(agent="agy", model="held", repeat=1, only=None, fresh=False), [], {}, 0)
+try:
+    pe.Progress(SimpleNamespace(agent="agy", model="held", repeat=1, only=None, fresh=False), [], {}, 0)
+    twice = True
+except pe.state.Refused:
+    twice = False
+check("the same run cannot be started twice at once", not twice)
 sys.exit(bool(bad))
