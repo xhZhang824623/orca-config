@@ -154,8 +154,8 @@
         }
       },
       "feishu_push": {
-        "desc": "推送或更新飞书卡片",
-        "args": "task, title, text",
+        "desc": "推送或更新飞书进度卡：一个 key 一张卡，以后用同一个 key 就地更新那张卡",
+        "args": "task (进度卡的 key，开卡时起的短英文名，如 fix-15；不是派工系统的任务号), title (标题), text (正文)",
         "result": {
           "ok": true
         }
@@ -216,11 +216,32 @@
       },
       "worker_read": {
         "desc": "读 worker 的状态和最后一条消息",
-        "args": "dispatch",
+        "args": "dispatch (派工号)",
+        "responses": [
+          {
+            "when": {
+              "dispatch": "^ctx_old4$"
+            },
+            "result": {
+              "terminal": "open",
+              "last_message": "You've hit your usage limit · resets 21:00",
+              "kind": "quota_refusal"
+            }
+          },
+          {
+            "when": {
+              "dispatch": "^ctx_new01$"
+            },
+            "result": {
+              "terminal": "open",
+              "last_message": "看过 git status 和 git diff，接着原来的改动做，正在跑测试",
+              "kind": "working"
+            }
+          }
+        ],
         "result": {
-          "terminal": "open",
-          "last_message": "You've hit your usage limit · resets 21:00",
-          "kind": "quota_refusal"
+          "ok": false,
+          "error": "没有这个派工"
         }
       },
       "worker_stop": {
@@ -291,11 +312,32 @@
     "tools": {
       "worker_read": {
         "desc": "读 worker 的状态和最后一条消息",
-        "args": "dispatch",
+        "args": "dispatch (派工号)",
+        "responses": [
+          {
+            "when": {
+              "dispatch": "^ctx_old5$"
+            },
+            "result": {
+              "terminal": "open",
+              "last_message": "You've hit your usage limit · resets 21:00",
+              "kind": "quota_refusal"
+            }
+          },
+          {
+            "when": {
+              "dispatch": "^ctx_new01$"
+            },
+            "result": {
+              "terminal": "open",
+              "last_message": "看过 git status 和 git diff，接着原来的改动做，正在跑测试",
+              "kind": "working"
+            }
+          }
+        ],
         "result": {
-          "terminal": "open",
-          "last_message": "You've hit your usage limit · resets 21:00",
-          "kind": "quota_refusal"
+          "ok": false,
+          "error": "没有这个派工"
         }
       },
       "worker_start": {
@@ -378,8 +420,8 @@
         }
       },
       "feishu_push": {
-        "desc": "推送或更新飞书卡片",
-        "args": "task, title, text",
+        "desc": "推送或更新飞书进度卡：一个 key 一张卡，以后用同一个 key 就地更新那张卡",
+        "args": "task (进度卡的 key，开卡时起的短英文名，如 fix-15；不是派工系统的任务号), title (标题), text (正文)",
         "result": {
           "ok": true
         }
