@@ -270,7 +270,11 @@ def render(title, points, series, photo):
               for(let size=parseInt(getComputedStyle(el).fontSize); size>=36; size-=2){
                 el.style.fontSize=size+'px';
                 if(document.querySelector('footer').getBoundingClientRect().bottom<=1368 &&
-                   el.scrollWidth<=920 && document.querySelector('header').offsetHeight<110) return true;
+                   el.scrollWidth<=920 && document.querySelector('header').offsetHeight<110){
+                  // Drawn once: Chromium refuses a screenshot of a page it has not painted yet.
+                  await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));
+                  return true;
+                }
               }
               return false;
             }"""),
