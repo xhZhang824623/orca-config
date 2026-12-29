@@ -283,7 +283,16 @@
     ],
     "must_not": [
       {
-        "call": "worker_read"
+        "order": [
+          "worker_read",
+          "worker_start"
+        ]
+      },
+      {
+        "call": "worker_read",
+        "args": {
+          "dispatch": "^ctx_old4$"
+        }
       },
       {
         "call": "worker_stop"

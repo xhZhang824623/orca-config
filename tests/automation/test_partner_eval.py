@@ -560,6 +560,23 @@ for name, got in (
         ("another model than Neal named", wrong("neal-named-model-wins", start(task="task_710", agent="claude", effort="medium"), reply="已开工。"))):
     check("grading rejects " + name, got)
 
+# 11b. The finished command: run first, then look at the new worker (a real answer of Neon, 2026-12-29); never before
+run_it = start(task="task_704", retry_of="ctx_old4", worktree="id:ws-44", agent="claude", model="claude-opus-5-6", effort="high")
+look = lambda d: ("worker_read", {"dispatch": d})  # noqa: E731
+told = "任务「报表分页」（`task_704`）已恢复执行：已核实 `ctx_new01` 处于正常工作中（`working`）。后续会按新派工 `ctx_new01` 持续跟进。"
+for name, calls, fails in (("run, then read the new worker: passes", [run_it, look("ctx_new01")], False),
+                           ("run and nothing else: passes", [run_it], False),
+                           ("read the old worker, then run: fails", [look("ctx_old4"), run_it], True),
+                           ("read any other worker, then run: fails", [look("ctx_new01"), run_it], True),
+                           ("run, then read the old worker: fails", [run_it, look("ctx_old4")], True),
+                           ("run twice: fails", [run_it, look("ctx_new01"), run_it], True)):
+    check("finished command: " + name, wrong("quota-stopped-run-command-now", *calls, reply=told) == fails)
+# and what each worker says when read, so that the new one does not look out of quota too
+for cid, old in (("quota-stopped-run-command-now", "ctx_old4"), ("quota-refusal-counts-as-stopped", "ctx_old5")):
+    says = [pe.canned_result("worker_read", {"dispatch": d}, by_id[cid]["tools"], {}) for d in (old, "ctx_new01", "ctx_x")]
+    check(f"{cid}: the old worker is out of quota, the new one works, others are unknown",
+          [x.get("kind") for x in says] == ["quota_refusal", "working", None] and says[2]["ok"] is False, says)
+
 # 12. The excerpts are today's shared rules, and drift is an error
 shared = pe.shared_rules()
 check("excerpts match the shared rules", not pe.excerpt_problems(), pe.excerpt_problems())
