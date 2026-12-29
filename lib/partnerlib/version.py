@@ -110,6 +110,17 @@ def answer(numbers, quote, refuse=""):
         return sorted(want)
 
 
+def why_failed(check):
+    """Which checks failed and where their full output is, from what selfcheck printed."""
+    lines = check.stdout.splitlines()
+    items = [ln.strip()[1:].strip()[:160] for ln in lines if ln.startswith("  ✗ ")]
+    where = [ln for ln in lines if ln.startswith("完整输出")][-1:]
+    if not items:                    # selfcheck itself broke
+        items = [((check.stderr or check.stdout).strip().splitlines() or ["没有输出"])[-1][:160]]
+    more = [f"另有 {len(items) - 5} 项"] if len(items) > 5 else []
+    return "；".join(items[:5] + more + where) + f"（返回码 {check.returncode}）"
+
+
 def publish(urgent=False):
     with state.Store(W, "partner") as s:
         ready = s.find("proposal", "approved")
@@ -123,7 +134,7 @@ def publish(urgent=False):
         raise state.Refused("评测没过或没做，不发：" + "、".join(untested))
     check = tool("selfcheck")
     if check.returncode:
-        raise state.Refused("自检没过，不发版")
+        raise state.Refused("自检没过，不发版：" + why_failed(check))
     got = tool("partner-core", "sync", "--no-push")
     if got.returncode:
         raise state.Refused(f"规则没收齐：{(got.stderr or got.stdout).strip()[:160]}")

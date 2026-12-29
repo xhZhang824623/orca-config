@@ -371,7 +371,7 @@ Docker 或镜像不可用时使用 bubblewrap，临时家目录，网络隔离�
 
 每日备份和离线备份都使用 `partner-backup`。它在 `~/.cache/partner-backup/db/` 下生成 `rebuild.json`、`tools/` 和 `worlds/`。各世界的记录数来自 SQLite 在线备份。换机请优先还原 `worlds/` 下的三份一致副本到 `~/.local/state/partner/`，不要带上旧库的 WAL 和 SHM 文件。
 
-演练核对助手目录、身份、规则、世界记录条数和工作记录库，运行快照中的 `bin/card-render --check` 和 `bin/selfcheck`。缺失、损坏或条数不符都会报错。保留对含 `partner/rebuild.json` 的旧样本的兼容。
+演练核对助手目录、身份、规则、世界记录条数和工作记录库，运行快照中的 `bin/card-render --check` 和 `bin/selfcheck`。缺失、损坏或条数不符都会报错。平时 `bin/selfcheck` 没过，完整输出在 `~/.local/state/partner/selfcheck/`（只留最近 20 份）；`partner version publish` 因此拒绝时，理由里会写没过的是哪一项和文件路径。演练在隔离环境里跑，那里的文件随环境一起删除。保留对含 `partner/rebuild.json` 的旧样本的兼容。
 
 ## Claude 额度读数从哪来，能刷新到什么程度
 

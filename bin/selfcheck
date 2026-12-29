@@ -10,6 +10,10 @@ Runs, all offline (nothing is sent; Orca, Feishu and the bots are stubbed; state
   lint        no automation calls a bare `orca`: outside Orca's terminals that is the GNOME screen reader
               (/usr/bin/orca); scripts use the Orca CLI shim explicitly
 
+When something fails, everything the failed checks printed (stdout, stderr, exit code, start, duration, load) goes
+into one file under ~/.local/state/partner/selfcheck/ (XDG_STATE_HOME is followed), and the last line says which.
+Only the newest 20 are kept. Nothing is written when all is good.
+
 Usage:
   selfcheck            details; exit 1 on any failure
   selfcheck --brief    one Chinese line for the morning brief's 底座
@@ -29,7 +33,57 @@ BARE_ORCA = re.compile(
     r"""(?:\[|\b(?:exec\w*|run|Popen|call|check_output|check_call|system)\s*\()\s*["']orca(?=["'\s])"""
     r"""|^\s*(?:exec\s+)?orca(?=\s|$)""", re.MULTILINE)
 
+TEST_TIMEOUT = 600
+KEEP = 20
+FAILED = []          # what goes into the file: one dict per failed check
 NO_TERMINAL = re.compile(r"""["']orchestration["']\s*,\s*["']send["']""")
+
+
+def run(cmd, timeout, **kw):
+    """Run one check and keep all it said, also when it is killed at the timeout (code None)."""
+    got = dict(cmd=[str(c) for c in cmd], at=time.time(), load=os.getloadavg())
+    try:
+        r = subprocess.run(cmd, capture_output=True, timeout=timeout, **kw)
+        code, out, err = r.returncode, r.stdout, r.stderr
+    except subprocess.TimeoutExpired as e:
+        code, out, err = None, e.stdout, e.stderr
+    got.update(code=code, secs=time.time() - got["at"], load_after=os.getloadavg(),
+               out=(out or b"").decode(errors="replace"), err=(err or b"").decode(errors="replace"))
+    return got
+
+
+def keep(name, got):
+    FAILED.append(dict(got, name=name))
+
+
+def keep_lines(name, began, lines):
+    """The same for a check that runs in this process."""
+    if lines:
+        keep(name, dict(cmd=[f"selfcheck: {name}"], at=began[0], load=began[1], code=1, secs=time.time() - began[0],
+                        load_after=os.getloadavg(), out="\n".join(lines) + "\n", err=""))
+
+
+def save_failed():
+    """Write what failed into one private file; returns the line that says where it is."""
+    folder = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "partner/selfcheck"
+    when = lambda ts: time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ts))  # noqa: E731
+    load = lambda x: " ".join(f"{v:.1f}" for v in x)  # noqa: E731
+    text = [f"selfcheck {ROOT}", f"{len(FAILED)} 项没过，{os.cpu_count()} 核", ""]
+    for x in FAILED:
+        code = "超时被停" if x["code"] is None else x["code"]
+        text += [f"===== {x['name']}", f"命令：{' '.join(x['cmd'])}", f"返回码：{code}", f"开始：{when(x['at'])}",
+                 f"用时：{x['secs']:.1f} 秒", f"负载（1、5、15 分钟）：开始时 {load(x['load'])}；结束时 {load(x['load_after'])}",
+                 "----- stdout", x["out"].rstrip("\n"), "----- stderr", x["err"].rstrip("\n"), ""]
+    try:
+        folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+        path = folder / f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}.txt"
+        with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", errors="replace") as f:
+            f.write("\n".join(text) + "\n")
+        for old in sorted(folder.glob("[0-9]*-[0-9]*-[0-9]*.txt"))[:-KEEP]:
+            old.unlink(missing_ok=True)
+    except OSError as e:
+        return f"完整输出没存下来：{e}"
+    return f"完整输出：{path}"
 
 
 def python_scripts():
@@ -44,47 +98,61 @@ def python_scripts():
 
 
 def run_compile():
-    bad = []
+    bad, full, began = [], [], (time.time(), os.getloadavg())
     with tempfile.TemporaryDirectory() as tmp:
         for f in python_scripts():
             try:
                 py_compile.compile(str(f), cfile=str(Path(tmp) / (f.name + ".pyc")), doraise=True)
             except py_compile.PyCompileError as e:
                 bad.append(f"{f.name}: {str(e).splitlines()[-1][:120]}")
+                full.append(f"{f.name}: {e}")
+    keep_lines("compile", began, full)
     return bad
 
 
 def run_cards():
-    r = subprocess.run([sys.executable, str(BIN / "card-render"), "--check"], capture_output=True, text=True,
-                       timeout=300)
-    return [] if r.returncode == 0 else [ln for ln in r.stdout.splitlines() if not ln.startswith("ok")][:5] or \
-        [(r.stderr or "card-render failed").strip()[:200]]
+    r = run([sys.executable, str(BIN / "card-render"), "--check"], 300)
+    if r["code"] == 0:
+        return []
+    keep("cards", r)
+    if r["code"] is None:
+        return ["timed out"]
+    return [ln for ln in r["out"].splitlines() if not ln.startswith("ok")][:5] or \
+        [(r["err"] or "card-render failed").strip()[:200]]
 
 
 def run_tests():
     out, fails = [], []
     for t in sorted(TESTS.glob("test_*")):
-        cmd = [sys.executable, str(t)] if t.suffix == ".py" else ["bash", str(t)]
+        # -u: what a test printed before it was killed must not be lost in its buffer
+        cmd = [sys.executable, "-u", str(t)] if t.suffix == ".py" else ["bash", str(t)]
         env = dict(os.environ, XDG_STATE_HOME=tempfile.mkdtemp(prefix="selfcheck-"))
         start = time.time()
-        try:
-            r = subprocess.run(cmd, capture_output=True, text=True, timeout=600, env=env, cwd=str(ROOT))
-            lines = r.stdout.splitlines()
+        r = run(cmd, TEST_TIMEOUT, env=env, cwd=str(ROOT))
+        if r["code"] is None:
+            passed, failed = 0, ["timed out"]
+        else:
+            lines = r["out"].splitlines()
             passed = sum(1 for ln in lines if ln.startswith("PASS"))
             failed = [ln for ln in lines if ln.startswith("FAIL")]
-            if r.returncode and not failed:
-                failed = [f"exit {r.returncode}: {(r.stderr or r.stdout).strip().splitlines()[-1][:160] if (r.stderr or r.stdout).strip() else ''}"]
-        except subprocess.TimeoutExpired:
-            passed, failed = 0, ["timed out"]
+            if r["code"] and not failed:
+                last = (r["err"] or r["out"]).strip().splitlines()
+                failed = [f"exit {r['code']}: {last[-1][:160] if last else ''}"]
+        if failed:
+            keep(t.name, r)
         out.append((t.name, passed, failed, time.time() - start))
         fails += [f"{t.name}: {f[:160]}" for f in failed]
     return out, fails
 
 
 def run_rules():
-    r = subprocess.run([sys.executable, str(BIN / "partner-eval"), "rules"], capture_output=True, text=True, timeout=60)
-    return [] if r.returncode == 0 else [ln for ln in (r.stdout or r.stderr).splitlines() if ln.strip()][-8:] or \
-        [f"partner-eval rules: exit {r.returncode}"]
+    r = run([sys.executable, str(BIN / "partner-eval"), "rules"], 60)
+    if r["code"] == 0:
+        return []
+    keep("rules", r)
+    if r["code"] is None:
+        return ["timed out"]
+    return [ln for ln in (r["out"] or r["err"]).splitlines() if ln.strip()][-8:] or [f"partner-eval rules: exit {r['code']}"]
 
 
 def run_lint():
@@ -117,12 +185,15 @@ def main():
     fails += tfails
     rules = run_rules()
     fails += [f"评测规则摘录 {x}" for x in rules]
+    began = (time.time(), os.getloadavg())
     lint = run_lint()
+    keep_lines("lint", began, lint)
     fails += lint
+    saved = save_failed() if fails else ""
     n_tests = sum(p for _, p, _, _ in results)
     if brief:
         if fails:
-            print(f"伙伴自检：{len(fails)} 项没过，要查（{fails[0][:60]}）")
+            print(f"伙伴自检：{len(fails)} 项没过，要查（{fails[0][:60]}）；{saved}")
         else:
             print(f"伙伴自检：全部通过（{n_tests} 个场景、卡片快照、脚本语法、调用检查）")
         return 1 if fails else 0
@@ -135,7 +206,7 @@ def main():
     print(f"lint     {'ok' if not lint else 'FAIL'}")
     for f in fails:
         print(f"  ✗ {f}")
-    print("all good" if not fails else f"{len(fails)} problem(s)")
+    print("all good" if not fails else f"{len(fails)} problem(s)\n{saved}")
     return 1 if fails else 0
 
 
