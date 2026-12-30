@@ -18,8 +18,8 @@
 | 实时进度卡状态 | `~/.local/state/feishu-push/tasks/` | 换机前先把所有卡收尾，就不用带 |
 | lark-cli 配置 | `~/.lark-cli/config.json` | 含 app 列表和用户授权；新机可重新 `lark-cli auth login`，见第 3 步 |
 | systemd 用户单元 | `~/.config/systemd/user/` | 仓库 `systemd/` 里有本项目的那部分，其余见第 5 步 |
-| HUB 安装 U 盘的母版（2026-12-30） | `~/Documents/HUB-安装U盘/` | 公司文件，不进 git，也没有自动备份：整个文件夹手动拷（约 19 GB）。用法和出新版本的步骤看里面的 `README.md`，要装 `dosfstools`、`udisks2`、`fdisk`；改工具要一台 Windows。做系统内容的脚本和试验记录在 `~/dev/scratch/20261228-HUB镜像/`（`build/master/`、`检查结论.md`），清理 scratch 时先留下 |
-| Orca 自身设置（飞书入口、连接器） | 飞书应用 `~/.orca/lark/apps.enc`，Google 连接 `~/.orca/google/*.enc` | 不用带：都用旧电脑系统密码库里的一把钥匙加密，拷到新电脑打不开，在新电脑的 Orca 里重新连接 |
+| HUB 安装 U 盘的母版（2026-12-30） | `~/Documents/HUB-安装U盘/`；制作脚本仓库 `git@gitlab.csrbtx.com:neal.zhang/hub-install-image.git`（检出在 `制作镜像/`） | 成品 `HUB安装U盘_<版本>/`、大体积原料 `制作镜像/原料/`（约 11 GB，清单在 `原料清单.tsv`）和 `private/wifi.xml` 不进 git，也没有自动备份：整个 `~/Documents/HUB-安装U盘/` 手动拷，或克隆 `制作镜像/` 后把 `原料/`、`private/` 和成品拷过去。出新版本用一条命令 `./做镜像.sh <版本>`（不再依赖 `~/dev/scratch/20261228-HUB镜像/`），用法看 `制作镜像/README.md`；新机要装 `qemu-system-x86`、`qemu-utils`、`ovmf`、`ntfs-3g`、`dosfstools`、`udisks2`、`fdisk`、`python3-pil`；改 `做U盘.exe` 要一台 Windows |
+| Orca 自身设置（飞书入口、连接器） | 飞书应用 `~/.orca/lark/apps.enc`，Google 连接 `~/.orca/google/*.enc` 和 OAuth 客户端 JSON | 不用带：都用旧电脑系统密码库（`gnome-keyring`）里的一把钥匙加密，拷到新电脑打不开（同一台电脑上由 `orca-guard` 留备用钥匙并要求关掉自动登录，见「Orca 看护」）。新电脑在 Orca 设置里重新关联飞书应用；Google 要在 **Orca 自带的终端**里做两步：先 `orca google client import <OAuth client_secret JSON>`，再 `orca google connect --account <邮箱> --services gmail` |
 
 ## 1. 基础软件
 
