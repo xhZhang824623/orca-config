@@ -31,9 +31,9 @@
 | `bin/day-card` | 每天一张卡：08:45 早报（各助理进展 + 今日安排），18:30 日报起草后同一张卡加上「今日日报草稿」（早上的内容折叠在下面）整张重发到最下面，早上那份缩成一行指向下面；内容没变不重发。早报和日报的自动任务都用它发 |
 | `bin/brief-card` | 早报部分的排版（day-card 调用；也能单独发）：先「① 各助理进展」（每个 bot 一块：状态标签、一句现状、昨天结果和在跑的活，它等你定的决策嵌在下面），再「② 今日建议安排」（结合日历排好的 3–6 条，带时间和类型标签），然后数字块和折叠区；30 分钟内同样内容不重发 |
 | `bin/worklog-card` | 日报部分的排版（day-card 调用；也能单独发）：每个 KR 一个模块，下面【项目】和编号事项，行末状态变彩色标签（完成绿、进行中橙、观察灰），明日计划和问题并排，折叠区放纯文本供复制粘贴 |
-| `bin/resume-after-boot` | Orca 重新启动后（timer 每 3 分钟查一次；电脑重启、桌面崩溃后重新登录都算，每次 Orca 启动只跑一次）：找出被打断的 worker（进程没了但还是进行中）和还在「进行中」的实时卡，按 bot 分组，在各 bot 私聊里发一条「【重启续跑】」让它检查、接着做；Juan 的不发 |
+| `bin/resume-after-boot` | Orca 重新启动后（timer 每 3 分钟查一次；电脑重启、桌面崩溃后重新登录都算，每次 Orca 启动只跑一次）：找出被打断的 worker（进程没了但还是进行中）和还在「进行中」的实时卡，按 bot 分组，在各 bot 私聊里发一条「【重启续跑】」让它检查、接着做；Juan 的不发。Orca 关着时调用 `orca-guard remind`，提醒 Neal 去输密码 |
 | `bin/host-guard` | 常驻（`systemd/host-guard.service`）：盯着 Xorg 日志，桌面一崩（「removing GPU device」/ signal 11）就停掉崩溃前 5 分钟内启动的 `--privileged` 容器，并在助理私聊发一张卡说明；`--check --dry-run` 试跑。起因：2026-12-17 测试容器里一条不加过滤的 `udevadm trigger` 让桌面崩了 12 次 |
-| `bin/orca-guard` | 常驻（`systemd/orca-guard.service`，登录时由自启项拉起）：Orca 崩溃、被杀、报错退出就约 10 秒内重开；正常退出不重开；注销关机不重开；10 分钟内连续失败 3 次停手并在飞书提醒一次。`orca-guard status` 看最近发生了什么 |
+| `bin/orca-guard` | 常驻（`systemd/orca-guard.service`，登录时由自启项拉起）：Orca 崩溃、被杀、报错退出就约 10 秒内重开；正常退出不重开；注销关机不重开；10 分钟内连续失败 3 次停手并在飞书提醒一次。系统密码库锁着时不打开 Orca，先弹框要密码；给 Orca 的钥匙留备用，被换掉时用 `orca-guard key restore` 换回。`orca-guard status` 看最近发生了什么 |
 | `bin/host-memory-setup` | 一条命令安装或撤销上面的 `orca-guard` 和 `test-copies`（`install` / `undo` / `status`，可加 `--dry-run`），不影响正在开着的 Orca 和容器 |
 | `bin/lock-after-autologin` | 登录自启动：GDM 自己登录的（开机自动登录，或桌面崩溃后的定时登录）45 秒后锁屏；手动输密码登录的不锁 |
 | `bin/worker-start` | bot 派 worker 的唯一入口：参数同 `orca orchestration worker-start`，按 `model-policy` 自动补 `--model`/`--effort`（不补时 Orca 会用默认的 opus + medium）；锁着的模型一律换掉，按 Fable → Opus → AGY → Codex 取能用的最好的；`--risk high|hard_bug` 用 xhigh；复用终端时先把那个对话改成当前模型；Antigravity 额度不够时拒绝并提示改派 Codex |

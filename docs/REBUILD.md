@@ -19,7 +19,7 @@
 | lark-cli 配置 | `~/.lark-cli/config.json` | 含 app 列表和用户授权；新机可重新 `lark-cli auth login`，见第 3 步 |
 | systemd 用户单元 | `~/.config/systemd/user/` | 仓库 `systemd/` 里有本项目的那部分，其余见第 5 步 |
 | HUB 安装 U 盘的母版（2026-12-30） | `~/Documents/HUB-安装U盘/` | 公司文件，不进 git，也没有自动备份：整个文件夹手动拷（约 19 GB）。用法和出新版本的步骤看里面的 `README.md`，要装 `dosfstools`、`udisks2`、`fdisk`；改工具要一台 Windows。做系统内容的脚本和试验记录在 `~/dev/scratch/20261228-HUB镜像/`（`build/master/`、`检查结论.md`），清理 scratch 时先留下 |
-| Orca 自身设置（飞书入口、连接器） | Orca 应用设置 | 待补：确认 Orca 把飞书 bot 入口配置存在哪个文件 |
+| Orca 自身设置（飞书入口、连接器） | 飞书应用 `~/.orca/lark/apps.enc`，Google 连接 `~/.orca/google/*.enc` | 不用带：都用旧电脑系统密码库里的一把钥匙加密，拷到新电脑打不开，在新电脑的 Orca 里重新连接 |
 
 ## 1. 基础软件
 
@@ -175,6 +175,27 @@ Social-Assistant 已连接「Xianghui家的飞书」，与 Mail-Assistant 同属
 - 环境变量继承自 systemd 用户管理器，和登录自启程序拿到的一致（2026-12-25 逐个比对过，只差 GNOME 给自启程序加的几个标记），不写进单元文件，也不写进日志。
 - 记录在 `~/.local/state/orca-guard/events.jsonl`。
 
+**系统密码库锁着时不打开 Orca（2026-12-30）。** Orca 存下的飞书、Google 登录都用一把钥匙加密，钥匙在系统密码库（gnome-keyring）里。密码库锁着时打开 Orca，它可能换一把新钥匙，存下的登录就全打不开了：12-28 自动登录之后出过一次。
+
+- 每次打开 Orca 之前先看密码库。开着就直接打开；锁着就弹系统自己的密码框，等到打开为止，等多久都不打开 Orca（屏幕锁着时不弹，框被关掉就 30 秒后再弹）；连续 3 分钟没有回应，飞书提醒一次，照旧打开。
+- 没人输密码、Orca 关着满 5 分钟，飞书提醒一次：`bin/resume-after-boot` 的定时器调用 `orca-guard remind`，没人登录时也管用。夜里和勿扰时段先不发，过后还关着才发。
+- **自动登录要一直关着**：自动登录没有人输密码，密码库就不会打开。`/etc/gdm3/custom.conf` 里这两行都要是 `false`（要 sudo，本人改；第二行管的是退出桌面以后自己再登录）：
+
+  ```ini
+  AutomaticLoginEnable = false
+  TimedLoginEnable = false
+  ```
+
+- 钥匙有备用，存在同一个密码库里，留最新的 3 把。打开 Orca 之前、打开 1 分钟后、以后每 10 分钟看一次，钥匙变了就多存一把，飞书提醒一次。钥匙本身不会出现在屏幕、日志、文件和消息里。
+
+  ```bash
+  ~/orca/projects/Orca环境搭建/bin/orca-guard key status        # 有几把，各是什么时候的，正在用哪一把
+  ~/orca/projects/Orca环境搭建/bin/orca-guard key restore       # 换回最新的、和现在不同的那把；后面加数字指定第几把
+  ```
+
+  换回之后退出 Orca 再打开，连接就恢复了，不用重新关联。
+- 停掉或重启看护时，已经弹出来的密码框会留在屏幕上，输密码或者关掉都行。别用程序去撤它：gnome-keyring 46 收到撤销请求会崩溃，密码库对所有程序都重新锁上（2026-12-30 在独立环境里试出来的）。
+
 ### 测试环境副本的上限（`bin/test-copies`）
 
 数字只在 `config/test-copies.json` 一处：完整副本 3 套、测试数据库 1 套、测试容器总内存 12 GB（到 11 GB 开始腾位置）、电脑至少留 4 GB、闲置 30 分钟才算没人用。看板那套（3190 页面的后端，端口 8101）保留，另算，不占 3 套的名额。
@@ -220,6 +241,7 @@ sudo systemctl set-property sdecopies.slice MemoryHigh=infinity MemoryMax=infini
 - [ ] `systemctl --user list-timers` 里上面 5 个 timer 都在
 - [ ] `bin/slot-lease status` 正常
 - [ ] `bin/host-memory-setup status` 两个单元都在跑，`bin/orca-guard status` 显示 Orca 开着，`bin/test-copies status` 能列出副本
+- [ ] 自动登录关着（`/etc/gdm3/custom.conf`，见「Orca 看护」）：重启后输一次登录密码，Orca 自己打开，`bin/orca-guard status` 显示系统密码库开着、至少有 1 把备用钥匙
 - [ ] 第二天早上收到早报
 
 ## 规则和每个助手的说明（核心仓库）

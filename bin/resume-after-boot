@@ -9,6 +9,7 @@ minutes after it (Orca's start = its window app's start; a logout kills that, an
   - live cards still 「进行中」 / 「等你定」 in feishu-push,
 grouped by bot. Each bot gets one message in its Feishu DM (as Neal, like the timers do) listing what to
 check and continue. Bots with nothing interrupted get nothing. Bots in another Feishu tenant (Juan-Assistant) are skipped: the wake-up is posted as Neal, who is not in that tenant.
+While Orca is closed it calls `orca-guard remind` instead, which tells Neal once if Orca waits for his password.
 
 Usage: resume-after-boot [--dry-run] [--force]   (--force: ignore the once-per-start stamp and Orca's age)
 """
@@ -95,6 +96,9 @@ def main():
     up, started = uptime(), orca_start()
     if started is None:
         print("orca not running")
+        if not fp.quiet_now(time.time(), "assistant"):  # feishu-push would hold it, and it may be wrong by the morning
+            subprocess.run([sys.executable, str(HERE / "orca-guard"), "remind"] + (["--dry-run"] if a.dry_run else []),
+                           timeout=300)
         return 0
     key = f"{boot_id()}:{started:.0f}"
     age = up - started

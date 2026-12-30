@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Reopen Orca when it goes away by accident; leave it closed when Neal closed it.
+"""Reopen Orca when it goes away by accident; leave it closed when Neal closed it or the password store is locked.
 
 On 2026-12-25 the kernel killed one Orca renderer for memory. systemd then stopped the other processes of the same
 unit (OOMPolicy=stop), the GPU process went with them, and Orca quit. Nothing brought it back.
@@ -13,6 +13,14 @@ it) and then:
   - logout, shutdown             do nothing; systemd stops this service with the desktop session
   - 3 failures within 10 min     stop trying, tell Neal once on Feishu
 
+Orca keeps the key of all its saved logins in the system's password store (gnome-keyring). Started while the store is
+locked, as after the automatic login of 2026-12-28, it can replace that key, and then no saved Feishu or Google login
+opens any more. So before every start of Orca:
+  - store open                   go on at once
+  - store locked                 never open Orca; ask for the password with the system's own box, however long it takes
+  - no answer for 3 minutes      tell Neal once, open Orca anyway
+While the store is open, spares of the key are kept in it, the newest 3, so that a replaced key can be put back.
+
 How it tells a quit from a crash: the exit status, when this service opened Orca. For an Orca opened by hand:
 Electron removes <user data>/SingletonLock when it quits; after a crash the link is still there, naming the dead pid.
 
@@ -21,7 +29,11 @@ the environment is written to a unit file or a log.
 
   orca-guard start    open Orca under the guard (login autostart, or by hand); without the service, open it directly
   orca-guard run      the service itself
-  orca-guard status   is Orca guarded, and what happened lately
+  orca-guard status   is Orca guarded, is the store open, are there spares, and what happened lately
+  orca-guard key status           the spare keys: how many, from when, which one is in use
+  orca-guard key restore [N]      put spare N back (default: the newest not in use); then quit Orca and open it again
+  orca-guard remind [--dry-run]   for resume-after-boot, while Orca is closed: tell Neal once that it needs his password
+Only for the guard itself: `ask` puts up the password box, `key keep` makes a spare of a new key.
 """
 import json
 import os
@@ -39,12 +51,20 @@ DATA = Path(E("ORCA_GUARD_DATA", str(Path.home() / ".config/orca")))
 STATE = Path(E("ORCA_GUARD_STATE", str(Path.home() / ".local/state/orca-guard")))
 PUSH = E("ORCA_GUARD_PUSH", str(HERE / "feishu-push"))
 SESSION = E("ORCA_GUARD_SESSION")                 # tests: a file that exists while the desktop session is up
+STORE = E("ORCA_GUARD_STORE")                     # tests: a file saying open, locked or unreachable; nothing real then
+BOOT = E("ORCA_GUARD_BOOT")                       # tests: the second this computer started
 POLL = float(E("ORCA_GUARD_POLL", "1"))
 SETTLE = float(E("ORCA_GUARD_SETTLE", "5"))       # after an exit: a logout or shutdown shows itself in this time
 RELAUNCH = float(E("ORCA_GUARD_RELAUNCH", "15"))  # after a normal exit: an update brings its new process up in this
 WINDOW = float(E("ORCA_GUARD_WINDOW", "600"))
+MINUTE = float(E("ORCA_GUARD_MINUTE", "60"))      # for everything about the password store; tests: a shorter one
 MAX_FAILS = 3
 UNIT = "orca-guard.service"
+ORCA_KEY = "chrome_libsecret_os_crypt_password_v2"  # Chromium's schema; Orca's entry also has application=orca
+SPARE_KEY = "orca-guard.spare-key"                # never with an `application`: that is all Chromium looks for
+SPARES = 3
+REPLACED = 3                                      # exit status of `key keep`: Orca has another key than before
+said = set()                                      # troubles already reported; one that is over may be reported again
 
 
 def log(event, **data):
@@ -54,14 +74,33 @@ def log(event, **data):
         f.write(json.dumps({"at": time.strftime("%Y-%m-%d %H:%M:%S"), "event": event, **data}, ensure_ascii=False) + "\n")
 
 
+def history():
+    """The events so far, oldest first, without a line that a power loss cut short."""
+    out = []
+    try:
+        lines = (STATE / "events.jsonl").read_text(errors="replace").splitlines()
+    except OSError:
+        return out
+    for x in lines:
+        try:
+            out.append(json.loads(x))
+        except ValueError:
+            pass
+    return out
+
+
+def booted():
+    """Epoch second this computer started."""
+    return next(int(x.split()[1]) for x in Path("/proc/stat").read_text().splitlines() if x.startswith("btime"))
+
+
 def started_at(pid):
     """Epoch second the process started; None when it is gone or only a zombie."""
     try:
         f = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
-        boot = next(int(x.split()[1]) for x in Path("/proc/stat").read_text().splitlines() if x.startswith("btime"))
     except OSError:
         return None
-    return None if f[0] in "ZX" else boot + int(f[19]) / os.sysconf("SC_CLK_TCK")
+    return None if f[0] in "ZX" else booted() + int(f[19]) / os.sysconf("SC_CLK_TCK")
 
 
 def lock_pid():
@@ -121,13 +160,26 @@ def verdict(code, lock, oom):
     return f"exit status {code}" if code else "quit"
 
 
+def tell(title, text, wait=True):
+    """A Feishu message to Neal; True if it went out. wait=False: opening Orca must not hang on the network, so another
+    process sends it, and tries again for a quarter of an hour (right after a login there may be no network yet)."""
+    push = [PUSH, "--as", "assistant", "--to", "dm", "--title", title, "--text", text]
+    if not wait:
+        again = f'for n in 1 2 3; do "$0" "$@" && exit; sleep {5 * MINUTE}; done; exec "$0" "$@"'
+        subprocess.Popen(["/bin/sh", "-c", again, *push], start_new_session=True, stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return None
+    try:
+        return subprocess.run(push, capture_output=True, text=True, timeout=120).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
 def tell_neal(reason):
     text = ("Orca 在 10 分钟内连续 3 次自己退出，我已经停止自动重开，免得反复弹窗。\n"
             "现在各个助理都收不到消息。请在电脑上手动打开 Orca；打开以后会自动恢复看护。\n"
             "如果还是打不开，多半是内存满了或者刚更新的版本有问题，可以先重启电脑。")
-    r = subprocess.run([PUSH, "--as", "assistant", "--to", "dm", "--title", "Orca 打不开了，需要你看一下", "--text", text],
-                       capture_output=True, text=True, timeout=120)
-    log("gave up", reason=reason, told_neal=r.returncode == 0)
+    log("gave up", reason=reason, told_neal=tell("Orca 打不开了，需要你看一下", text))
 
 
 def nap(seconds, until=lambda: False):
@@ -136,11 +188,116 @@ def nap(seconds, until=lambda: False):
         time.sleep(min(POLL, max(0.01, end - time.time())))
 
 
+def helper(*args):
+    """Command line of a child for what needs libsecret; this long-running process never loads it."""
+    return [STORE + "-helper", *args] if STORE else ["/usr/bin/python3", str(HERE / "orca-guard"), *args]
+
+
+def busctl(*question):
+    """What the session bus answers; '' when nobody does."""
+    try:
+        return subprocess.run(["busctl", "--user", "--timeout=5", *question], capture_output=True, text=True,
+                              timeout=10).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+def store():
+    """The password store with the key of Orca's saved logins: 'open', 'locked' or 'unreachable'."""
+    if STORE:
+        return Path(STORE).read_text().strip()
+    locked = busctl("get-property", "org.freedesktop.secrets", "/org/freedesktop/secrets/aliases/default",
+                    "org.freedesktop.Secret.Collection", "Locked")
+    return {"b false": "open", "b true": "locked"}.get(locked, "unreachable")
+
+
+def screen_locked():
+    """GNOME cancels every password box while the screen is locked. No answer: not locked."""
+    if STORE:
+        return Path(STORE + "-screen-locked").exists()
+    name = "org.gnome.ScreenSaver"
+    return busctl("call", name, "/org/gnome/ScreenSaver", name, "GetActive") == "b true"
+
+
+def keep():
+    """While the store is open, let a child make a spare of Orca's key if it is a new one. Whatever goes wrong there is
+    logged once and holds Orca up for 20 s at most."""
+    if store() != "open":
+        return
+    try:
+        r = subprocess.run(helper("key", "keep"), stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                           timeout=MINUTE / 3)
+        code, why = r.returncode, (r.stderr.strip().splitlines() or [f"exit status {r.returncode}"])[-1]
+    except (OSError, subprocess.TimeoutExpired) as e:
+        code, why = 1, type(e).__name__
+    if code == REPLACED:
+        log("key replaced")
+        tell("先不要重新关联飞书", "Orca 的钥匙被换掉了，飞书、Google 连接可能都打不开。不用重新关联，旧钥匙有备用：\n"
+             "1. 在电脑终端运行 ~/orca/projects/Orca环境搭建/bin/orca-guard key restore\n"
+             "2. 退出 Orca，再打开，连接就会恢复", wait=False)
+    if code in (0, REPLACED):
+        said.discard("keep")
+    elif "keep" not in said:
+        said.add("keep")
+        log("no spare key made", reason=why)
+
+
+def wait_while_locked():
+    """True: the password store is open (or has not answered for 3 minutes). False: Orca is open already, or the desktop
+    session went away; the main loop knows what to do."""
+    began = silent_since = time.monotonic()
+    box, ask_at, locked = None, 0, False
+    try:
+        while True:
+            state, now = store(), time.monotonic()
+            if state == "open":
+                if locked:
+                    log("store opened", after_seconds=round(now - began))
+                said.discard("silent")
+                return True
+            if running() or not session_up():
+                return False
+            if state == "locked":
+                silent_since = now
+                said.discard("silent")
+                if not locked:
+                    log("store locked")
+                    locked = True
+                if box and box.poll() is not None:      # dismissed, by him or by a screen that locked
+                    box, ask_at = None, now + MINUTE / 2
+                if not box and now >= ask_at and not screen_locked():
+                    box = subprocess.Popen(helper("ask"), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                           stderr=subprocess.DEVNULL)
+            elif now - silent_since >= 3 * MINUTE:
+                log("store does not answer")
+                if "silent" not in said:
+                    said.add("silent")
+                    tell("系统密码库连不上", "等了 3 分钟，系统密码库一直没有回应，Orca 已经照旧打开。"
+                         "这次飞书、Google 连接可能用不了，先不要重新关联。\n重启一次电脑，多半就好了。", wait=False)
+                return True
+            time.sleep(POLL)
+    finally:                                            # also when systemd stops this service
+        if box and box.poll() is None:
+            box.terminate()
+
+
+def wait_for_store():
+    """Right before every start of Orca: never open it while the password store is locked, however long that takes."""
+    while wait_while_locked():
+        keep()
+        if store() != "locked":                         # keep() took a moment: look once more
+            return True
+    return False
+
+
 def watch(child, pid):
-    """Wait until Orca is gone. Returns (exit status or None, what became of its lock)."""
-    held = child is None
+    """Wait until Orca is gone, and keep a spare of its key. Returns (exit status or None, what became of its lock)."""
+    held, keep_at = child is None, time.monotonic() + MINUTE
     while child.poll() is None if child else running() == pid:
         held = held or lock_pid() == pid
+        if time.monotonic() >= keep_at:
+            keep()
+            keep_at = time.monotonic() + 10 * MINUTE
         time.sleep(POLL)
     lock = "left" if lock_pid() == pid else "removed" if held else "never"
     return child.returncode if child else None, lock
@@ -163,7 +320,7 @@ def run():
             log("watching", pid=pid)
         elif want_open:
             nap(float("inf"), until=lambda: session_up() or running())
-            if running():
+            if running() or not wait_for_store():
                 continue
             child = open_app()
             pid = child.pid
@@ -202,7 +359,163 @@ def start():
         if subprocess.run(["systemctl", "--user", "is-active", "-q", UNIT]).returncode == 0:
             return 0
     print("orca-guard: the service did not start; opening Orca without it", file=sys.stderr)
+    if not wait_for_store():                            # open already, or no desktop any more
+        return 0
+    log("opened", pid=os.getpid(), guarded=False)
     os.execv(APP, [APP])
+
+
+def remind(dry=False):
+    """Called every few minutes while Orca is closed, also with nobody logged in. After 5 minutes tell Neal that it
+    needs his password, once per time it went away. Not when he quit it, or the guard gave up (he knows) or opens it."""
+    boot = float(BOOT or booted())
+    events = [e for e in history() if time.mktime(time.strptime(e["at"], "%Y-%m-%d %H:%M:%S")) >= boot]
+    ran = [e["at"] for e in events if e["event"] in ("opened", "watching")]
+    last = [e["event"] for e in events if e["event"] in ("opened", "watching", "store locked", "quit", "gave up")]
+    desktop = session_up()                              # nobody logged in: no look at the store, that would start it
+    if running() or last[-1:] in (["quit"], ["gave up"]) or desktop and store() != "locked":
+        return 0
+    if desktop:
+        text = ("你已经登录，但系统密码库还锁着。现在打开 Orca，飞书连接可能又会丢，所以先不打开。\n"
+                "请在电脑弹出的框里输一次登录密码，Orca 会自己打开。在这之前，所有助手都收不到消息。")
+    else:
+        why = "退出了桌面" if ran else f" {time.strftime('%H:%M', time.localtime(boot))} 重启过"
+        text = (f"电脑{why}，现在停在登录界面。请到电脑前输一次登录密码，Orca 会自己打开。\n"
+                "在这之前，所有助手都收不到消息。")
+    note = STATE / "reminded.json"
+    this = [BOOT or Path("/proc/sys/kernel/random/boot_id").read_text().strip(), ran[-1] if ran else None]
+    try:
+        seen = json.loads(note.read_text())
+    except (OSError, ValueError):
+        seen = {}
+    if seen.get("time") != this:
+        seen = {"time": this, "since": time.time() if ran else boot, "told": False}
+    due = not seen["told"] and time.time() - seen["since"] >= 5 * MINUTE
+    if dry:
+        print(f"would tell Neal: {text}" if due else "nothing to tell Neal yet")
+        return 0
+    STATE.mkdir(parents=True, exist_ok=True)
+    note.write_text(json.dumps(dict(seen, told=due or seen["told"])))   # before sending: rather no message than many
+    if due and tell("Orca 在等你输密码", text):
+        log("reminded Neal")
+    elif due:                                           # not sent: the next call tries again
+        note.write_text(json.dumps(seen))
+    return 0
+
+
+def ask():
+    """The system's own password box, in a child of the one that waits; ends when it is answered or dismissed. Never
+    cancel it through libsecret: that calls Dismiss, which crashes gnome-keyring 46 and locks the store for everybody.
+    When this child is killed, its box stays until somebody answers or closes it, and does no harm."""
+    keys = Keys()
+    from gi.repository import Gio, GLib
+    loop = GLib.MainLoop()
+    default = keys.lib.Collection.for_alias_sync(keys.service, "default", keys.lib.CollectionFlags.NONE, None)
+    keys.service.unlock([default], None, lambda *_: loop.quit())
+    Gio.bus_watch_name(Gio.BusType.SESSION, "org.freedesktop.secrets", Gio.BusNameWatcherFlags.NONE, None,
+                       lambda *_: loop.quit())          # gnome-keyring is gone and its box too: no answer will come
+    loop.run()
+
+
+class Keys:
+    """Orca's key and its spares, in the password store. For the short-lived commands only. A key stays in memory: it is
+    compared and written back into the store, and nothing about it is ever printed, logged or saved elsewhere."""
+
+    def __init__(self):
+        if STORE:
+            sys.exit("orca-guard: a test run (ORCA_GUARD_STORE) must not touch a real password store")
+        import gi
+        gi.require_version("Secret", "1")
+        from gi.repository import Secret
+        self.lib, self.service = Secret, Secret.Service.get_sync(Secret.ServiceFlags.OPEN_SESSION, None)
+
+    def schema(self, name):
+        text = self.lib.SchemaAttributeType.STRING
+        return self.lib.Schema.new(name, self.lib.SchemaFlags.NONE, {"application": text, "date": text, "number": text})
+
+    def find(self, name, **attributes):
+        flags = self.lib.SearchFlags.ALL | self.lib.SearchFlags.LOAD_SECRETS
+        return self.service.search_sync(self.schema(name), attributes, flags, None)
+
+    def orca(self):
+        """The entry Orca reads its key from, or None."""
+        return next(iter(self.find(ORCA_KEY, application="orca")), None)
+
+    def spares(self):
+        """Newest first. By number, not by date: the clock may be wrong after a boot."""
+        return sorted(self.find(SPARE_KEY), key=lambda x: int(x.get_attributes()["number"]), reverse=True)
+
+    def keep(self, key):
+        """Make this key the newest spare. True if it was unknown."""
+        spares, schema = self.spares(), self.schema(SPARE_KEY)
+        known = next((x for x in spares if same(x.get_secret(), key)), None)
+        if not known or known is not spares[0]:
+            number = int(spares[0].get_attributes()["number"]) + 1 if spares else 1
+            newest = {"date": time.strftime("%Y-%m-%d %H:%M"), "number": str(number)}
+            if known:
+                known.set_attributes_sync(schema, newest, None)
+            else:
+                self.lib.password_store_binary_sync(schema, newest, self.lib.COLLECTION_DEFAULT,
+                                                    "Orca 的备用钥匙（orca-guard 存的）", key, None)
+        for x in self.spares()[SPARES:]:
+            x.delete_sync(None)
+        return not known
+
+
+def same(a, b):
+    return a.get() == b.get()
+
+
+def open_store_only(command):
+    """While the store is locked a key command changes nothing; writing would even put up a password box."""
+    def checked(*args):
+        if store() != "open":
+            print("系统密码库锁着，或者没有回应：什么都没有动。先在电脑上输一次登录密码，再试一次。")
+            return 1
+        return command(Keys(), *args)
+    return checked
+
+
+@open_store_only
+def key_keep(keys):
+    """For the guard: a spare of the key in use. REPLACED: it is a new key, and there were spares of another."""
+    entry, before = keys.orca(), keys.spares()
+    return REPLACED if entry and keys.keep(entry.get_secret()) and before else 0
+
+
+@open_store_only
+def key_status(keys):
+    entry, spares = keys.orca(), keys.spares()
+    used = [n for n, x in enumerate(spares, 1) if entry and same(x.get_secret(), entry.get_secret())]
+    now = f"正在用的是第 {used[0]} 把" if used else "正在用的那把还没有备用" if entry else "密码库里还没有 Orca 的钥匙"
+    print(f"备用钥匙：{len(spares)} 把，{now}")
+    for n, x in enumerate(spares, 1):
+        print(f"  {n}. {x.get_attributes()['date']}{'  正在用' if n in used else ''}")
+    return 0
+
+
+@open_store_only
+def key_restore(keys, n=None):
+    entry, spares = keys.orca(), keys.spares()
+    if not entry:
+        print("密码库里没有 Orca 的钥匙，什么都没有动。先打开一次 Orca，再来换。")
+        return 1
+    used = entry.get_secret()
+    others = [x for x in spares if not same(x.get_secret(), used)]
+    pick = others[:1] if n is None else [x for x in spares[n - 1:n] if x in others]
+    if not pick:
+        print("没有可以换的备用钥匙（没有这一把，或者正在用的就是它），什么都没有动。")
+        return 1
+    key, date = pick[0].get_secret(), pick[0].get_attributes()["date"]
+    keys.keep(key)                                      # first: the oldest one may have to go for the one in use
+    keys.keep(used)
+    entry.set_secret_sync(key, None)
+    if not same(keys.orca().get_secret(), key):
+        print("没有换成：写进去的和读出来的不一样。两把钥匙都在备用里，可以再试一次。")
+        return 1
+    keys.keep(key)
+    print(f"已经换回 {date} 的那把钥匙。现在退出 Orca，再打开，连接就会恢复。")
+    return 0
 
 
 def status():
@@ -210,18 +523,23 @@ def status():
     pid = running()
     print(f"看护：{'在跑' if active == 'active' else '没在跑（' + active + '）'}")
     print(f"Orca：{f'开着（进程 {pid}）' if pid else '没开'}")
-    try:
-        lines = (STATE / "events.jsonl").read_text().splitlines()[-10:]
-    except OSError:
-        lines = []
-    for x in lines:
-        e = json.loads(x)
+    state, spares = store(), ["备用钥匙：密码库打开以后才看得到"]
+    if state == "open":
+        spares = subprocess.run(helper("key", "status"), capture_output=True, text=True).stdout.splitlines()
+    print(f"系统密码库：{dict(open='开着', locked='锁着，打开之前不会打开 Orca').get(state, '没有回应')}")
+    print(spares[0] if spares else "备用钥匙：没查到")
+    for e in history()[-10:]:
         print(f"  {e.pop('at')}  {e.pop('event')}  {' '.join(f'{k}={v}' for k, v in e.items())}")
     return 0
 
 
+COMMANDS = {"start": start, "run": run, "status": status, "ask": ask, "remind": remind,
+            "remind --dry-run": lambda: remind(dry=True),
+            "key keep": key_keep, "key status": key_status, "key restore": key_restore}
+
 if __name__ == "__main__":
-    cmd = sys.argv[1] if len(sys.argv) == 2 else ""
-    if cmd not in ("start", "run", "status"):
+    args = sys.argv[1:]
+    number = [int(args.pop())] if args[:2] == ["key", "restore"] and len(args) == 3 and args[2].isdigit() else []
+    if " ".join(args) not in COMMANDS:
         sys.exit(__doc__)
-    sys.exit({"start": start, "run": run, "status": status}[cmd]())
+    sys.exit(COMMANDS[" ".join(args)](*number))
