@@ -18,6 +18,7 @@
 | 实时进度卡状态 | `~/.local/state/feishu-push/tasks/` | 换机前先把所有卡收尾，就不用带 |
 | lark-cli 配置 | `~/.lark-cli/config.json` | 含 app 列表和用户授权；新机可重新 `lark-cli auth login`，见第 3 步 |
 | systemd 用户单元 | `~/.config/systemd/user/` | 仓库 `systemd/` 里有本项目的那部分，其余见第 5 步 |
+| HUB 安装 U 盘的母版（2026-12-30） | `~/Documents/HUB-安装U盘/` | 公司文件，不进 git，也没有自动备份：整个文件夹手动拷（约 19 GB）。用法和出新版本的步骤看里面的 `README.md`，要装 `dosfstools`、`udisks2`、`fdisk`；改工具要一台 Windows。做系统内容的脚本和试验记录在 `~/dev/scratch/20261228-HUB镜像/`（`build/master/`、`检查结论.md`），清理 scratch 时先留下 |
 | Orca 自身设置（飞书入口、连接器） | Orca 应用设置 | 待补：确认 Orca 把飞书 bot 入口配置存在哪个文件 |
 
 ## 1. 基础软件
@@ -110,6 +111,7 @@ crontab：目前只有一条一次性的飞书提醒脚本，与 Orca 无关。
 - `GITLAB_TOKEN`（gitlab.csrbtx.com 只读，环境变量）
 - 各飞书 app 的 App Secret（在 `~/.lark-cli/config.json`）
 - GitHub SSH key（push 本仓库）
+- HUB 安装 U 盘：`~/Documents/HUB-安装U盘/private/wifi.xml`（只列名字）
 - 邮箱助手（Mail-Assistant，建好后补）：163 授权码；CUHK / CSE 邮箱的登录方式
 
 ## Social-Assistant
