@@ -75,6 +75,10 @@ else:
     sys.exit(1)
 '''
 
+# folders, keys and Feishu apps the tests invent for bots "Neal has just created"
+MADE_UP = {"dataplatform", "reading-assistant", "reading", "noapp", "ds", "second", "leftover"}
+MADE_UP_APPS = {"cli_a1b2c3d4e5f60789", "cli_feedfacefeedface", "cli_00000000000000aa", "cli_00000000000000bb"}
+
 
 class Sandbox:
     def __init__(self, tmp, now="2027-01-05 10:00"):
@@ -94,6 +98,11 @@ class Sandbox:
                         PARTNER_LARK_CLI=str(self.stubs / "lark-cli"))
         self.env.pop("SOCIAL_FEISHU_DM", None)
         data = json.loads(self.roster.read_text())
+        # the day a real bot takes one of the made-up names below, the pretend machine simply does not have it
+        data["bots"] = [b for b in data["bots"] if b["folder"] not in MADE_UP and b["key"] not in MADE_UP - {"ds"}
+                        and not any(a["app_id"] in MADE_UP_APPS for a in b["apps"])]
+        data["exempt"] = [e for e in data.get("exempt", []) if e["folder"] not in MADE_UP]
+        self.roster.write_text(json.dumps(data, ensure_ascii=False, indent=1) + "\n")
         launch = {"model": "claude-fable-5-2", "options": {"effort": "high"}}
         fleet = []
         for b in data["bots"]:
