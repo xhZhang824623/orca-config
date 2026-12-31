@@ -108,7 +108,11 @@ def main():
                 part.chmod(path.stat().st_mode & 0o777)
                 os.replace(part, path)
     if args[0] == "check" and not only:
-        for line in unlisted():
+        try:
+            lines = unlisted()
+        except roster.RosterError as e:
+            lines = [f"bot 名单读不了，名单外的 bot 查不了：{e}"]
+        for line in lines:
             bad = 1
             print(line)
     if args[0] == "check" and not bad:

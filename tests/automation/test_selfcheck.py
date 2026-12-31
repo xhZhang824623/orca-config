@@ -60,6 +60,22 @@ code, out, _ = selfcheck(home, "--brief")
 check("all good: the brief line is unchanged", (code, out) == (0, "伙伴自检：全部通过（3 个场景、卡片快照、脚本语法、调用检查）\n"), out)
 check("all good: nothing is written", not (home / "state").exists())
 
+# --- a bot that is on no list is a failed check of its own (2026-12-31: AIInfra ran without any shared rules)
+home = box("listed", GOOD, extra={"bot-onboard": "import sys\nassert sys.argv[1:] == ['check']\nprint('bot 名单：都在名单上或已豁免')"})
+code, out, err = selfcheck(home)
+check("every bot is on the list: its own line, exit 0", (code, err) == (0, "") and "rules    ok\nroster   ok\nlint     ok\nall good\n" in out,
+      (code, out, err))
+home = box("unlisted", GOOD, extra={"bot-onboard": "import sys\nprint('NewBot：Orca 里有，但不在 bot 名单（config/bots.json）上，也没写豁免')\n"
+                                                   "sys.exit(1)"})
+code, out, err = selfcheck(home)
+check("a bot on no list: roster FAIL, named, exit 1", code == 1 and "roster   FAIL\n" in out
+      and "  ✗ bot 名单 NewBot：Orca 里有，但不在 bot 名单" in out and "1 problem(s)" in out, (code, out, err))
+saved = files(home)
+check("what the check said is kept in the file", len(saved) == 1 and "===== roster" in saved[0].read_text()
+      and "NewBot" in saved[0].read_text(), [f.name for f in saved])
+code, out, _ = selfcheck(home, "--brief")
+check("the brief line names it", code == 1 and out.startswith("伙伴自检：1 项没过，要查（bot 名单 NewBot"), out)
+
 # --- one of each: a failing test, one killed at the time limit, a failing card check, rules, syntax, lint
 noise = "".join(f"print('PASS step {i}')\n" for i in range(300))
 home = box("bad", {

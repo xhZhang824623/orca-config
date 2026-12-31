@@ -10,6 +10,7 @@ PARTNER_ROSTER=<file> points tests at their own list.
 import json
 import os
 import re
+import sys
 from pathlib import Path
 
 PATH = Path(os.environ.get("PARTNER_ROSTER") or Path(__file__).resolve().parents[2] / "config/bots.json")
@@ -85,9 +86,38 @@ def read(path=None):
         raise RosterError(f"{path} is not valid JSON: {e}") from None
 
 
+def committed():
+    """The list as git last had it, or None. Only for the day the file on disk is broken (a hand edit gone wrong)."""
+    import subprocess
+    try:
+        p = subprocess.run(["git", "-C", str(PATH.parent), "show", f"HEAD:./{PATH.name}"],
+                           capture_output=True, text=True, timeout=20)
+        return check(json.loads(p.stdout)) if p.returncode == 0 else None
+    except (OSError, ValueError, subprocess.SubprocessError, RosterError):
+        return None
+
+
 def data():
+    """The list every table below is made from. Every push and every job of the 5-minute tick read it, so one
+    bad comma must not stop them all: a broken file is replaced by the last committed one, with a warning on stderr.
+    read() never does that, so bin/bot-onboard check (and with it selfcheck and the tick's own job) keeps failing
+    until the file is mended."""
     if "data" not in _cache:
-        _cache["data"] = read()
+        try:
+            _cache["data"] = read()
+        except RosterError as e:
+            last = committed()
+            if last is None:
+                raise
+            print(f"⚠ bot 名单读不了，先按上次提交的版本跑（修好之前 bin/bot-onboard check 会一直报）：{e}", file=sys.stderr)
+            _cache["data"], _cache["broken"] = last, str(e)
+    return _cache["data"]
+
+
+def strict():
+    """For whoever edits the list or vouches for it: the file on disk or RosterError, never the committed stand-in."""
+    _cache.clear()
+    _cache["data"] = read()
     return _cache["data"]
 
 

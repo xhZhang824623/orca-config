@@ -48,7 +48,7 @@ WORLD_CN = {"company": "公司", "study": "学习", "life": "生活"}
 KIND_CN = {"manager": "项目经理", "assistant": "助手"}
 LATER = "有仓库后再补"
 RULES_MARK = "<!-- 伙伴核心："
-TEMP = re.compile(r"\n?<!-- 接入中：[^\n]*-->\n.*?<!-- 接入中结束 -->\n", re.S)
+TEMP = re.compile(r"<!-- 接入中：[^\n]*-->\n.*?<!-- 接入中结束 -->\n\n?", re.S)
 TEMP_BLOCK = """<!-- 接入中：临时规则，由 bin/bot-onboard 写入，正式接入时自动换掉，勿手改 -->
 ## 规则接入中（临时）
 
@@ -60,6 +60,15 @@ NO_SEND = """## 代 Neal 发飞书消息
 
 现在没有常设的外发授权（接入时默认从严，Neal 要给再改这一节）。Neal 明确让发某一条时，先把收件人和原文给他看，他点头后只发这一条；发完回报发给谁、发出的原文、时间。账号、密码、证件等敏感信息不发。邮件、作业提交、报名、付款只起草。
 """
+
+
+def without_temp(text):
+    """The SOUL text with the temporary block taken out again, exactly as it was before the block went in."""
+    m = TEMP.search(text)
+    if not m:
+        return text
+    head, tail = text[:m.start()], text[m.end():]
+    return head + tail if tail.strip() else head.rstrip("\n") + "\n"
 
 
 class Failed(Exception):
@@ -243,6 +252,7 @@ def purpose_of(folder):
 
 def detect():
     """(bots that are on no list, whether Orca could be asked). Each: folder, name, orca_id, source, and Orca's record."""
+    roster.strict()                                   # a broken list is an error here, not something to work around
     folders, ids = roster.covered()
     found, live = {}, orca_bots()
     for b in live or []:
@@ -382,7 +392,7 @@ def template(name):
 
 def split_soul(text):
     """A SOUL.md as (title line, purpose line, the bot's own sections, its Never items), temporary block removed."""
-    text = TEMP.sub("\n", text)
+    text = without_temp(text)
     lines = text.splitlines()
     title = next((ln for ln in lines if ln.startswith("# ")), "")
     rest = lines[lines.index(title) + 1:] if title else lines
@@ -451,7 +461,7 @@ def write_soul(entry, dry=False):
         raise Failed(f"{folder} 没有 SOUL.md：先在 Orca 里把 bot 建好")
     text = path.read_text()
     if RULES_MARK in text:
-        new = TEMP.sub("\n", text)
+        new = without_temp(text)
         lines.append("规则文件：已经有共用规则，正文没动" + ("，去掉了临时规则" if new != text else ""))
     else:
         new = build_soul(text, entry["name"], entry["key"], entry["kind"])
@@ -474,13 +484,18 @@ def write_soul(entry, dry=False):
 # ---------------------------------------------------------------- list entry, profile, docs
 
 def resolve(who):
-    """Find the bot a person named (Orca name, folder or push key): (Orca's record or None, list entry or None)."""
+    """Find the bot a person named: (Orca's record or None, its list entry or None, whether Orca could be asked).
+    Orca's own name or folder comes first, and the list entry is then the one with that Orca id, so a new bot called
+    like an old one's push key is never mistaken for the old one. Only a name Orca does not have is looked up on the
+    list (name, folder or push key)."""
     live = orca_bots()
     low = who.lower()
+    listed = roster.read()["bots"]
     rec = next((b for b in live or [] if low in (str(b.get("name", "")).lower(), str(b.get("folder", "")).lower(), b.get("id"))), None)
-    entry = next((b for b in roster.read()["bots"] if low in (b["name"].lower(), b["folder"].lower(), b["key"])
-                  or (rec and b["orca_id"] == rec.get("id"))), None)
-    if not rec and entry and live:
+    if rec:
+        return rec, next((b for b in listed if b["orca_id"] == rec.get("id")), None), True
+    entry = next((b for b in listed if low in (b["name"].lower(), b["folder"].lower(), b["key"])), None)
+    if entry and live:
         rec = next((b for b in live if b.get("id") == entry["orca_id"]), None)
     return rec, entry, live is not None
 
@@ -792,7 +807,7 @@ def exempt(who, reason, dry=False):
     save_roster(data, folder)
     path = bots_dir() / folder / "SOUL.md"
     if path.is_file() and TEMP.search(path.read_text()):
-        write(path, TEMP.sub("\n", path.read_text()), folder)
+        write(path, without_temp(path.read_text()), folder)
         lines.append("临时规则：已从它的 SOUL.md 去掉")
     key = default_key(folder)
     if (card_of(key) or {}).get("state") == "decide":

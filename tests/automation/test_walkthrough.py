@@ -98,14 +98,16 @@ job.end("对票", "done", "核对文件")
 check("S10 no orphan jobs", not job.listing()[0])
 version.propose("rule", "额度中断后逐路验收", "避免误报")
 check("change needs evaluation and explicit approval", "还没评测" in version.friday())
-for folder in ("assistant", "telesurgery", "digitalsurgery", "aiinfra", "cuhk-assistant", "medair-assistant", "mail-assistant", "juan-assistant"):
+from partnerlib import roster  # noqa: E402
+folders = [b["folder"] for b in roster.bots()]      # every bot on config/bots.json, also one added later
+for folder in folders:
     (root / folder).mkdir()
     (root / folder / "SOUL.md").write_text("## Never\n")
 def rules(*args):
     return subprocess.run([bin_dir / "partner-rules", *args], text=True, capture_output=True)
 check("help does not modify assistants", rules("apply", "--help").returncode != 0
       and (root / "assistant/SOUL.md").read_text() == "## Never\n")
-check("generate all eight, no drift on second pass", rules("apply").stdout.count("wrote") == 8
+check("generate for every bot on the list, no drift on second pass", rules("apply").stdout.count("wrote") == len(folders) >= 8
       and not rules("apply").stdout and not rules("check").returncode)
 check("every owner has recovery guidance", all("10 分钟恢复" in f.read_text() for f in root.glob("*/SOUL.md")))
 check("AIInfra gets the company rules under its own key", "`--world company`" in (root / "aiinfra/SOUL.md").read_text()

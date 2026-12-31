@@ -161,7 +161,7 @@ def run_roster():
     """A bot that is on no list has no shared rules and no push card, and nothing else would say so."""
     tool = BIN / "bot-onboard"
     if not tool.is_file():
-        return []
+        return None                      # a copy of the tools without it (a restore drill): nothing to say
     r = run([sys.executable, str(tool), "check"], 120)
     if r["code"] == 0:
         return []
@@ -202,7 +202,7 @@ def main():
     rules = run_rules()
     fails += [f"评测规则摘录 {x}" for x in rules]
     unlisted = run_roster()
-    fails += [f"bot 名单 {x}" for x in unlisted]
+    fails += [f"bot 名单 {x}" for x in unlisted or []]
     began = (time.time(), os.getloadavg())
     lint = run_lint()
     keep_lines("lint", began, lint)
@@ -221,7 +221,8 @@ def main():
         print(f"{'ok  ' if not failed else 'FAIL'}     {name}: {passed} passed" + (f", {len(failed)} failed" if failed else "")
               + f" ({secs:.0f}s)")
     print(f"rules    {'ok' if not rules else 'FAIL'}")
-    print(f"roster   {'ok' if not unlisted else 'FAIL'}")
+    if unlisted is not None:
+        print(f"roster   {'ok' if not unlisted else 'FAIL'}")
     print(f"lint     {'ok' if not lint else 'FAIL'}")
     for f in fails:
         print(f"  ✗ {f}")

@@ -7,6 +7,7 @@
 | 路径 | 内容 |
 |---|---|
 | `config/agent-roles.yaml` | 角色分配表：哪个 agent/模型担任什么角色。只在主人通过决策卡选择后修改 |
+| `config/bots.json` | bot 名单：每个 bot 的文件夹、推卡的 key、飞书应用、所属世界、类型，以及豁免的 bot 和原因。推卡、共用规则、进展看板、记忆、换机补建等脚本都从这里读（`lib/partnerlib/roster.py`），不再各记一份。只通过 `bin/bot-onboard` 改；字段说明见 `docs/REBUILD.md` |
 | `skills/multi-agent-collab/` | 多 Agent 协作剧本，链接到各个开发经理 bot 的 `skills/` 目录 |
 | `bin/slot-lease` | 本地槽位按需租用工具（acquire / release / status / reap / prep），能不能再起一套由 `test-copies` 按实际副本数和内存决定；每小时由 systemd 定时任务 `slot-lease-reap` 回收孤儿槽位 |
 | `bin/test-copies` | 本地测试环境副本的上限（每分钟由 `test-copies.timer` 检查）：按副本数和内存算，直接用 `docker compose` 起的也算；超了先停最久没人用、没标保留的，只停不删；都在用就只提醒负责的 bot。`status` 看全貌，`start` / `stop` / `keep` / `room` / `full-test` / `limit`。数字都在 `config/test-copies.json` |
@@ -41,6 +42,7 @@
 | `bin/model-policy` | 按额度给 agent 选模型（全貌见 `docs/AGENT-MODELS.md`）：bot 按 Fable 5.2 → Opus 5.6 → AGY（Gemini 4 Carbon）→ Codex 自动换档，95% 或照趋势快用完就切，bot 被拒「hit your limit」时立即切，额度重置或提前恢复后切回 Fable；被打断的飞书消息发卡片请 Neal 重发；`pick` / `pick antigravity` 给 worker 选模型；`apply` 由 systemd `model-policy.timer` 每 2 分钟执行 |
 | `bin/orca-rpc` | 调 `orca` CLI 没有命令的 Orca 接口（如 `bots.update` 换 bot 的 Agent），用当前运行的 Orca 自带的客户端 |
 | `bin/lark-bot-profiles` | 从 Orca 加密保存的飞书应用密钥补建 `feishu-push` 用的 lark-cli bot profile（换机、重装后用；密钥不落盘、不进 git） |
+| `bin/bot-onboard` | 新 bot 接入：`detect` 列出 Orca 里有、名单上没有的 bot；`add <名字> --world … --kind …` 一条命令接入（名单、SOUL.md、共用规则、模型、lark-cli profile、私聊 chat id、文档里的 bot 表），可重复跑，改文件前先备份到 `~/.local/state/bot-onboard/backups/`；`exempt <名字> --reason …` 写豁免；`check` 有名单外的 bot 就返回非零。`partner-tick` 每 5 分钟自动查一次：新 bot 先设模型、加临时规则，再发一张决策卡问 Neal 两件事，答完自动接入 |
 | `templates/project-manager-SOUL.md` | 开发经理 `SOUL.md` 模板，接入新项目时使用 |
 | `docs/REBUILD.md` | 换主机后重建整套 Orca 环境的步骤、位置和密钥清单；新装工具、服务、定时任务或 bot 时同步更新 |
 
