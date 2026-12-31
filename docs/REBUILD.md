@@ -153,7 +153,7 @@ crontab：目前只有一条一次性的飞书提醒脚本，与 Orca 无关。
 | `workspaces` | 工作区路径片段，重启后那里被打断的 worker 算到它名下；没有仓库的只写 `bots/<folder>`，有仓库后把仓库路径片段加进来 |
 | `dm_pending` | 接入时还查不到私聊 chat id，先用 Neal 的用户 id 推；Neal 给它发过消息后再跑一次 `bot-onboard add` 会换掉 |
 
-另外两段：`exempt` 是明确不接入的 bot，每个写明原因（现在只有 `social-assistant`）；`listing_order` 记着几个脚本历来的列出顺序（帮助文字、先匹配先得），没写到的 bot 按文件顺序排在后面，新 bot 不用管它。文件写坏了（重复的 key、缺私聊、世界写错）所有脚本都会报错停下，不会悄悄少一个 bot。
+另外两段：`exempt` 是明确不接入的 bot，每个写明原因（现在只有 `social-assistant`）；`listing_order` 记着几个脚本历来的列出顺序（帮助文字、先匹配先得），没写到的 bot 按文件顺序排在后面，新 bot 不用管它。文件写坏了（不是合法 JSON、重复的 key、缺私聊、世界写错）不会悄悄少一个 bot：`bin/bot-onboard check`、`bin/partner-rules check`、`bin/selfcheck` 和 tick 里「新 bot 接入」一项都报错，接入命令拒绝在坏文件上改；其他脚本（推卡、提醒等）为了不全停，先按 git 里上次提交的那一版跑，并在标准错误里写一行「bot 名单读不了」。git 里也拿不到好的版本时，所有脚本报错停下。`bin/bot-onboard` 自己写名单前先校验、先备份，一步替换，不会写出半个文件。
 
 下面这张表由 `bin/bot-onboard docs` 按名单生成，不要手改：
 
