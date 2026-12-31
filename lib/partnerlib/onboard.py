@@ -463,6 +463,9 @@ def write_soul(entry, dry=False):
     if RULES_MARK in text:
         new = without_temp(text)
         lines.append("规则文件：已经有共用规则，正文没动" + ("，去掉了临时规则" if new != text else ""))
+    elif entry.get("soul") == "hand":
+        new = without_temp(text)
+        lines.append("规则文件：名单里写明是手写的（soul = hand），不套模板，只写共用规则块")
     else:
         new = build_soul(text, entry["name"], entry["key"], entry["kind"])
         polish = True
@@ -500,17 +503,13 @@ def resolve(who):
     return rec, entry, live is not None
 
 
-def make_entry(rec, world, kind, key=None, project=None):
-    """The list entry of a new bot, from what Orca knows about it. Returns (entry, notes for the result)."""
-    folder, name = rec.get("folder") or "", rec.get("name") or ""
-    key = key or default_key(folder)
-    notes = []
-    taken = {a["key"] for _, a in roster.apps()} | {e.get("key") for e in roster.exempt()} | RESERVED
-    if not roster.KEY.fullmatch(key) or key in taken:
-        raise Failed(f"推卡 key「{key}」不能用（已被占用或不是小写字母、数字、-）：用 --key 另起一个")
+def app_of(rec, key, name):
+    """The list's app entry for the Feishu app Orca has linked to this bot: (app or None, DM still pending, notes).
+    None when no app is linked yet: the bot goes on the list all the same, it just cannot push."""
     apps = rec.get("larkApps") or []
     if not apps:
-        raise Failed(f"{name} 在 Orca 里还没接飞书应用：Neal 先在 Orca 的 bot 设置里接好，再接入")
+        return None, False, []
+    notes = []
     app = next((a for a in apps if a.get("botName") == name), apps[0])
     if len(apps) > 1:
         notes.append(f"它有 {len(apps)} 个飞书应用，名单里只写了「{app.get('botName')}」；另一个要推卡的话手工加进 config/bots.json 的 apps")
@@ -518,13 +517,23 @@ def make_entry(rec, world, kind, key=None, project=None):
     if profile in roster.profiles():
         raise Failed(f"lark-cli profile 名 {profile} 已被占用：用 --key 另起一个")
     chat = dm_chat(app["appId"], app.get("ownerOpenId"))
+    if not chat and not app.get("ownerOpenId"):
+        raise Failed(f"查不到 {name} 的私聊：Neal 先在飞书里给它发一条消息，再接入")
+    return {"key": key, "profile": profile, "app_id": app["appId"], "chats": {"dm": chat or app["ownerOpenId"]}}, not chat, notes
+
+
+def make_entry(rec, world, kind, key=None, project=None):
+    """The list entry of a new bot, from what Orca knows about it. Returns (entry, notes for the result)."""
+    folder, name = rec.get("folder") or "", rec.get("name") or ""
+    key = key or default_key(folder)
+    taken = {a["key"] for _, a in roster.apps()} | {b["key"] for b in roster.bots()} | {e.get("key") for e in roster.exempt()} | RESERVED
+    if not roster.KEY.fullmatch(key) or key in taken:
+        raise Failed(f"推卡 key「{key}」不能用（已被占用或不是小写字母、数字、-）：用 --key 另起一个")
+    app, pending, notes = app_of(rec, key, name)
     entry = {"folder": folder, "key": key, "name": name, "orca_id": rec["id"], "world": world, "kind": kind,
              "note": f"{time.strftime('%Y-%m-%d', time.localtime(state.now()))} 由 bin/bot-onboard 接入",
-             "apps": [{"key": key, "profile": profile, "app_id": app["appId"], "chats": {"dm": chat or app.get("ownerOpenId") or ""}}],
-             "memory": roster.MEMORY_OF[world]}
-    if not chat:
-        if not app.get("ownerOpenId"):
-            raise Failed(f"查不到 {name} 的私聊：Neal 先在飞书里给它发一条消息，再接入")
+             "apps": [app] if app else [], "memory": roster.MEMORY_OF[world]}
+    if pending:
         entry["dm_pending"] = True
     if world == "study":
         entry["rules_extra"] = ["study"]
@@ -538,14 +547,27 @@ def make_entry(rec, world, kind, key=None, project=None):
 
 def refresh_dm(entry):
     """A bot added before Neal ever wrote to it has his open id as DM; swap in the chat id once Orca has seen one."""
-    app = entry["apps"][0]
-    if entry.get("dm_pending"):
+    app = entry["apps"][0] if entry["apps"] else None
+    if app and entry.get("dm_pending"):
         chat = dm_chat(app["app_id"], app["chats"]["dm"] if app["chats"]["dm"].startswith("ou_") else None)
         if chat:
             app["chats"]["dm"] = chat
             entry.pop("dm_pending")
             return True
     return False
+
+
+def link_app(entry, rec):
+    """A bot that went on the list before it had a Feishu app: write the app in once Orca has one. True when it did."""
+    if entry["apps"] or not rec:
+        return False, []
+    app, pending, notes = app_of(rec, entry["key"], entry["name"])
+    if not app:
+        return False, []
+    entry["apps"] = [app]
+    if pending:
+        entry["dm_pending"] = True
+    return True, notes
 
 
 def save_roster(data, label):
@@ -584,6 +606,9 @@ def roster_table(data=None):
         memory = f"飞书多维表格，项目「{b.get('company_project', '')}」" if b["memory"] == "feishu" else f"Dropbox「{b['memory']}」"
         notes = [n for n in ("别人的飞书团队，不读它的文件、不给它发 Neal 的卡" if b.get("other_tenant") else "",
                              "私聊 id 待补：Neal 给它发过消息后再跑一次 bot-onboard add" if b.get("dm_pending") else "") if n]
+        if not b["apps"]:
+            rows.append(f"| {b['name']} | `{b['folder']}` | `{b['key']}`（还不能推） | {world} / {KIND_CN[b['kind']]} | 还没接飞书应用 | — | {memory} | "
+                        f"{'；'.join(['Neal 在 Orca 里接好飞书应用后再跑一次 bot-onboard add', *notes])} |")
         for a in b["apps"]:
             second = a["key"] != b["key"]
             rows.append(f"| {b['name']}{'（第二个应用）' if second else ''} | `{b['folder']}` | `{a['key']}` | {world} / {KIND_CN[b['kind']]} | "
@@ -729,8 +754,12 @@ def add(who, world, kind, key=None, project=None, dry=False):
         if (entry["world"], entry["kind"]) != (world, kind):
             raise Failed(f"{entry['name']} 已在名单上，是 {entry['world'] or '前台'} / {entry['kind']}；要改世界或类型请直接改 config/bots.json")
         entry = next(b for b in data["bots"] if b["folder"] == entry["folder"])
-        changed = refresh_dm(entry)
-        lines.append("名单：已经在 config/bots.json 里" + ("，私聊换成了 chat id" if changed else "，没动"))
+        linked, notes = link_app(entry, rec)
+        assistant += notes
+        swapped = refresh_dm(entry)
+        changed = linked or swapped
+        lines.append("名单：已经在 config/bots.json 里" + (f"，补上了飞书应用（profile {entry['apps'][0]['profile']}）" if linked
+                                                    else "，私聊换成了 chat id" if swapped else "，没动"))
     else:
         if (rec.get("folder") or "") in {e["folder"] for e in data.get("exempt", [])}:
             raise Failed(f"{rec['name']} 在豁免名单里：要接入先从 config/bots.json 的 exempt 里拿掉")
@@ -738,7 +767,12 @@ def add(who, world, kind, key=None, project=None, dry=False):
         assistant += notes
         data["bots"].append(entry)
         changed = True
-        lines.append(f"名单：{'会加' if dry else '已加'}进 config/bots.json（key {entry['key']}，{WORLD_CN[world]} / {KIND_CN[kind]}，profile {entry['apps'][0]['profile']}）")
+        lines.append(f"名单：{'会加' if dry else '已加'}进 config/bots.json（key {entry['key']}，{WORLD_CN[world]} / {KIND_CN[kind]}，"
+                     + (f"profile {entry['apps'][0]['profile']}）" if entry["apps"] else "还没接飞书应用）"))
+    if not entry["apps"]:
+        lines.append("飞书：它还没接飞书应用，先不建 lark-cli profile，也不能以它的名义推卡；规则、partner、记忆照常接入")
+        neal.append(f"在 Orca 里给 {entry['name']} 接上飞书应用，并在飞书里给它发一条消息；然后让助理重跑 "
+                    f"bin/bot-onboard add {entry['name']} --world {world} --kind {kind}，补上 profile 和私聊")
     if entry.get("dm_pending"):
         neal.append(f"在飞书里给 {entry['name']} 发一条消息（它的私聊 id 还查不到，现在先按你的用户 id 推）")
     if changed and not dry:
@@ -751,10 +785,11 @@ def add(who, world, kind, key=None, project=None, dry=False):
         soul_lines, polish = write_soul(entry, dry)
         lines += soul_lines
         lines.append(set_model(rec, dry) if rec else "模型：Orca 没在运行，没核对")
-        line, todo = lark_profile(entry["apps"][0]["profile"], dry)
-        lines.append(line)
-        if todo:
-            assistant.append(todo)
+        if entry["apps"]:
+            line, todo = lark_profile(entry["apps"][0]["profile"], dry)
+            lines.append(line)
+            if todo:
+                assistant.append(todo)
         if world == "company":
             got, todo = base_options(entry)
             lines += got
@@ -770,8 +805,9 @@ def add(who, world, kind, key=None, project=None, dry=False):
     if not dry:
         code, out = tool("partner-rules", "check")
         lines.append("核对：partner-rules check " + ("通过" if code == 0 else "没过：" + out.splitlines()[0][:120]))
-        code, out = tool("feishu-push", "--as", entry["key"], "--to", "dm", "--title", "推卡通道接入预览", "--text", "预览，不会发出", "--dry-run")
-        lines.append("核对：feishu-push --as " + entry["key"] + " 预览" + ("正常" if code == 0 else "没过：" + out.splitlines()[-1][:120]))
+        if entry["apps"]:
+            code, out = tool("feishu-push", "--as", entry["key"], "--to", "dm", "--title", "推卡通道接入预览", "--text", "预览，不会发出", "--dry-run")
+            lines.append("核对：feishu-push --as " + entry["key"] + " 预览" + ("正常" if code == 0 else "没过：" + out.splitlines()[-1][:120]))
     if polish:
         assistant.append(f"需要助理润色：{entry['name']} 的 SOUL.md 是「原文 + 模板」拼的，把它原来的职责和限制揉进模板的段落"
                          f"（参照 aiinfra 的 SOUL），尤其是「我负责的项目」和各处「{LATER}」；改完跑 partner-rules check")
@@ -780,7 +816,7 @@ def add(who, world, kind, key=None, project=None, dry=False):
     if changed:
         assistant.append("提交配置中心：config/bots.json、docs/REBUILD.md" + ("、automations/company-distill.md" if world == "company" else "")
                          + "（接入命令不提交、不推送）；docs/V14.md 里 reports.lead 的 --to 名单加上 " + entry["key"])
-        assistant.append(f"按需：Assistant 的 SOUL.md 转交表加上 {entry['name']}；实发一张测试卡 feishu-push --as {entry['key']} --to dm")
+        assistant.append(f"按需：Assistant 的 SOUL.md 转交表加上 {entry['name']}" + (f"；实发一张测试卡 feishu-push --as {entry['key']} --to dm" if entry["apps"] else ""))
     return {"entry": entry, "lines": lines, "neal": neal, "assistant": assistant, "polish": polish, "changed": changed}
 
 

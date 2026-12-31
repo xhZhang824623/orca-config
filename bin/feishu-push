@@ -2353,9 +2353,18 @@ def list_recent():
     return 0
 
 
+def linked_bot(key):
+    """--as for a bot that is on the list but has no Feishu app: say so, instead of argparse's "invalid choice"."""
+    name = roster.unlinked().get(key)
+    if name:
+        sys.exit(f"{name} 还没接飞书应用（not linked to Feishu yet），不能以它的名义发卡。"
+                 f"Neal 在 Orca 里给它接好应用后跑 bin/bot-onboard add {name} --world … --kind …，之后 --as {key} 就能用。")
+    return key
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--as", dest="bot", choices=sorted(BOTS))
+    ap.add_argument("--as", dest="bot", type=linked_bot, choices=sorted(BOTS))
     ap.add_argument("--to", default="dm", help="dm, patrol, an oc_ chat id the bot is in, or an ou_ user id (DM)")
     ap.add_argument("--title", help="card header in plain words, <= 24 chars (required on the first call of a --task)")
     g = ap.add_mutually_exclusive_group()

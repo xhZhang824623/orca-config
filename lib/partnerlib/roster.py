@@ -46,8 +46,11 @@ def check(data):
         need(b.get("world") in (*WORLDS, None), f"{who}: world must be one of {WORLDS} or null (front desk)")
         need(b["kind"] in KINDS, f"{who}: kind must be one of {KINDS}")
         need(b["memory"] in ("feishu", *MEMORY_WORLDS), f"{who}: memory must be feishu or one of {MEMORY_WORLDS}")
-        need(isinstance(b.get("apps"), list) and b["apps"], f"{who}: needs at least one Feishu app")
-        need(b["apps"][0].get("key") == b["key"], f"{who}: its first app must carry the bot's own key")
+        need(isinstance(b.get("apps"), list), f"{who}: needs apps (an empty list while no Feishu app is linked)")
+        if b["apps"]:
+            need(b["apps"][0].get("key") == b["key"], f"{who}: its first app must carry the bot's own key")
+        else:
+            once("key", b["key"], who)                 # not linked to Feishu yet: the key is still its own
         once("folder", b["folder"], who)
         once("orca_id", b["orca_id"], who)
         for a in b["apps"]:
@@ -153,7 +156,7 @@ def ordered(kind, keys):
 
 def by_key(key):
     """The bot that owns this push key (its own or a second app's), or None."""
-    return next((b for b, a in apps() if a["key"] == key), None)
+    return next((b for b, a in apps() if a["key"] == key), None) or next((b for b in bots() if b["key"] == key), None)
 
 
 def by_folder(folder):
@@ -187,8 +190,14 @@ def names():
 
 
 def keys():
-    """One push key per bot, in file order: what `--as` takes for the bot itself."""
-    return [b["key"] for b in bots()]
+    """One push key per bot that can push, in file order: what `--as` takes for the bot itself."""
+    return [b["key"] for b in bots() if b["apps"]]
+
+
+def unlinked():
+    """push key -> name of bots that have no Feishu app yet. They are on the list (rules, partner, memory), but
+    nothing can be sent as them: feishu-push says so, the relay and the board pass them by."""
+    return {b["key"]: b["name"] for b in bots() if not b["apps"]}
 
 
 def profiles():
@@ -225,7 +234,7 @@ def hand_over():
 
 def relay_keys():
     """bin/needs-you-relay BOT_KEYS: first 8 characters of the Orca bot id -> push key, Neal's own bots only."""
-    return {b["orca_id"][:8]: b["key"] for b in mine()}
+    return {b["orca_id"][:8]: b["key"] for b in mine() if b["apps"]}
 
 
 def board_names():
@@ -264,8 +273,9 @@ def memory_company():
 
 
 def workspaces():
-    """bin/resume-after-boot WORKSPACE_BOT: (worktree path fragment, push key), first match wins."""
-    table = {b["key"]: b.get("workspaces", []) for b in bots() if b.get("workspaces")}
+    """bin/resume-after-boot WORKSPACE_BOT: (worktree path fragment, push key), first match wins. A bot without a
+    Feishu app cannot be woken, so until it has one its workers stay with the default (the Assistant)."""
+    table = {b["key"]: b.get("workspaces", []) for b in bots() if b.get("workspaces") and b["apps"]}
     return [(frag, k) for k in ordered("workspaces", table) for frag in table[k]]
 
 

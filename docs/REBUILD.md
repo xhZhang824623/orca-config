@@ -144,7 +144,7 @@ crontab：目前只有一条一次性的飞书提醒脚本，与 Orca 无关。
 | `orca_id` | Orca 的 bot id |
 | `world` | `company` / `study` / `life`；`null` 只给前台 Assistant（三个世界都管，每件事要写明哪个） |
 | `kind` | `manager`（项目经理）/ `assistant`（助手） |
-| `apps` | 它的飞书应用，每个一条：`key`（第一个就是 bot 的 key）、`profile`（lark-cli profile 名）、`app_id`、`chats`（能推到哪，`dm` 必有，有群才写群）、`user_profile`（借 Neal 在那个租户的用户身份读消息时写）。一个 bot 两个应用就写两条，第二条有自己的 key（CUHK-Assistant 的 `cuhk-medair`） |
+| `apps` | 它的飞书应用，每个一条：`key`（第一个就是 bot 的 key）、`profile`（lark-cli profile 名）、`app_id`、`chats`（能推到哪，`dm` 必有，有群才写群）、`user_profile`（借 Neal 在那个租户的用户身份读消息时写）。一个 bot 两个应用就写两条，第二条有自己的 key（CUHK-Assistant 的 `cuhk-medair`）。还没接飞书应用的 bot 写 `[]`：规则、`partner`、记忆照常，但不能以它的名义推卡（`feishu-push --as <key>` 会说「还没接飞书应用」），转发和总卡悄悄跳过它，重启后它工作区里被打断的 worker 先算到 Assistant 名下；接好后重跑 `bot-onboard add` 自动补上 |
 | `other_tenant` | 别人飞书团队里的 bot（Juan-Assistant）：不读它的文件，不给它发 Neal 的卡，不进总卡 |
 | `rules_extra` | 共用规则的附加段（`templates/partner-rules-extra.json` 里的名字） |
 | `board_name` | 总卡「全部任务进展」里怎么称呼它；不写就用 `name` |
@@ -152,6 +152,8 @@ crontab：目前只有一条一次性的飞书提醒脚本，与 Orca 无关。
 | `company_project` | 公司记忆多维表格里它的「项目」；有这一项的 bot 才能 `company-memory --by <key>` |
 | `workspaces` | 工作区路径片段，重启后那里被打断的 worker 算到它名下；没有仓库的只写 `bots/<folder>`，有仓库后把仓库路径片段加进来 |
 | `dm_pending` | 接入时还查不到私聊 chat id，先用 Neal 的用户 id 推；Neal 给它发过消息后再跑一次 `bot-onboard add` 会换掉 |
+| `soul` | 写 `hand` 表示它的 `SOUL.md` 是手写的：`bot-onboard add` 不按模板重排，只写共用规则块 |
+| `repo`、`orca_repo_id` | 它的仓库路径和 Orca 里的仓库 id，给人看的；脚本认工作区靠 `workspaces` |
 
 另外两段：`exempt` 是明确不接入的 bot，每个写明原因（现在只有 `social-assistant`）；`listing_order` 记着几个脚本历来的列出顺序（帮助文字、先匹配先得），没写到的 bot 按文件顺序排在后面，新 bot 不用管它。文件写坏了（不是合法 JSON、重复的 key、缺私聊、世界写错）不会悄悄少一个 bot：`bin/bot-onboard check`、`bin/partner-rules check`、`bin/selfcheck` 和 tick 里「新 bot 接入」一项都报错，接入命令拒绝在坏文件上改；其他脚本（推卡、提醒等）为了不全停，先按 git 里上次提交的那一版跑，并在标准错误里写一行「bot 名单读不了」。git 里也拿不到好的版本时，所有脚本报错停下。`bin/bot-onboard` 自己写名单前先校验、先备份，一步替换，不会写出半个文件。
 
@@ -169,6 +171,7 @@ crontab：目前只有一条一次性的飞书提醒脚本，与 Orca 无关。
 | MedAir-Assistant | `medair-assistant` | `medair` | 学习 / 助手 | `orca-medair` → `cli_abaa08e62ff95c1a` | dm | Dropbox「学业」 |  |
 | Mail-Assistant | `mail-assistant` | `mail` | 生活 / 助手 | `orca-mail` → `cli_aba8ddf7f5781bcb` | dm | Dropbox「个人」 |  |
 | Juan-Assistant | `juan-assistant` | `juan` | 生活 / 助手 | `orca-juan` → `cli_aba825e87ff85cdc` | dm、family | Dropbox「家庭」 | 别人的飞书团队，不读它的文件、不给它发 Neal 的卡 |
+| AIHome | `aihome` | `aihome`（还不能推） | 生活 / 项目经理 | 还没接飞书应用 | — | Dropbox「个人」 | Neal 在 Orca 里接好飞书应用后再跑一次 bot-onboard add |
 | Social-Assistant | `social-assistant` | 不接入 | — | — | — | — | 豁免：不是 Neal 的工作助手，没有共用规则；它的飞书应用是自愿开启的（SOCIAL_FEISHU_DM），见 docs/SOCIAL_ASSISTANT.md。Neal 没让动（2026-12-31） |
 <!-- bot 名单结束 -->
 
@@ -186,7 +189,7 @@ bin/bot-onboard docs                                               # 重新生�
 
 `add` 依次做下面的事，每一步先看再改，重复运行不出错；改任何已有文件前先备份到 `~/.local/state/bot-onboard/backups/<时间>-<bot>/`；不提交、不推送、不发卡：
 
-1. 写名单条目：key 默认是文件夹名去掉 `-assistant`；飞书应用取 Orca 给它接的那个；私聊 chat id 从 `~/.config/orca/lark-state.json` 的 `seenPeople` 取，取不到就先用 Neal 的用户 id 并标 `dm_pending`，结果里写明要 Neal 先给它发一条消息。
+1. 写名单条目：key 默认是文件夹名去掉 `-assistant`；飞书应用取 Orca 给它接的那个；还没接飞书应用的照样接入，`apps` 先空着，结果里写明要 Neal 接好后重跑这条命令（重跑时补上应用、profile 和私聊）；私聊 chat id 从 `~/.config/orca/lark-state.json` 的 `seenPeople` 取，取不到就先用 Neal 的用户 id 并标 `dm_pending`，结果里写明要 Neal 先给它发一条消息。
 2. 生成规则文件：`manager` 用 `templates/project-manager-SOUL.md`，`assistant` 用 `templates/helper-SOUL.md`，都接上 `templates/partner-service-SOUL.md`。它原来的用途、职责、限制原样保留在最前面，「Never」合成一节、它自己的几条在前；模板里项目特有的地方写「有仓库后再补」；「代 Neal 发飞书消息」默认不给常设授权。已有共用规则的 SOUL 正文不动。命令不调模型，所以结果里会标「需要助理润色」：把原文揉进模板是助理的事（参照 aiinfra 的 SOUL）。
 3. `partner-rules apply --bot <文件夹>` 写入共用规则块。
 4. `orca bot set --bot <名字> --model … --effort …`：取值问 `bin/model-policy pick`（额度够就是 Fable 5.2 · high），已经是就不动。

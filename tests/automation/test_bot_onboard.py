@@ -213,8 +213,35 @@ check("add again after Neal wrote to it: the DM becomes the chat id, nothing els
 b = box()
 b.new_bot(name="NoApp", folder="noapp", app=None)
 r = b.run("bot-onboard", "add", "NoApp", "--world", "life", "--kind", "assistant")
-check("refused: no Feishu app linked yet -> says what Neal has to do, list untouched", r.returncode == 1 and "还没接飞书应用" in r.stderr
-      and "noapp" not in [x["folder"] for x in b.listed()["bots"]], said(r))
+entry = next((x for x in b.listed()["bots"] if x["folder"] == "noapp"), {})
+check("no Feishu app linked yet: it goes on the list without one, and Neal is told what is left",
+      r.returncode == 0 and entry.get("apps") == [] and entry.get("memory") == "个人" and "还没接飞书应用" in r.stdout
+      and "需要 Neal 做" in r.stdout and "lark-profile" not in [e["kind"] for e in b.outside()] and not b.calls("lark"), said(r))
+check("no Feishu app: it has the shared rules and is no longer 'new'", "伙伴核心" in b.soul("noapp")
+      and b.run("partner-rules", "check").returncode == 0 and "noapp" not in b.run("bot-onboard", "detect").stdout
+      and "都在名单上或已豁免" in b.tick().stdout and not b.outside("card"))
+r = b.run("feishu-push", "--as", "noapp", "--to", "dm", "--title", "t", "--text", "x")
+check("no Feishu app: pushing as it fails with the reason, nothing is sent", r.returncode != 0 and "not linked to Feishu yet" in r.stderr
+      and "还没接飞书应用" in r.stderr and not b.outside("card"), said(r))
+r = b.run("feishu-push", "--as", "nobody", "--title", "t", "--text", "x")
+check("a key nobody has is still argparse's own error", r.returncode == 2 and "invalid choice" in r.stderr and "noapp" not in r.stderr, said(r))
+r = b.run("progress-board", "sync", "--dry-run")
+check("no Feishu app: the board carries on without it, and the docs table says where it stands", r.returncode == 0
+      and "NoApp" not in r.stdout and "还没接飞书应用" in (b.centre / "docs/REBUILD.md").read_text(), said(r)[-400:])
+soul = b.soul("noapp")
+fleet = b.fleet_now()
+next(x for x in fleet if x["folder"] == "noapp")["larkApps"] = [{"appId": "cli_00000000000000cc", "botName": "NoApp", "ownerOpenId": "ou_noapp"}]
+b.fleet = fleet
+b.save_fleet()
+b.seen("cli_00000000000000cc", "noapp")
+r = b.run("bot-onboard", "add", "NoApp", "--world", "life", "--kind", "assistant")
+entry = next((x for x in b.listed()["bots"] if x["folder"] == "noapp"), {})
+check("once Neal links an app, the same command fills in profile and DM chat and touches nothing else",
+      r.returncode == 0 and entry.get("apps") == [{"key": "noapp", "profile": "orca-noapp", "app_id": "cli_00000000000000cc",
+                                                  "chats": {"dm": "oc_noapp"}}] and "dm_pending" not in entry
+      and "补上了飞书应用" in r.stdout and b.soul("noapp") == soul and "lark-profile" in [e["kind"] for e in b.outside()], said(r))
+r = b.run("feishu-push", "--as", "noapp", "--to", "dm", "--title", "推卡通道接入预览", "--text", "预览，不会发出", "--dry-run")
+check("...and then it can push", r.returncode == 0, said(r))
 r = b.run("bot-onboard", "add", "Nobody", "--world", "life", "--kind", "assistant")
 check("refused: a bot Orca does not have", r.returncode == 1 and "找不到 bot" in r.stderr, said(r))
 r = b.run("bot-onboard", "add", "Juan-Assistant", "--world", "life", "--kind", "assistant")

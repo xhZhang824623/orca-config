@@ -77,7 +77,7 @@ else:
 
 # folders, keys and Feishu apps the tests invent for bots "Neal has just created"
 MADE_UP = {"dataplatform", "reading-assistant", "reading", "noapp", "ds", "second", "leftover"}
-MADE_UP_APPS = {"cli_a1b2c3d4e5f60789", "cli_feedfacefeedface", "cli_00000000000000aa", "cli_00000000000000bb"}
+MADE_UP_APPS = {"cli_a1b2c3d4e5f60789", "cli_feedfacefeedface", "cli_00000000000000aa", "cli_00000000000000bb", "cli_00000000000000cc"}
 
 
 class Sandbox:

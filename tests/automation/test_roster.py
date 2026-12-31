@@ -138,6 +138,37 @@ r = subprocess.run([sys.executable, str(ROOT / "bin/feishu-push"), "--as", "newb
 check("one entry: a card renders under its name", r.returncode == 0 and "NewBot ·" in r.stdout, (r.returncode, r.stderr[-200:]))
 
 
+# --- a bot with no Feishu app yet (AIHome on 2026-12-31): on the list, cannot push, passed by quietly
+quiet = copy.deepcopy(real)
+quiet["bots"] = [b for b in quiet["bots"] if b["folder"] != "nofeishu"]
+quiet["bots"].append({"folder": "nofeishu", "key": "nofeishu", "name": "NoFeishu", "orca_id": "22222222-2222-4333-8444-555555555555",
+                      "world": "life", "kind": "manager", "apps": [], "memory": "个人", "workspaces": ["nofeishu-repo"]})
+path.write_text(roster.text(quiet))
+probe3 = probe.replace("newbot", "nofeishu").replace("11111111", "22222222").replace(
+    "print(json.dumps(out", "out['unlinked'] = fp.roster.unlinked().get('nofeishu')\n"
+    "out['resume'] = load('resume-after-boot').bot_of('id::/home/x/nofeishu-repo/wt')\n"
+    "out['worlds'] = 'nofeishu' in load('partner-memory').WORLDS['个人']\nprint(json.dumps(out")
+r = subprocess.run([sys.executable, "-c", probe3, str(ROOT)], capture_output=True, text=True, env=env, timeout=120)
+got = json.loads(r.stdout) if r.returncode == 0 else {}
+check("no Feishu app: the list takes it, and the scripts still load", r.returncode == 0 and got.get("unlinked") == "NoFeishu", r.stderr[-400:])
+check("no Feishu app: no push entry, no profile, not in the usage, not relayed, not on the board",
+      got and not any(got.get(k) for k in ("push", "log", "usage", "profile", "secrets", "relay", "board", "overnight", "company")), got)
+check("no Feishu app: shared rules, `partner`, review, hand-over and memory work all the same",
+      got.get("rules") == ["nofeishu", "life", []] and got.get("world") == "life" and got.get("review") == "nofeishu"
+      and got.get("job") == "交给 NoFeishu" and got.get("worlds") and not got.get("memory"), got)
+check("no Feishu app: it cannot be woken after a reboot, so its workers stay with the Assistant until it is linked",
+      got.get("resume") == "assistant", got)
+r = subprocess.run([sys.executable, str(ROOT / "bin/feishu-push"), "--as", "nofeishu", "--to", "dm", "--title", "新助手推卡预览",
+                    "--text", "预览，不会发出", "--dry-run"], capture_output=True, text=True, env=env, timeout=60)
+check("no Feishu app: pushing as it says 'not linked to Feishu yet' and names the command that fixes it",
+      r.returncode == 1 and "not linked to Feishu yet" in r.stderr and "bot-onboard add NoFeishu" in r.stderr, (r.returncode, r.stderr[-300:]))
+aihome = roster.by_folder("aihome")
+check("AIHome is on the list (so it is not 'new'), in the life world, by-hand SOUL, with its repository",
+      aihome is not None and aihome["world"] == "life" and aihome["kind"] == "manager" and aihome.get("soul") == "hand"
+      and aihome["orca_id"] == "09ccf113-b8a2-4b4f-9657-0728a24dc46f" and "aihome" in roster.covered()[0]
+      and aihome["orca_id"] in roster.covered()[1] and (aihome["apps"] or roster.unlinked().get("aihome") == "AIHome"), aihome)
+
+
 # --- a broken list is refused, never half used
 def broken(change, why):
     d = copy.deepcopy(real)
@@ -154,6 +185,8 @@ def dup_key(d):
 
 
 check("refused: a key used twice", broken(dup_key, "used twice"))
+check("refused: a bot without a Feishu app taking a key that is in use",
+      broken(lambda d: d["bots"].append(dict(quiet["bots"][-1], key=d["bots"][1]["key"])), "used twice"))
 check("refused: no DM", broken(lambda d: d["bots"][1]["apps"][0]["chats"].pop("dm"), "chats.dm"))
 check("refused: a world that does not exist", broken(lambda d: d["bots"][1].update(world="work"), "world must be"))
 check("refused: a kind that does not exist", broken(lambda d: d["bots"][1].update(kind="boss"), "kind must be"))

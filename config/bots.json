@@ -5,9 +5,12 @@
   "bots: folder = ~/.orca/bots/<folder>; key = feishu-push --as <key>, partner --by <key>; name = the name in Orca, to the letter;",
   "world = company | study | life, null for the front desk (serves every world and must say which); kind = manager | assistant;",
   "apps = its Feishu apps, the first is its own (app key = bot key); a second app (another tenant) gets its own push key;",
+  "apps = [] while no Feishu app is linked: rules, partner and memory work, nothing can be sent as it; bin/bot-onboard add fills it in later;",
   "chats = where it may post; other_tenant = its owner is not Neal (never read, never sent Neal's cards);",
   "memory = where its memory is kept: feishu (company Base) or the Dropbox world folder 个人 / 学业 / 家庭;",
-  "company_project = its 项目 in the company memory Base; workspaces = path fragments of worktrees that are its work.",
+  "company_project = its 项目 in the company memory Base; workspaces = path fragments of worktrees that are its work;",
+  "repo, orca_repo_id = its repository and Orca's id for it (for people; scripts match worktrees by workspaces).",
+  "soul = hand: its SOUL.md was written by hand, bin/bot-onboard add never rebuilds it from a template (only the shared block).",
   "exempt: bots Orca has that are deliberately not on the list, each with the reason.",
   "listing_order: where a script has always listed bots in another order than this file; bots not named follow in file order."
  ],
@@ -217,6 +220,23 @@
     }
    ],
    "memory": "家庭"
+  },
+  {
+   "folder": "aihome",
+   "key": "aihome",
+   "name": "AIHome",
+   "orca_id": "09ccf113-b8a2-4b4f-9657-0728a24dc46f",
+   "world": "life",
+   "kind": "manager",
+   "note": "2026-12-31 接入；还没接飞书应用。Neal 接好后跑 bin/bot-onboard add AIHome --world life --kind manager 补上 profile 和私聊",
+   "soul": "hand",
+   "apps": [],
+   "memory": "个人",
+   "repo": "/home/nealzhang/Dropbox/Xianghui/AIHome",
+   "orca_repo_id": "863f303d-0703-4724-a39a-a9232573a752",
+   "workspaces": [
+    "aihome"
+   ]
   }
  ],
  "exempt": [
