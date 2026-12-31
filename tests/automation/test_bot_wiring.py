@@ -59,14 +59,18 @@ check("every bot has a DM", all(b["chats"].get("dm", "")[:3] in ("oc_", "ou_") f
 dms = [b["chats"]["dm"] for b in fp.BOTS.values()]
 check("no two bots share a DM", len(set(dms)) == len(dms))
 
+# a bot the list holds without a Feishu app (apps: []) has rules and `partner`, and deliberately no push entry yet
+waiting = set(fp.roster.unlinked())
+check("a bot not linked to Feishu yet has no push entry, profile or log folder, and pushing as it is refused by name",
+      not waiting & (set(fp.BOTS) | set(fp.LOG_DIRS)) and all(f"orca-{k}" not in profiles for k in waiting), waiting)
 bad = {folder: key for folder, (key, world, _) in rules.WHO.items()
-       if key not in fp.BOTS or fp.LOG_DIRS.get(key) != folder}
+       if key not in waiting and (key not in fp.BOTS or fp.LOG_DIRS.get(key) != folder)}
 check("shared rules: each folder's push key exists and points back at that folder", not bad, bad)
 bad = {folder: (world, state.BOT_WORLD.get(key)) for folder, (key, world, _) in rules.WHO.items()
        if key not in state.BOT_WORLD or state.BOT_WORLD[key] not in (None, world)}
 check("shared rules: the world written into a SOUL is the world `partner` allows that key", not bad, bad)
-check("every key `partner` knows can push a card", set(state.BOT_WORLD) <= set(fp.BOTS),
-      set(state.BOT_WORLD) - set(fp.BOTS))
+check("every key `partner` knows can push a card, or is on the list as not linked to Feishu yet",
+      set(state.BOT_WORLD) - waiting <= set(fp.BOTS), set(state.BOT_WORLD) - waiting - set(fp.BOTS))
 check("every bot with shared rules is known to `partner`",
       {key for key, _, _ in rules.WHO.values()} == set(state.BOT_WORLD),
       {key for key, _, _ in rules.WHO.values()} ^ set(state.BOT_WORLD))
@@ -89,7 +93,8 @@ check("company bots write company memory under their own name",
 check("company bots' memory stays out of Dropbox",
       company_folders <= set(memory.COMPANY) and not company_folders & {b for bots in memory.WORLDS.values() for b in bots},
       company_folders - set(memory.COMPANY))
-bad = {k: review.FOLDERS.get(k) for k in change.BOTS if review.FOLDERS.get(k) != fp.LOG_DIRS[k]}
+home = {**{k: fp.roster.by_key(k)["folder"] for k in waiting}, **fp.LOG_DIRS}
+bad = {k: review.FOLDERS.get(k) for k in change.BOTS if review.FOLDERS.get(k) != home[k]}
 check("same-model review finds each owner's home folder", not bad, bad)
 check("the Assistant can hand a job to every other bot of Neal's",
       set(change.BOTS) - {"assistant"} <= set(job.WHO), set(change.BOTS) - {"assistant"} - set(job.WHO))
