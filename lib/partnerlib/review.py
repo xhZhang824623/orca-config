@@ -340,6 +340,9 @@ def packet(o):
             + json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
 
 
+# How a formal reviewer says that it could not review at all (commit not in its workspace, repository unreadable).
+# That is no result: nothing is latched, and the session can give no result afterwards.
+UNABLE = "无法审查："
 # What every formal reviewer is told, word for word. Nothing of the order is in it: the order is the JSON line below it.
 FORMAL_BRIEF = (
     "先读取并严格执行 AGENTS.md。这是异模型正式审查：独立只读检查，不读作者的分析、结论或其他会话，不改代码、不提交、不推送。"
@@ -347,7 +350,10 @@ FORMAL_BRIEF = (
     "整轮只给一份结论：最终回复的最后一行单独是一行 JSON，键正好是 artifact、reason、verdict 三个，值都是非空字符串；"
     "artifact 原样填下面 JSON 里的 artifact，reason 用一句话写明依据，verdict 只能是 pass 或 fail。"
     "这一行不放进代码块，后面不再写任何内容，之前的回复里不要出现同样结构的 JSON。"
-    "不要向协调者提问，也不要等待回复：这个会话不会再收到消息。无法确认满足 requirement 和 acceptance 就判 fail，并在 reason 里写明缺什么。")
+    "不要向协调者提问，也不要等待回复：这个会话不会再收到消息。"
+    "对内容拿不准、无法确认满足 requirement 和 acceptance 的，判 fail，并在 reason 里写明缺什么。"
+    "只有因环境原因根本无法审查时（当前工作区仓库里找不到 artifact 这个提交，或仓库无法读取），才不输出结论 JSON，"
+    f"改为最后一行单独写「{UNABLE}」加原因。")
 
 
 def formal_packet(o):
@@ -460,6 +466,13 @@ def result_line(text, keys):
     return last if found and found[-1] == last and len(set(found)) == 1 else None
 
 
+def unable(event):
+    """This reply ends on the line a formal reviewer writes when it could not review at all."""
+    return any(block.get("type") == "text" and isinstance(block.get("text"), str)
+               and block["text"].rstrip().rsplit("\n", 1)[-1].strip().startswith(UNABLE[:-1])
+               for block in event["body"].get("blocks", []))
+
+
 def proof(q, runs, db, actor, b, keys, after, *, first=None, source=None, action=None, args=None, formal=None):
     data = json.loads(b["proof"])
     require(isinstance(data, dict) and set(data) == set(keys)
@@ -476,6 +489,10 @@ def proof(q, runs, db, actor, b, keys, after, *, first=None, source=None, action
     outputs = [e for _, role, e in events if role == "assistant" and (text_of(e) == b["proof"] or (
         formal is not None and result_line(text_of(e), keys) == b["proof"]))]
     if formal is not None:
+        # Asking the same session again after it said it could not review is not a fresh review.
+        require(not any(unable(json.loads(raw)) for (raw,) in db.execute(
+            "SELECT payload_json FROM journal_items WHERE session_id=? AND message_role='assistant'", (sid,))),
+            "审查方已声明无法审查，须换全新会话和工作区重审")
         # No other result in the same turn, whatever it says: one reviewer turn gives one result.
         require(sum(1 for _, role, e in events if role == "assistant" and (
             result_line(text_of(e), keys) or text_of(e) == b["proof"])) <= 1, "本轮有多份审查结论")

@@ -214,7 +214,7 @@ def closing(line):
 
 
 def reviewer(family, verdict="pass", *, spec=None, reply=None, note=None, done=True, opening=None, sent="task",
-             task=None, **options):
+             task=None, first_reply="我先核对提交和基线。", **options):
     """A fresh review session: dispatched with this version's packet as the whole task text, ends on its result."""
     task = task or f"task_{family}{next(names)}"
     packet = edit("show")["formal_packet"]
@@ -222,7 +222,7 @@ def reviewer(family, verdict="pass", *, spec=None, reply=None, note=None, done=T
     worker(task, family, packet if spec is None else spec, **options)
     line = result(verdict)
     text = opening(task) if callable(opening) else opening or brief(task, packet if spec is None else spec)
-    turn(task, text, ["我先核对提交和基线。", reply or closing(line)], sent=sent, **at_turn)
+    turn(task, text, [first_reply, reply or closing(line)], sent=sent, **at_turn)
     if done:
         log(task, note or line)
     return task
@@ -561,5 +561,55 @@ with patch.object(review, "runtime", return_value=q):
     check("R10 an earlier fail on the session outlives a later pass", held["veto"]["task"] == changed
           and held["veto"]["kind"] == "formal" and isinstance(held["veto"]["epoch"], str)
           and refused(register(changed, "agy"), VETO))
+    edit("cancel")
+
+    # --- R13 "cannot review" (commit not in the workspace, repository unreadable) is no result, and ends the session
+    GONE = "审查方已声明无法审查，须换全新会话和工作区重审"
+    keys = ("artifact", "reason", "verdict")
+    stuck = f"已读取 AGENTS.md，按任务包核对。\n\n{review.UNABLE}当前工作区仓库里找不到提交 {artifact}"
+    check("R13 the brief asks for that line only when the review cannot be done at all",
+          review.FORMAL_BRIEF.endswith(f"改为最后一行单独写「{review.UNABLE}」加原因。") and "判 fail" in review.FORMAL_BRIEF
+          and review.UNABLE == "无法审查：")
+    check("R13 the line is not a result", review.result_line(stuck, keys) is None
+          and review.result_line(stuck + "\n" + result("fail"), keys) == result("fail"))
+    prepare()
+    check("R13 nothing recorded on the branch, nothing to register",
+          refused(register(reviewer("codex", reply=stuck, done=False)), "缺本领域原负责人的有效派工和产物证据"))
+    check("R13 the coordinator cannot record a result the reviewer never gave",
+          all(refused(register(reviewer("codex", reply=stuck, note=result(said)), verdict=said), GONE)
+              for said in ("pass", "fail")))
+    check("R13 the sentence itself recorded as the result",
+          refused(register(reviewer("codex", reply=stuck, note=stuck.rsplit("\n", 1)[-1])),
+                  "无法核实本机额度或复核记录"))
+    check("R13 none of this freezes the version", edit("show")["status"] == "review" and not edit("show").get("veto"))
+    for later in ("pass", "fail"):
+        again = reviewer("codex", reply=stuck, done=False)
+        turn(again, MAIL, [closing(result(later))], sent="mail")
+        log(again, result(later))
+        check(f"R13 asked again in the same session, its later {later} does not count",
+              refused(register(again, verdict=later), GONE) and not edit("show").get("veto"))
+    mixed = reviewer("codex", done=False)
+    turn(mixed, MAIL, ["补充：" + stuck], sent="mail")
+    log(mixed, result("pass"))
+    check("R13 a result followed by 'cannot review' in a later turn", refused(register(mixed), GONE))
+    check("R13 'cannot review' in an earlier reply of the same turn", refused(register(reviewer(
+        "codex", reply=None, done=True, opening=None, first_reply=stuck)), GONE))
+    check("R13 a fresh session in a new workspace still registers",
+          edit("review", register(reviewer("codex")))["status"] == "decide")
+    edit("cancel")
+    # the journal watch of a tracked review (orders that came through a same-model review) latches nothing either
+    prepare(lead="agy")
+    silent = reviewer("agy", reply=stuck, done=False)
+    with state.Store(world, owner) as s, review.records(q) as (runs, db):
+        o = s.get(oid)
+        writer, _ = review.worker(q, runs, db, s, "author", "done", owner)
+        s.update(branch.row(s, silent), "fixture", review_order=oid, review_rev=o["input_rev"])
+        s.update(o, "fixture", tracking=dict(stage="accepted", task=silent, dispatch="ctx_" + silent, version=1,
+                                             sid=W[silent]["sid"], workspace=place(silent), fence=2, at=state.now()),
+                 same=dict(stage="pass", owner=owner, scope=review.scope(o), artifact=artifact, author=writer,
+                           input_rev=o["input_rev"], opened=o["submitted"], op="a", alternate_op="b", reminder="c"))
+    watched = edit("show")
+    check("R13 a tracked review that could not review latches no veto",
+          not watched.get("veto") and watched["status"] == "review" and not watched.get("pending_formal"))
     edit("cancel")
 finish()
