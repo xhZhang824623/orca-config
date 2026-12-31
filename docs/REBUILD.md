@@ -57,23 +57,16 @@ git clone git@github.com:xhZhang824623/orca-config.git ~/orca/projects/Orca环�
 | （默认） | `cli_aad7775611fadd2d` | Neal 本人身份：读写文档、发消息（`--as user`） |
 | `claude-live` | `cli_aa16493068b8dcff` | claude 聊天桥 |
 | `codex-live` | `cli_aa164b14a1f8dcd6` | codex 聊天桥 |
-| `orca-assistant` | `cli_ab950193c7fa1bf7` | Assistant 的飞书入口 / `feishu-push --as assistant` |
-| `orca-ds` | `cli_ab957d04b0b81c16` | DigitalSurgery 的飞书入口 / `feishu-push --as ds` |
-| `orca-tele` | `cli_abaa677b30391c2f` | TeleSurgery / `feishu-push --as tele` |
-| `orca-aiinfra` | `cli_abbcae0f49b95bfd` | AIInfra / `feishu-push --as aiinfra`（只有私聊，没有群） |
-| `orca-cuhk` | `cli_abaa043eb6b91c0d` | CUHK-Assistant（康诺租户）/ `feishu-push --as cuhk` |
-| `orca-medair` | `cli_abaa08e62ff95c1a` | MedAir-Assistant / `feishu-push --as medair` |
-| `orca-mail` | `cli_aba8ddf7f5781bcb` | Mail-Assistant / `feishu-push --as mail` |
-| `orca-juan` | `cli_aba825e87ff85cdc` | Juan-Assistant（Juan 自己的飞书）/ `--as juan`；她的卡片不进 Neal 的早报 |
+| `orca-<key>`（每个 bot 一个） | 见下面「bot 名单」表 | 各 bot 的飞书入口 / `feishu-push --as <key>`；名字和 appId 都在 `config/bots.json` |
 | `medair` | `cli_abaa0bfc04391bce` | CUHK-Assistant 的 MedAir 租户应用：Neal 在 MedAir 飞书的用户身份（`--profile medair --as user`），也是 `feishu-push --as cuhk-medair` 的 bot 身份 |
 
 新机上：拷旧 `config.json`，或每个 app 重新 `lark-cli config` + `lark-cli auth login`（用户授权 7 天刷新一次）。
-bot 用的 9 个 profile 不用手抄密钥：Orca 链接好各 bot 的飞书应用后，跑 `bin/lark-bot-profiles`，它从 Orca 加密保存的 `~/.orca/lark/apps.enc` 里取密钥（只在内存里解密，直接喂给 `lark-cli profile add --app-secret-stdin`），缺哪个补哪个。`--dry-run` 只看缺哪些。
+bot 用的 profile（`config/bots.json` 里每个 app 一个）不用手抄密钥：Orca 链接好各 bot 的飞书应用后，跑 `bin/lark-bot-profiles`，它从 Orca 加密保存的 `~/.orca/lark/apps.enc` 里取密钥（只在内存里解密，直接喂给 `lark-cli profile add --app-secret-stdin`），缺哪个补哪个。`--dry-run` 只看缺哪些。
 核对：`lark-cli auth status` 两个身份都是 ready。
 
 ## 4. 重建 bot
 
-1. 在 Orca 里按原名新建 bot：`assistant`、`digitalsurgery`、`telesurgery`、`aiinfra`、`cuhk-assistant`、`medair-assistant`、`mail-assistant`、`juan-assistant`（以后新增的也加到这里）。
+1. 在 Orca 里按原名新建 bot：下面「bot 名单」表里「文件夹」一列的每一个（表由 `config/bots.json` 生成，新 bot 接入时自动加行），加上豁免的 `social-assistant`。
    - `juan-assistant` 和其他 bot 一样整套进备份（SOUL、记忆、skill），换机照常恢复；它的飞书应用在 Juan 自己的飞书团队里，由她的账号管理。工作区 `~/Dropbox/Juan`，和 Neal 共用 `~/Dropbox/Family`，临时目录 `~/dev/scratch/juan/`。
 2. `git clone git@github.com:xhZhang824623/orca-backup.git ~/orca/projects/orca-backup`，从它的 `bots/<bot>/` 里的 `SOUL.md`、`MEMORY.md`、`memory/`、`skills/`、`avatar.png` 拷进新建的 `~/.orca/bots/<bot>/`（`skills/` 里指向 orca-config 的链接原样保留）。`CLAUDE.md`、`AGENTS.md`、`bot.json` 由 Orca 生成，不要拷。
    - 每个 bot 的模型、飞书应用（appId 和 bot 名）、通知设置见 orca-backup 的 `orca/bots.json`；模型不用手设，`model-policy.timer` 会自动设。
@@ -120,36 +113,113 @@ crontab：目前只有一条一次性的飞书提醒脚本，与 Orca 无关。
 公司人工智能新基建项目经理，公司世界（`--world company`）。Orca 实例 `5556a332-0a9b-4f82-908f-7973bd6ca31b`，路径 `~/.orca/bots/aiinfra`，飞书应用「AIInfra」（appId `cli_abbcae0f49b95bfd`，lark-cli profile `orca-aiinfra`），推卡用 `feishu-push --as aiinfra`，只有和 Neal 的私聊，没有群。
 
 - 阶段：只读和汇报。实施、真实数据使用、外发、上线四件事各自要 Neal 另行授权，写在它的 `SOUL.md` 里；`SOUL.md` 以 `templates/project-manager-SOUL.md` 为底，共用规则由 `bin/partner-rules apply --bot aiinfra` 写入。
-- 没有代码仓库。有仓库后要补：`SOUL.md` 的「我负责的范围」（Orca 项目名、repo id、主检出、远程、基线、交付剧本）、本文件第 2 节的项目表、`bin/resume-after-boot` 的 `WORKSPACE_BOT`（现在只认它自己的文件夹 `bots/aiinfra`；仓库的工作区路径片段没加，不加的话重启后那里被打断的 worker 算到 Assistant 名下）。
+- 没有代码仓库。有仓库后要补：`SOUL.md` 的「我负责的范围」（Orca 项目名、repo id、主检出、远程、基线、交付剧本）、本文件第 2 节的项目表、`config/bots.json` 里它的 `workspaces`（现在只有它自己的文件夹 `bots/aiinfra`；仓库的工作区路径片段没加，不加的话重启后那里被打断的 worker 算到 Assistant 名下）。
 - 接手资料在 DigitalSurgery 的 `work/ai-infra-q1/aiinfra-handoff/`，跟着 DigitalSurgery 的备份走。
 - 还没做的（要 Neal 定或动手）：
-  - 飞书多维表格「伙伴记忆（公司）」里，「记忆」表的「项目」「谁写的」和「决定」表的「项目」「谁记的」都是单选，还没有 `AI 新基建` 和 `AIInfra` 两个选项；`company-memory --by aiinfra --project 'AI 新基建'` 第一次写入能不能自动建出选项没有验证过，不行就在表里手动加。
-  - 每晚的「公司记忆沉淀」定时任务只有 DigitalSurgery、TeleSurgery、Assistant 三个；`automations/company-distill.md` 已有 AIInfra 一行，定时任务本身没建。
+  - 飞书多维表格「伙伴记忆（公司）」的单选项已经有了：2026-12-31 17:17 只读核对（`lark-cli base +field-get`），「记忆」表的「项目」「谁写的」和「决定」表的「项目」「谁记的」四个字段里都有 `AI 新基建` / `AIInfra`。以后核对用 `bin/bot-onboard add AIInfra --world company --kind manager --dry-run`。
+  - 每晚的「公司记忆沉淀」定时任务只有 DigitalSurgery（21:30）、TeleSurgery（21:40）、Assistant（21:50）三个；`automations/company-distill.md` 已有 AIInfra 一行，定时任务本身还没建。建法：`bin/bot-onboard add AIInfra --world company --kind manager`（已接入的部分不会动，只补这一条，排在 22:00），或手工：
+    ```
+    orca automations trigger-options --bot AIInfra
+    orca automations create --name '公司记忆沉淀（每晚 22:00）' --bot AIInfra --trigger 'FREQ=DAILY;BYHOUR=22;BYMINUTE=0' --timezone Asia/Shanghai --prompt '公司记忆沉淀时间到了。读 /home/nealzhang/orca/projects/Orca环境搭建/automations/company-distill.md 并照做（你是 AIInfra）。' --runs-in new --results-to none --missed-run-grace-minutes 720
+    ```
   - `skills/multi-agent-collab/` 没有链到它的 `skills/`：授权实施、要派 worker 时再链。
   - Assistant 的 `SOUL.md` 转交表里还没有 AIInfra（由 Assistant 自己改）。
   - 没有实发过卡片，只做过 `--dry-run` 预览。
 
-### 新 bot 要接入哪些地方
+## bot 名单和新 bot 接入（2026-12-31）
 
-在 Orca 里建好 bot、接好飞书应用、Neal 在飞书里给它发过一条消息之后，按下面逐项做。`tests/automation/test_bot_wiring.py` 会比对这些名单，漏一处就报。
+起因：AIInfra 建好后没有任何共用规则，也没人发现。那时约 12 个脚本各自按名字列 bot，不在名单上的被悄悄跳过。现在只有一份名单，新 bot 自动接入，只问 Neal 一张卡。
 
-| 位置 | 加什么 | 哪里查 |
-|---|---|---|
-| `~/.orca/bots/<bot>/SOUL.md` | 按 `templates/project-manager-SOUL.md`（或对应模板）写，保留 `## Never` 一节；先备份旧的 | — |
-| `bin/lark-bot-profiles` 的 `PROFILES`、`bin/partner-secrets` 的 `PROFILES` | `orca-<key>` → appId，然后跑 `bin/lark-bot-profiles`（`--dry-run` 先看缺哪些）建 profile | appId：Orca 的 `~/.orca/lark/apps.enc`（只在内存里解密，按 `botId` 和 `botName` 找；密钥不显示、不落盘），或飞书开放平台 |
-| `bin/feishu-push` 的 `BOTS`、`LOG_DIRS` 和开头的用法说明 | push key、profile、Orca 里的 bot 名（要和 `orca bot list` 一字不差，`model-policy` 和 `needs-you-relay` 按名字找对话）、私聊 chat id；有群才写群 | 私聊 chat id：`~/.config/orca/lark-state.json` 的 `seenPeople`（该 appId 那一行的 `dmChatId`，Neal 给它发过消息才有） |
-| `bin/partner-rules` 的 `WHO` | 文件夹 → (push key, 世界, 附加段)，再 `partner-rules apply --bot <文件夹>` 和 `partner-rules check` | 改之前之后各存一份其他 bot `SOUL.md` 的 sha256 对比 |
-| `lib/partnerlib/state.py` 的 `BOT_WORLD` | push key → 世界；`partner change/branch --by <key>`、`gate`、截止提醒都认它 | 加了之后 `docs/V14.md` 里 `reports.lead` 的 `--to` 名单要跟着加，少一个会被拒 |
-| `lib/partnerlib/review.py` 的 `FOLDERS`、`lib/partnerlib/job.py` 的 `WHO` | 同模型复核找负责人的文件夹；总管 `job take --who <key>` | — |
-| `bin/needs-you-relay` 的 `BOT_KEYS` | Orca bot id 前 8 位 → push key（别的租户的 bot 不加） | `orca bot list` |
-| `bin/progress-board` 的 `NAMES`、`bin/overnight` 的 `NAMES` | 总卡和早报里怎么称呼它 | — |
-| 公司世界：`bin/company-memory` 的 `WHO`、`PROJECTS`，`bin/partner-memory` 的 `COMPANY`，`automations/company-distill.md` 的表 | 记忆进飞书多维表格，不进 Dropbox；表里的单选项要有它的名字和项目 | 个人、学业、家庭世界的 bot 改加进 `bin/partner-memory` 的 `WORLDS` |
-| `bin/resume-after-boot` 的 `WORKSPACE_BOT` | 工作区路径片段 → push key：bot 自己的文件夹，有代码仓库的再加仓库路径（靠前的先匹配） | — |
-| 不用改 | `bin/model-policy`（从 Orca 枚举 bot，push key 按 `feishu-push` 的名字找）、`bin/status-truth`、`bin/day-card`、`bin/feishu-media`、`bin/feishu-send-file`、`bin/partner`（读上面几张表）、`bin/backup-orca` 和 `bin/partner-core`（按文件夹枚举） | — |
-| 本文件 | 第 3 节的 profile 表、第 4 节的 bot 名单、有仓库就加第 2 节的项目表 | 密钥只列名字 |
-| 按需 | Assistant 的 `SOUL.md` 转交表；共享 skill 的链接（第 4 节第 4 步）；Orca 定时任务；`config/feishu-defaults.json`（只由 Neal 改） | — |
+### 一份名单：`config/bots.json`
 
-验证：`bin/partner-rules check`、`bin/selfcheck`、`bin/feishu-push --as <key> --to dm --title '<标题>' --text '<内容>' --dry-run`（只预览不发）；实发一张测试卡由 Assistant 在 Neal 知道的情况下做。
+所有按 bot 区分的脚本都经 `lib/partnerlib/roster.py` 读它，不再各存一份：`bin/feishu-push`（`BOTS`、`LOG_DIRS`）、`bin/partner-rules`（`WHO`、`OWN`）、`bin/lark-bot-profiles` 和 `bin/partner-secrets`（`PROFILES`）、`bin/needs-you-relay`（`BOT_KEYS`）、`bin/progress-board` 和 `bin/overnight`（`NAMES`）、`bin/company-memory`（`WHO`、`PROJECTS`）、`bin/partner-memory`（`WORLDS`、`COMPANY`）、`bin/resume-after-boot`（`WORKSPACE_BOT`）、`lib/partnerlib/state.py`（`BOT_WORLD`）、`review.py`（`FOLDERS`）、`job.py`（`WHO`）。读它们的 `bin/model-policy`、`status-truth`、`day-card`、`feishu-media`、`feishu-send-file`、`brief-card`、`worklog-card`、`dm-panel` 自动跟着走。
+
+每个 bot 一条：
+
+| 字段 | 意思 |
+|---|---|
+| `folder` | `~/.orca/bots/<folder>` |
+| `key` | 推卡 `feishu-push --as <key>`、`partner --by <key>` |
+| `name` | Orca 里的名字，要一字不差（`model-policy`、`needs-you-relay` 按名字找对话） |
+| `orca_id` | Orca 的 bot id |
+| `world` | `company` / `study` / `life`；`null` 只给前台 Assistant（三个世界都管，每件事要写明哪个） |
+| `kind` | `manager`（项目经理）/ `assistant`（助手） |
+| `apps` | 它的飞书应用，每个一条：`key`（第一个就是 bot 的 key）、`profile`（lark-cli profile 名）、`app_id`、`chats`（能推到哪，`dm` 必有，有群才写群）、`user_profile`（借 Neal 在那个租户的用户身份读消息时写）。一个 bot 两个应用就写两条，第二条有自己的 key（CUHK-Assistant 的 `cuhk-medair`） |
+| `other_tenant` | 别人飞书团队里的 bot（Juan-Assistant）：不读它的文件，不给它发 Neal 的卡，不进总卡 |
+| `rules_extra` | 共用规则的附加段（`templates/partner-rules-extra.json` 里的名字） |
+| `board_name` | 总卡「全部任务进展」里怎么称呼它；不写就用 `name` |
+| `memory` | 记忆放哪：`feishu`（公司多维表格，不进 Dropbox）或 Dropbox 的 `个人` / `学业` / `家庭` |
+| `company_project` | 公司记忆多维表格里它的「项目」；有这一项的 bot 才能 `company-memory --by <key>` |
+| `workspaces` | 工作区路径片段，重启后那里被打断的 worker 算到它名下；没有仓库的只写 `bots/<folder>`，有仓库后把仓库路径片段加进来 |
+| `dm_pending` | 接入时还查不到私聊 chat id，先用 Neal 的用户 id 推；Neal 给它发过消息后再跑一次 `bot-onboard add` 会换掉 |
+
+另外两段：`exempt` 是明确不接入的 bot，每个写明原因（现在只有 `social-assistant`）；`listing_order` 记着几个脚本历来的列出顺序（帮助文字、先匹配先得），没写到的 bot 按文件顺序排在后面，新 bot 不用管它。文件写坏了（重复的 key、缺私聊、世界写错）所有脚本都会报错停下，不会悄悄少一个 bot。
+
+下面这张表由 `bin/bot-onboard docs` 按名单生成，不要手改：
+
+<!-- bot 名单：由 bin/bot-onboard docs 按 config/bots.json 生成，勿手改 -->
+| bot（Orca 里的名字） | 文件夹 | 推卡 `--as` | 世界 / 类型 | lark-cli profile → appId | 能推到 | 记忆 | 备注 |
+|---|---|---|---|---|---|---|---|
+| Assistant | `assistant` | `assistant` | 三个世界（前台） / 助手 | `orca-assistant` → `cli_ab950193c7fa1bf7` | dm | 飞书多维表格，项目「CSR 通用」 |  |
+| DigitalSurgery | `digitalsurgery` | `ds` | 公司 / 项目经理 | `orca-ds` → `cli_ab957d04b0b81c16` | dm、patrol | 飞书多维表格，项目「数字外科」 |  |
+| TeleSurgery | `telesurgery` | `tele` | 公司 / 项目经理 | `orca-tele` → `cli_abaa677b30391c2f` | dm | 飞书多维表格，项目「远程手术」 |  |
+| AIInfra | `aiinfra` | `aiinfra` | 公司 / 项目经理 | `orca-aiinfra` → `cli_abbcae0f49b95bfd` | dm | 飞书多维表格，项目「AI 新基建」 |  |
+| CUHK-Assistant | `cuhk-assistant` | `cuhk` | 学习 / 助手 | `orca-cuhk` → `cli_abaa043eb6b91c0d` | dm | Dropbox「学业」 |  |
+| CUHK-Assistant（第二个应用） | `cuhk-assistant` | `cuhk-medair` | 学习 / 助手 | `medair` → `cli_abaa0bfc04391bce` | dm | Dropbox「学业」 |  |
+| MedAir-Assistant | `medair-assistant` | `medair` | 学习 / 助手 | `orca-medair` → `cli_abaa08e62ff95c1a` | dm | Dropbox「学业」 |  |
+| Mail-Assistant | `mail-assistant` | `mail` | 生活 / 助手 | `orca-mail` → `cli_aba8ddf7f5781bcb` | dm | Dropbox「个人」 |  |
+| Juan-Assistant | `juan-assistant` | `juan` | 生活 / 助手 | `orca-juan` → `cli_aba825e87ff85cdc` | dm、family | Dropbox「家庭」 | 别人的飞书团队，不读它的文件、不给它发 Neal 的卡 |
+| Social-Assistant | `social-assistant` | 不接入 | — | — | — | — | 豁免：不是 Neal 的工作助手，没有共用规则；它的飞书应用是自愿开启的（SOCIAL_FEISHU_DM），见 docs/SOCIAL_ASSISTANT.md。Neal 没让动（2026-12-31） |
+<!-- bot 名单结束 -->
+
+### 一条接入命令：`bin/bot-onboard`
+
+前提：bot 已在 Orca 里建好、接好飞书应用。Neal 在飞书里给它发过一条消息更好（查得到私聊 chat id）。
+
+```
+bin/bot-onboard detect                                             # Orca 里有、名单上没有的 bot，带建议的世界和类型
+bin/bot-onboard add <名字或文件夹> --world company|study|life --kind manager|assistant [--project P] [--key K] [--dry-run]
+bin/bot-onboard exempt <名字或文件夹> --reason '<为什么不接入>'       # 写进豁免，之后不再报
+bin/bot-onboard check                                              # 名单外的 bot 一行一个，有就退出码 1
+bin/bot-onboard docs                                               # 重新生成上面的表
+```
+
+`add` 依次做下面的事，每一步先看再改，重复运行不出错；改任何已有文件前先备份到 `~/.local/state/bot-onboard/backups/<时间>-<bot>/`；不提交、不推送、不发卡：
+
+1. 写名单条目：key 默认是文件夹名去掉 `-assistant`；飞书应用取 Orca 给它接的那个；私聊 chat id 从 `~/.config/orca/lark-state.json` 的 `seenPeople` 取，取不到就先用 Neal 的用户 id 并标 `dm_pending`，结果里写明要 Neal 先给它发一条消息。
+2. 生成规则文件：`manager` 用 `templates/project-manager-SOUL.md`，`assistant` 用 `templates/helper-SOUL.md`，都接上 `templates/partner-service-SOUL.md`。它原来的用途、职责、限制原样保留在最前面，「Never」合成一节、它自己的几条在前；模板里项目特有的地方写「有仓库后再补」；「代 Neal 发飞书消息」默认不给常设授权。已有共用规则的 SOUL 正文不动。命令不调模型，所以结果里会标「需要助理润色」：把原文揉进模板是助理的事（参照 aiinfra 的 SOUL）。
+3. `partner-rules apply --bot <文件夹>` 写入共用规则块。
+4. `orca bot set --bot <名字> --model … --effort …`：取值问 `bin/model-policy pick`（额度够就是 Fable 5.2 · high），已经是就不动。
+5. `bin/lark-bot-profiles` 建 lark-cli profile（密钥从 Orca 的加密库直接传给 lark-cli，不显示、不落盘）。
+6. 公司世界的 bot 另外三件：只读核对多维表格「伙伴记忆（公司）」四个单选字段（「记忆」的「项目」「谁写的」，「决定」的「项目」「谁记的」）有没有它的项目名和名字，缺的话给出补选项的确切命令，留给助理执行（这个接口是整体替换，命令不自己写线上表）；先 `orca automations trigger-options --bot <名字>` 再建每晚的「公司记忆沉淀」（排在现有几条之后 10 分钟，不进 23:00 以后）；在 `automations/company-distill.md` 的表里加一行。
+7. 重新生成本文件的 bot 表。
+8. 核对：`partner-rules check`、`feishu-push --as <key> … --dry-run`。
+
+结果最后列出「需要 Neal 做」和「留给助理」：润色规则文件、提交配置中心（`config/bots.json`、本文件、`automations/company-distill.md`）、`docs/V14.md` 里 `reports.lead` 的 `--to` 名单、Assistant 的 SOUL 转交表、要派 worker 的经理链上 `skills/multi-agent-collab/`、实发一张测试卡。
+
+### 自动发现（每 5 分钟，`partner-tick` 的「新 bot 接入」一项）
+
+不新增定时器：`bin/partner-tick` 的任务表里多了一项，跑 `partner onboard check`（`lib/partnerlib/onboard.py`）。每次比对 Orca 的 `bots.list` 和名单：
+
+1. **新发现**（名单上没有、也没豁免）：立刻做安全的部分。设模型；在它的 `SOUL.md` 里加一小段带标记的临时规则（`<!-- 接入中：… -->` 到 `<!-- 接入中结束 -->`：只读和汇报、不改任何东西，加上开发主机安全那条），正式接入时自动换掉。然后以 Assistant 的名义发**一张**决策卡（`feishu-push --as assistant --task onboard-<key>`），两问：属于哪个世界、是项目经理还是助手，按它自己写的用途给出建议项。
+2. **已问未答**：什么都不做，不重发。同一个 bot 只发一次，凭 `feishu-push` 自己的任务记录 `assistant__onboard-<key>.json` 和 `~/.local/state/partner/onboard.json`。
+3. **Neal 答了**：Assistant 按现有规则 `feishu-push --as assistant --task onboard-<key> --decided '1A 2B'` 记下；下一次检查读到答案，跑和 `bot-onboard add` 一样的步骤，再在同一个任务上发一张绿色的完成卡（第一行「待你：…」或「不用你动手」）。Assistant 记下答案后可以马上自己跑一次 `bin/partner onboard check`，不用等 5 分钟，输出里有「要助理做」的清单；之后 `bin/partner onboard status` 也能再看到。
+
+出错不影响 tick 里别的事：每个 bot 各自捕获，写进 `~/.local/state/partner/onboard.log`，下次再试；同一个 bot 连续 3 次没做成，给 Neal 发一张「新助手接入没做成」的卡，只发一次，之后每小时再试。免打扰和空档合并由 `feishu-push` 自己管。本机只读（待命）时这一项和其他发卡的项一样暂停。
+
+不接入的 bot：告诉助理，助理跑 `bin/bot-onboard exempt <文件夹> --reason '…'`，临时规则和没答的卡一起收掉。Juan-Assistant 在名单上（`other_tenant`），接入的代码不读它的文件、不给它发卡。
+
+### 检查不再跳过
+
+`bin/partner-rules check` 和 `bin/selfcheck`（`roster` 一行）都会把「Orca 里有或 `~/.orca/bots` 下有、名单上既没有也没豁免」的 bot 报成问题，退出码非零，写明是已发卡等回答还是还没处理。Orca 没在运行时只核对文件夹。
+
+### 出问题时手工接入
+
+1. `bin/bot-onboard detect` 看它被认成什么；`bin/partner onboard status` 看自动接入停在哪；`~/.local/state/partner/onboard.log` 看每一步和失败原因。
+2. `bin/bot-onboard add <名字> --world … --kind … --dry-run` 先看会做什么，再去掉 `--dry-run`。失败的那一步修好后重跑整条命令即可。
+3. 命令本身坏了：手工在 `config/bots.json` 的 `bots` 里照着同类 bot 加一条（appId 看 `orca bot list` 或飞书开放平台，私聊 chat id 看 `~/.config/orca/lark-state.json` 的 `seenPeople`），然后 `bin/lark-bot-profiles`、照模板写 `SOUL.md`（先备份）、`bin/partner-rules apply --bot <文件夹>`、`bin/bot-onboard docs`、`bin/partner-rules check`、`bin/selfcheck`。
+4. 想恢复接入前的文件：`~/.local/state/bot-onboard/backups/` 里按时间找。
+5. 验证：`bin/partner-rules check`、`bin/selfcheck`、`bin/feishu-push --as <key> --to dm --title '<标题>' --text '<内容>' --dry-run`（只预览不发）；实发一张测试卡由 Assistant 在 Neal 知道的情况下做。
 
 ## Social-Assistant
 

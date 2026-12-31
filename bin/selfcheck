@@ -7,6 +7,8 @@ Runs, all offline (nothing is sent; Orca, Feishu and the bots are stubbed; state
   tests       tests/automation/test_*: relay answers, parsing, model-policy resume, overdue cards,
               task-relay, partner-core review/apply (each prints PASS/FAIL lines)
   rules       partner-eval rules: the rule excerpts of the behaviour cases are the shared rules of today
+  roster      bin/bot-onboard check: every bot Orca or ~/.orca/bots has is on config/bots.json or exempt there (the one
+              check that looks at this machine: read-only, and skipped where bin/bot-onboard does not exist)
   lint        no automation calls a bare `orca`: outside Orca's terminals that is the GNOME screen reader
               (/usr/bin/orca); scripts use the Orca CLI shim explicitly
 
@@ -155,6 +157,20 @@ def run_rules():
     return [ln for ln in (r["out"] or r["err"]).splitlines() if ln.strip()][-8:] or [f"partner-eval rules: exit {r['code']}"]
 
 
+def run_roster():
+    """A bot that is on no list has no shared rules and no push card, and nothing else would say so."""
+    tool = BIN / "bot-onboard"
+    if not tool.is_file():
+        return []
+    r = run([sys.executable, str(tool), "check"], 120)
+    if r["code"] == 0:
+        return []
+    keep("roster", r)
+    if r["code"] is None:
+        return ["timed out"]
+    return [ln for ln in (r["out"] or r["err"]).splitlines() if ln.strip()][:8] or [f"bot-onboard check: exit {r['code']}"]
+
+
 def run_lint():
     bad = []
     for f in sorted(BIN.iterdir()):
@@ -185,6 +201,8 @@ def main():
     fails += tfails
     rules = run_rules()
     fails += [f"评测规则摘录 {x}" for x in rules]
+    unlisted = run_roster()
+    fails += [f"bot 名单 {x}" for x in unlisted]
     began = (time.time(), os.getloadavg())
     lint = run_lint()
     keep_lines("lint", began, lint)
@@ -203,6 +221,7 @@ def main():
         print(f"{'ok  ' if not failed else 'FAIL'}     {name}: {passed} passed" + (f", {len(failed)} failed" if failed else "")
               + f" ({secs:.0f}s)")
     print(f"rules    {'ok' if not rules else 'FAIL'}")
+    print(f"roster   {'ok' if not unlisted else 'FAIL'}")
     print(f"lint     {'ok' if not lint else 'FAIL'}")
     for f in fails:
         print(f"  ✗ {f}")

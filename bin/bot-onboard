@@ -1,0 +1,109 @@
+#!/usr/bin/python3
+"""Onboard a new bot in one command: the bot list, its rule file, the shared rules, its model, its push-card entry
+and its line in docs/REBUILD.md. Safe to run again: every step looks first and changes only what is missing.
+
+  bot-onboard detect
+        bots Orca has (bots.list) or ~/.orca/bots has that config/bots.json neither lists nor exempts
+  bot-onboard add <name> --world company|study|life --kind manager|assistant [--project P] [--key K] [--dry-run]
+        <name>: the name in Orca, or its folder. Writes the list entry (push key, lark-cli profile, the Feishu app
+        Orca linked, the DM chat id from Orca's Feishu state); generates the rule file from the template
+        (manager: templates/project-manager-SOUL.md, assistant: templates/helper-SOUL.md) with the bot's own purpose,
+        duties and limits kept word for word on top; `partner-rules apply --bot`; `orca bot set` to the model
+        bin/model-policy picks; the lark-cli profile (bin/lark-bot-profiles: the secret is never shown or stored);
+        for a company bot the company-memory options (checked, never written) and the nightly 「公司记忆沉淀」;
+        the bot table in docs/REBUILD.md. --project: its 项目 in the company memory Base (default: its name).
+        The result ends with what is left for Neal and for the Assistant. It never commits, pushes or sends a card.
+  bot-onboard exempt <name> --reason '…' [--dry-run]
+        write a bot down as deliberately not onboarded (it then stops being reported)
+  bot-onboard check
+        one line per bot that is on no list; exit 1 if there is any (bin/selfcheck and partner-rules check use this)
+  bot-onboard docs [--dry-run]
+        regenerate the bot table in docs/REBUILD.md from config/bots.json
+The 5-minute tick does the same on its own: `partner onboard check` (see lib/partnerlib/onboard.py).
+Before an existing file is changed a copy goes to ~/.local/state/bot-onboard/backups/. Exit: 0 done, 1 not done.
+"""
+import argparse
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+from partnerlib import onboard, roster  # noqa: E402
+
+
+def cmd_detect(a):
+    found, asked_orca = onboard.detect()
+    if not asked_orca:
+        print("Orca 没在运行或问不到：只看了 ~/.orca/bots 下的文件夹")
+    for b in found:
+        purpose = onboard.purpose_of(b["folder"])
+        world, kind = onboard.suggest(purpose)
+        print(f"{b['name']}\t{b['folder']}\t{'Orca 里有' if b['source'] == 'orca' else '只有文件夹'}\t建议 --world {world} --kind {kind}"
+              f"\t{purpose[:60]}")
+    if not found:
+        print("没有名单外的 bot：Orca 里的 bot 都在 config/bots.json 上或已豁免")
+    return 0
+
+
+def cmd_add(a):
+    got = onboard.add(a.name, a.world, a.kind, key=a.key, project=a.project, dry=a.dry_run)
+    print(f"{'【预览，什么都没改】' if a.dry_run else ''}{got['entry']['name']}（{got['entry']['folder']}，--as {got['entry']['key']}）")
+    for line in got["lines"]:
+        print("  " + line.replace("\n", "\n    "))
+    for title, items in (("需要 Neal 做", got["neal"]), ("留给助理", got["assistant"])):
+        if items:
+            print(f"{title}：")
+            for i, x in enumerate(items, 1):
+                print(f"  {i}. " + x.replace("\n", "\n     "))
+    if not a.dry_run:
+        onboard.log(f"{got['entry']['folder']}: add by hand ({a.world}/{a.kind})")
+    return 0
+
+
+def cmd_exempt(a):
+    print("\n".join(onboard.exempt(a.name, a.reason, a.dry_run)))
+    return 0
+
+
+def cmd_check(a):
+    lines, asked_orca = onboard.problems()
+    print("\n".join(lines) if lines else "bot 名单：Orca 里和 ~/.orca/bots 下的 bot 都在名单上或已豁免"
+          + ("" if asked_orca else "（Orca 没在运行，只核对了文件夹）"))
+    return 1 if lines else 0
+
+
+def cmd_docs(a):
+    print(onboard.write_docs(a.dry_run))
+    return 0
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("detect").set_defaults(run=cmd_detect)
+    p = sub.add_parser("add")
+    p.add_argument("name")
+    p.add_argument("--world", choices=roster.WORLDS, required=True)
+    p.add_argument("--kind", choices=roster.KINDS, required=True)
+    p.add_argument("--project", help="company world: its 项目 in the company memory Base (default: the bot's name)")
+    p.add_argument("--key", help="push key (default: the folder name without -assistant)")
+    p.add_argument("--dry-run", action="store_true")
+    p.set_defaults(run=cmd_add)
+    p = sub.add_parser("exempt")
+    p.add_argument("name")
+    p.add_argument("--reason", required=True)
+    p.add_argument("--dry-run", action="store_true")
+    p.set_defaults(run=cmd_exempt)
+    sub.add_parser("check").set_defaults(run=cmd_check)
+    p = sub.add_parser("docs")
+    p.add_argument("--dry-run", action="store_true")
+    p.set_defaults(run=cmd_docs)
+    a = ap.parse_args()
+    try:
+        return a.run(a)
+    except (onboard.Failed, roster.RosterError) as e:
+        print(f"没做成：{e}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
