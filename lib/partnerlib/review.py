@@ -6,6 +6,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import posixpath
 import re
 import sqlite3
 from pathlib import Path
@@ -19,6 +20,11 @@ FOLDERS = dict(assistant="assistant", ds="digitalsurgery", tele="telesurgery",
                cuhk="cuhk-assistant", medair="medair-assistant", mail="mail-assistant")
 PROVIDERS = {"codex": "codex", "antigravity": "agy", "claude": "claude"}
 PREFIX = {"codex": "gpt-", "agy": "gemini-", "claude": "claude-"}
+# Real Orca records (checked on this machine 2026-12-31). Each family's own default account folder is its default pool.
+HOMES = {"claude": ("CLAUDE_CONFIG_DIR", ".claude"), "codex": ("CODEX_HOME", ".codex"),
+         "antigravity": ("GEMINI_HOME", ".gemini")}
+PREAMBLE = "You are working inside Orca, a multi-agent IDE. You are a dispatched worker.\n"
+TASK_MARK = "\n---\n\n=== TASK ===\n"
 TRIAL = "允许低风险、可立即回退的内部试用"
 STAGES = {"blind": "待复测", "retested": "已复测，待对照", "pass": "已通过", "trial": "仅有试用资格", "running": "试用有执行回执"}
 
@@ -95,7 +101,98 @@ def reviewers(o):
     return {o.get("reviewer")} if strict(o) else {o.get("reviewer"), o.get("executor")} - {None}
 
 
-def executed(db, sid, rec):
+def session(db, sid):
+    row = db.execute("SELECT record_json FROM agent_session_records WHERE session_id=?", (sid,)).fetchone()
+    return json.loads(row[0]) if row else {}
+
+
+def opener(db, sid, epoch, body):
+    """The visible message that opened a real Orca turn. Claude turns name it by the provider's id."""
+    uid = body.get("userItemId")
+    if not isinstance(uid, str) or not uid:
+        return None
+    found = """SELECT item_id,payload_json FROM journal_items
+        WHERE session_id=? AND epoch=? AND item_id=? AND hidden=0 AND message_role='user'"""
+    row = db.execute(found, (sid, epoch, uid)).fetchone()
+    if not row:
+        alias = db.execute("""SELECT item_id FROM journal_item_aliases
+            WHERE session_id=? AND epoch=? AND provider_item_id=?""", (sid, epoch, uid)).fetchall()
+        row = db.execute(found, (sid, epoch, alias[0][0])).fetchone() if len(alias) == 1 else None
+    return (row[0], json.loads(row[1])) if row else None
+
+
+def stamp(event):
+    """Orca's own record of who sent a message and for which dispatch. Not part of the message text."""
+    tag = ((event or {}).get("body", {}).get("from") or {}).get("orchestration")
+    return tag if isinstance(tag, dict) else {}
+
+
+def orca_execution(runs, db, sid, rec, epoch, tid, body):
+    """Execution identity of one real Orca turn, in the shape the synthetic rows carry it.
+
+    Orca stores no execution block on a turn. Each field is read from the record Orca itself keeps:
+      model      what the runtime reported, never the requested launch model. Claude: the turn's own usage
+                 report. Codex: the runtime model Orca admitted for this dispatch (its turns report "unknown").
+                 Antigravity: the model in the provider session handle that ran this turn.
+      pool       the family's default account folder on this machine, on the session, its launch and this turn.
+      workspace  where the session runs, equal to the worktree Orca gave the dispatch.
+      dispatch   from Orca's stamp on the message that opened the turn. A turn nobody dispatched has none.
+    """
+    try:
+        provider = rec["provider"]
+        var, folder = HOMES[provider]
+        home = dict(variable=var, path=str(Path.home() / folder))
+        raw = db.execute("SELECT launch_account_json FROM journal_items WHERE session_id=? AND epoch=? AND item_id=?",
+                         (sid, epoch, tid)).fetchall()
+        require(len(raw) == 1 and raw[0][0], "缺本轮账号记录")
+        account, launched = json.loads(raw[0][0]), rec["launchedAccount"]
+        personal = "auth:oauth-personal" if provider == "antigravity" else None
+        routes = ("unknown",) if provider == "antigravity" else ("system",)
+        require(rec["accountHome"] == home and all(
+            a["accountHome"] == home and a.get("route") in routes and a.get("accountId") == personal
+            for a in (account, launched)), "不是本机默认额度池")
+        first = opener(db, sid, epoch, body)
+        dispatch = stamp(first[1]).get("dispatchId") if first else None
+        started = None
+        if dispatch:
+            started = runs.execute("""SELECT w.worktree_id,w.start_options FROM worker_dispatches w
+                JOIN dispatch_contexts d ON d.id=w.dispatch_id
+                WHERE w.dispatch_id=? AND d.assignee_orca_session_id=?""", (dispatch, sid)).fetchall()
+            require(len(started) == 1, "本轮派工不属于该会话")
+        workspace = rec["location"]["workspaceId"]
+        require(isinstance(workspace, str) and (not started or started[0][0] == workspace), "工作区与派工不符")
+        if provider == "claude":
+            used = body["contextUsage"]["used"]
+            require(used["kind"] == "report", "缺本轮实际模型")
+            model = used["model"]
+        elif provider == "codex":
+            require(started, "缺本轮实际模型")
+            runtime = json.loads(started[0][1]).get("runtime") or {}
+            require(runtime.get("source") == "admitted", "缺本轮实际模型")
+            model = runtime.get("model")
+        else:
+            links = [x["handle"] for x in rec["providerHandleChain"] if x["mintedAtFence"] == account["fence"]]
+            require(len(links) == 1 and links[0]["agent"] == "antigravity" and links[0]["transport"] == "acp",
+                    "缺本轮实际模型")
+            cursor = json.loads(links[0]["resumeCursor"])
+            require(cursor["auth"] == "agy-login", "不是本机默认额度池")
+            model = cursor["model"]
+        require(isinstance(model, str) and model.strip(), "缺本轮实际模型")
+    except sqlite3.Error as exc:
+        raise state.Refused("无法读取 Orca 的执行记录") from exc
+    return dict(provider=provider, model=model, profileId="default", workspaceId=workspace, dispatchId=dispatch)
+
+
+def execution_of(runs, db, sid, rec, epoch, tid, body):
+    """(identity, real). A turn that carries its own execution block is read as before."""
+    if "execution" in body:
+        require(type(epoch) is int and epoch >= 0, "轮次编号不符")
+        return body["execution"], False
+    require(isinstance(epoch, str) and epoch.strip(), "轮次编号不符")
+    return orca_execution(runs, db, sid, rec, epoch, tid, body), True
+
+
+def executed(runs, db, sid, rec):
     """Use execution metadata from the completed turn, never the requested launch model."""
     last = rec["lastTurn"]
     require(last["state"] == "settled" and 0 < last["at"] <= state.now() * 1000, "本轮未完成")
@@ -105,13 +202,42 @@ def executed(db, sid, rec):
     require(len(rows) == 1, "缺已执行轮次")
     epoch, tid, raw = rows[0]
     body = json.loads(raw)["body"]
-    info = body["execution"]
+    info, real = execution_of(runs, db, sid, rec, epoch, tid, body)
     vendor = PROVIDERS.get(info["provider"])
-    require(type(epoch) is int and epoch >= 0 and isinstance(tid, str) and tid.strip()
+    require(isinstance(tid, str) and tid.strip()
             and body["outcome"] == last["outcome"] and vendor and rec["provider"] == info["provider"]
-            and info["model"].startswith(PREFIX[vendor]) and info["profileId"] == rec["profileId"] == "default"
+            and info["model"].startswith(PREFIX[vendor]) and info["profileId"] == "default"
+            and (real or rec["profileId"] == "default")
             and rec.get("model", info["model"]) == info["model"], "实际模型或额度池不符")
     return info, epoch, tid
+
+
+def place(workspace):
+    """Folder of a real Orca worktree id (<repository id>::<absolute path>). Other ids stand for themselves."""
+    return workspace.split("::", 1)[1] if isinstance(workspace, str) and "::" in workspace else workspace
+
+
+def canonical(workspace):
+    """A plain synthetic id, or a real worktree id whose path has no alias: no dot segment, doubled or trailing
+    slash, and no symlink on the way. Folder contexts (folder:<id>) hide their path and are not accepted."""
+    if not isinstance(workspace, str):
+        return False
+    if re.fullmatch(r"[A-Za-z0-9_-]+", workspace):
+        return True
+    found = re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}::(/.+)", workspace, re.S)
+    path = found and found.group(1)
+    return bool(path and "\x00" not in path and "\n" not in path and posixpath.normpath(path) == path
+                and not path.startswith("//") and os.path.realpath(path) == path)
+
+
+def apart(a, b):
+    """Two workspaces are independent: not the same folder under another id, and neither inside the other."""
+    a, b = place(a), place(b)
+    if a is None or b is None:
+        return True
+    if a == b:
+        return False
+    return not (a.startswith("/") and b.startswith("/") and posixpath.commonpath([a, b]) in (a, b))
 
 
 def worker(q, runs, db, s, task, status, owner):
@@ -122,9 +248,10 @@ def worker(q, runs, db, s, task, status, owner):
         require(s.get(b["job"])["status"] in ("doing", "checking"), "父事项已停止或不可执行")
     sid, home = binding(runs, b)
     rec = q.session(db, sid)
-    info, _, _ = executed(db, sid, rec)
-    require(rec["location"]["executionHostId"] == "local" and rec["lastTurn"]["outcome"] == "success"
-            and info["workspaceId"] == b["workspace"] and re.fullmatch(r"[A-Za-z0-9_-]+", b["workspace"])
+    info, _, _ = executed(runs, db, sid, rec)
+    require(rec["location"]["executionHostId"] == "local" and not rec["location"].get("wslDistro")
+            and rec["lastTurn"]["outcome"] == "success"
+            and info["workspaceId"] == b["workspace"] and canonical(b["workspace"])
             and info["dispatchId"] == b["dispatch"], "缺本机任务的实际模型、工作区或派工证据")
     return dict(task=task, version=b["version"], dispatch=b["dispatch"], sid=sid, home=home,
                 workspace=b["workspace"], vendor=PROVIDERS[info["provider"]], model=info["model"]), b
@@ -150,7 +277,7 @@ def recent_quota(q, runs, db, s, owner, home, now, vendor):
                 or turn.get("state") != "settled" or not 0 <= now - at <= q.WINDOW or at < latest.get("at", 0)):
             continue
         try:
-            info, epoch, tid = executed(db, sid, rec)
+            info, epoch, tid = executed(runs, db, sid, rec)
             require(not dispatch or info["dispatchId"] == dispatch, "派工不符")
             ok = True if turn["outcome"] == "success" else None
             if turn["outcome"] == "failure":
@@ -255,29 +382,91 @@ def matches_input(inputs, expected, after, at):
             and after * 1000 <= inputs[0]["observedAt"] < at)
 
 
-def formal_start(db, sid, packet, info, after, at):
+def task_text(runs, sid, home, event):
+    """What the coordinator wrote for a real Orca dispatch: the message without Orca's own preamble.
+
+    The preamble is removed only inside a boundary Orca vouches for: its stamp says this message is the task of this
+    dispatch, the preamble names this coordinator, task and session, and what follows is the stored task text, byte
+    for byte. Anything else is returned whole, so a look-alike prefix or an added suffix never matches a packet."""
+    text, tag = text_of(event), stamp(event)
+    if not isinstance(text, str) or tag.get("message") != "task":
+        return text
+    task, dispatch = tag.get("taskId"), tag.get("dispatchId")
+    head, mark, spec = text.partition(TASK_MARK)
+    stored = runs.execute("""SELECT t.spec FROM tasks t JOIN dispatch_contexts d ON d.task_id=t.id
+        JOIN runs r ON r.id=t.run_id WHERE t.id=? AND d.id=? AND d.assignee_orca_session_id=?
+        AND r.coordinator_orca_session_id=?""", (task, dispatch, sid, home)).fetchall()
+    lines = head.split("\n")
+    if (mark and head.startswith(PREAMBLE) and "=== TASK ===" not in head and len(stored) == 1 and stored[0][0] == spec
+            and lines[1:4] == [f"Your coordinator's Orca session ID is: orca_session_id:{home}",
+                               f"Your task ID is: {task}", f"Your Orca session ID is: orca_session_id:{sid}"]
+            and f" --task-id {task} --dispatch-id {dispatch} " in head):
+        return spec
+    return text
+
+
+def formal_start(runs, db, sid, home, packet, info, after, at):
+    """The session's very first message is this version's packet, and its turn ran as the same identity."""
     row = db.execute("""SELECT m.payload_json,t.payload_json,m.hidden,t.hidden FROM journal_items m JOIN journal_items t
         ON m.session_id=t.session_id AND m.epoch=t.epoch AND m.turn_item_id=t.item_id
         WHERE m.session_id=? AND m.message_role='user' AND t.kind='turn'
         ORDER BY m.epoch,m.ordinal,t.turn_completed_at LIMIT 1""", (sid,)).fetchone()
-    return (row and row[2] == row[3] == 0 and matches_input([json.loads(row[0])], packet, after, at)
-            and json.loads(row[1])["body"]["execution"] == info)
+    if row and "execution" in json.loads(row[1])["body"]:
+        return (row[2] == row[3] == 0 and matches_input([json.loads(row[0])], packet, after, at)
+                and json.loads(row[1])["body"]["execution"] == info)
+    # Real Orca: the opening message belongs to no turn row. The turn names it instead. One epoch per session.
+    users = db.execute("""SELECT epoch,item_id,hidden,payload_json FROM journal_items
+        WHERE session_id=? AND message_role='user' ORDER BY ordinal LIMIT 1""", (sid,)).fetchall()
+    turns = db.execute("""SELECT epoch,item_id,hidden,payload_json FROM journal_items
+        WHERE session_id=? AND kind='turn' ORDER BY ordinal LIMIT 1""", (sid,)).fetchall()
+    epochs = db.execute("SELECT count(DISTINCT epoch) FROM journal_items WHERE session_id=?", (sid,)).fetchone()[0]
+    if not users or not turns or epochs != 1:
+        return False
+    (epoch, uid, hidden, raw), (_, tid, covered, turn) = users[0], turns[0]
+    event, body = json.loads(raw), json.loads(turn)["body"]
+    first = opener(db, sid, epoch, body)
+    return bool(hidden == covered == 0 and first and first[0] == uid
+                and task_text(runs, sid, home, event) == packet and after * 1000 <= event["observedAt"] < at
+                and execution_of(runs, db, sid, session(db, sid), epoch, tid, body)[0] == info)
 
 
-def proof(q, db, actor, b, keys, after, *, first=None, source=None, action=None, args=None, formal=None):
+def result_line(text, keys):
+    """A formal reviewer's own result when it closes a longer reply: the last line, a JSON object with exactly
+    these fields. A second, different result line in the same reply makes it no result at all."""
+    if not isinstance(text, str):
+        return None
+    found = []
+    for line in text.split("\n"):
+        if line.strip().startswith("{"):
+            try:
+                data = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(data, dict) and set(data) == set(keys):
+                found.append(line.strip())
+    last = text.rstrip().rsplit("\n", 1)[-1].strip()
+    return last if found and found[-1] == last and len(set(found)) == 1 else None
+
+
+def proof(q, runs, db, actor, b, keys, after, *, first=None, source=None, action=None, args=None, formal=None):
     data = json.loads(b["proof"])
     require(isinstance(data, dict) and set(data) == set(keys)
             and all(isinstance(v, str) and v.strip() for v in data.values()), "分支证据字段不完整")
     sid = actor["sid"]
     rec = q.session(db, sid)
-    info, epoch, tid = executed(db, sid, rec)
+    info, epoch, tid = executed(runs, db, sid, rec)
     end = rec["lastTurn"]["at"]
     require(after * 1000 < end <= b["last"] * 1000 and info["model"] == actor["model"]
             and info["dispatchId"] == actor["dispatch"], "执行轮次与产物不符")
     events = [(kind, role, json.loads(raw)) for kind, role, raw in db.execute(
         """SELECT kind,message_role,payload_json FROM journal_items
         WHERE session_id=? AND epoch=? AND turn_item_id=? AND hidden=0 ORDER BY ordinal""", (sid, epoch, tid))]
-    outputs = [e for _, role, e in events if role == "assistant" and text_of(e) == b["proof"]]
+    outputs = [e for _, role, e in events if role == "assistant" and (text_of(e) == b["proof"] or (
+        formal is not None and result_line(text_of(e), keys) == b["proof"]))]
+    if formal is not None:
+        # No other result in the same turn, whatever it says: one reviewer turn gives one result.
+        require(sum(1 for _, role, e in events if role == "assistant" and (
+            result_line(text_of(e), keys) or text_of(e) == b["proof"])) <= 1, "本轮有多份审查结论")
     require(len(outputs) == 1, "未找到对应轮次的复核原文")
     at = outputs[0]["observedAt"]
     require(after * 1000 < at <= end, "本轮输出时间不符")
@@ -291,7 +480,7 @@ def proof(q, db, actor, b, keys, after, *, first=None, source=None, action=None,
             FROM journal_items WHERE session_id=?""", (sid,)).fetchone()
         require(tuple(counts) == (1, 1), "复测须为全新会话的第一轮")
     if formal is not None:
-        require(formal_start(db, sid, formal, info, after, at), "正式审查需从本版原样任务包开始")
+        require(formal_start(runs, db, sid, actor["home"], formal, info, after, at), "正式审查需从本版原样任务包开始")
     result = dict(**data, turn=end, epoch=epoch, turn_id=tid, output_at=at, branch_rev=b["rev"])
     if action == "retest":
         examples = [e["observedAt"] for _, role, e in events
@@ -313,11 +502,11 @@ def execution(s, o, task, action, context, after, **fields):
         require(actor["home"] == context["author"]["home"] and b["created"] >= after and not b.get("review_order"),
                 "执行回执不属于本轮或已使用")
         args = dict(context["scope"], **fields)
-        result = proof(q, db, actor, b, ("observation",), after, action=action, args=args)
+        result = proof(q, runs, db, actor, b, ("observation",), after, action=action, args=args)
         eid = result["execution"]["execution_id"]
         require(not s.find("branch", execution_id=eid), "执行编号已用，不能跨任务复用")
         if action == "rollback-drill":
-            require(actor["workspace"] != context["author"]["workspace"], "回退演练须隔离作者工作区")
+            require(apart(actor["workspace"], context["author"]["workspace"]), "回退演练须隔离作者工作区")
         if action == "trial-unused":
             # An unregistered or interrupted run still needs investigation. Only inspect this operation.
             conflict = db.execute("""SELECT 1 FROM journal_items WHERE kind='tool-call' AND json_valid(payload_json)
@@ -335,7 +524,7 @@ def origin(q, runs, db, s, o, a):
             and re.search(rf"(?<![0-9a-f]){artifact}(?![0-9a-f])", b["proof"]), "作者或产物与交接不符")
     sid = author["sid"]
     rec = q.session(db, sid)
-    _, epoch, tid = executed(db, sid, rec)
+    _, epoch, tid = executed(runs, db, sid, rec)
     messages = db.execute("""SELECT payload_json FROM journal_items WHERE session_id=? AND epoch=?
         AND turn_item_id=? AND message_role='assistant' AND hidden=0""", (sid, epoch, tid))
     require(any(text_of(json.loads(raw)) == b["proof"] for (raw,) in messages), "作者结论与实际轮次不符")
@@ -392,7 +581,7 @@ def journal_verdict(s, o, kind, runs, db):
           AND t.turn_completed_at>? AND t.turn_completed_at<=?
           AND m.hidden=0 AND m.message_role='assistant' ORDER BY t.turn_completed_at,m.ordinal""",
                       (sid, after * 1000, state.now() * 1000))
-    found = None
+    found, rec = None, session(db, sid)
     for epoch, tid, end, raw, output in rows:
         event = json.loads(output)
         text = text_of(event)
@@ -401,7 +590,11 @@ def journal_verdict(s, o, kind, runs, db):
         try:
             data = json.loads(text)
         except ValueError:
-            continue
+            # A real formal reviewer closes a longer reply with the result on its own last line.
+            line = result_line(text, keys) if formal else None
+            if not line:
+                continue
+            data = json.loads(line)
         if (not isinstance(data, dict) or set(data) != keys or data["verdict"] not in ("fail", "pass")
                 or not all(isinstance(v, str) and v.strip() for v in data.values())):
             continue
@@ -409,9 +602,10 @@ def journal_verdict(s, o, kind, runs, db):
         at = event["observedAt"]
         if body["outcome"] != "success" or not after * 1000 < at <= end:
             continue
-        info = body["execution"]
+        info, _ = execution_of(runs, db, sid, rec, epoch, tid, body)
         if formal:
-            if data["artifact"] != r["artifact"] or not formal_start(db, sid, packet, info, after, at):
+            if data["artifact"] != r["artifact"] or not formal_start(runs, db, sid, r["author"]["home"], packet, info,
+                                                                     after, at):
                 continue
         else:
             inputs = [json.loads(row[0]) for row in db.execute("""SELECT payload_json FROM journal_items
@@ -419,7 +613,7 @@ def journal_verdict(s, o, kind, runs, db):
                                                                (sid, epoch, tid))]
             if not matches_input(inputs, packet, after, at):
                 continue
-        require(type(epoch) is int and epoch >= 0 and isinstance(tid, str) and tid.strip()
+        require(isinstance(tid, str) and tid.strip()
                 and info["dispatchId"] == link["dispatch"] and info["profileId"] == "default"
                 and info["workspaceId"] == link.get("workspace", b["workspace"]) == b["workspace"]
                 and PROVIDERS.get(info["provider"]) == vendor and info["model"].startswith(PREFIX[vendor])
@@ -440,7 +634,7 @@ def examine(s, o, a, q, second=False, *, preview=False):
         task = a.second_task if second else a.task
         actor, b = worker(q, runs, db, s, task, "running" if cold else "done", r["owner"])
         require(actor["home"] == author["home"] and actor["sid"] != author["sid"]
-                and actor["workspace"] != author["workspace"] and b["created"] >= r["opened"],
+                and apart(actor["workspace"], author["workspace"]) and b["created"] >= r["opened"],
                 "请由原协调对话另开独立工作区和会话")
         require(not b.get("review_order") or (b["review_order"], b["review_rev"]) == (o["id"], o["input_rev"]),
                 "该复核分支已用于其他工单或版本")
@@ -450,13 +644,14 @@ def examine(s, o, a, q, second=False, *, preview=False):
             require((actor["vendor"] != a.by if second else actor["vendor"] == a.by)
                     and actor["vendor"] != author["vendor"]
                     and actor["sid"] != r.get("reader", {}).get("sid")
-                    and actor["workspace"] != r.get("reader", {}).get("workspace"), "异模型补审方不符")
+                    and apart(actor["workspace"], r.get("reader", {}).get("workspace")), "异模型补审方不符")
             if not second and (o.get("tracking") or {}).get("task"):
                 tracked = o["tracking"]
                 require(all(tracked[k] == actor[k] for k in ("task", "sid", "dispatch", "version"))
                         and q.session(db, actor["sid"])["lease"]["runtimeFence"] == tracked["fence"],
                         "原补审派工或租约已变")
-            result = proof(q, db, actor, b, ("artifact", "reason", "verdict"), r["opened"], formal=formal_packet(o))
+            result = proof(q, runs, db, actor, b, ("artifact", "reason", "verdict"), r["opened"],
+                           formal=formal_packet(o))
             require(result["artifact"] == r["artifact"] and (second or result["reason"] == a.reason)
                     and result["verdict"] == a.verdict,
                     "补审凭证与本版产物或结论不符")
@@ -469,18 +664,19 @@ def examine(s, o, a, q, second=False, *, preview=False):
                 require(((prev["status"] == "stopped" and prev.get("stop_proof"))
                          or (prev["status"] == "done" and o.get("invalid_comparison") == prev["id"]))
                         and b["created"] > prev["updated"]
-                        and actor["sid"] != r["reader"]["sid"] and actor["workspace"] != r["reader"]["workspace"],
+                        and actor["sid"] != r["reader"]["sid"]
+                        and apart(actor["workspace"], r["reader"]["workspace"]),
                         "核实原复核人已停止或对照记录无效后才能重开")
             else:
                 require(r["stage"] == "blind", "已记录独立复测")
-            result = proof(q, db, actor, b, ("counterexample", "retest"), r["opened"], first=packet(o),
+            result = proof(q, runs, db, actor, b, ("counterexample", "retest"), r["opened"], first=packet(o),
                            action="retest", args={"artifact": r["artifact"]})
             require(result["counterexample"] != result["retest"], "分别写反例与复测结果")
             return dict(r, stage="retested", reader=actor, independent=result, recorded=state.now())
         require(r["stage"] == "retested" and actor == r["reader"] and b["rev"] > r["independent"]["branch_rev"],
                 "先记录独立反例和复测，再由原复核人对照")
         author_proof = original["proof"]
-        result = proof(q, db, actor, b, ("comparison", "verdict"), r["recorded"], source=author_proof)
+        result = proof(q, runs, db, actor, b, ("comparison", "verdict"), r["recorded"], source=author_proof)
         require(result["verdict"] in ("pass", "fail"), "缺少对照结论")
         return dict(r, stage=result["verdict"], compared=result)
 
@@ -733,8 +929,8 @@ def track(s, o, task, q):
                 and not b.get("review_order"), "需要本版已绑定、可执行的独立任务")
         sid, home = binding(runs, b)
         require(home == r["author"]["home"] and sid not in (r["author"]["sid"], r.get("reader", {}).get("sid"))
-                and b["workspace"] not in (r["author"]["workspace"], r.get("reader", {}).get("workspace")),
-                "派工归属或工作区不符")
+                and apart(b["workspace"], r["author"]["workspace"])
+                and apart(b["workspace"], r.get("reader", {}).get("workspace")), "派工归属或工作区不符")
         rec = q.session(db, sid)
         require(rec["location"]["executionHostId"] == "local" and PROVIDERS[rec["provider"]] == o["reviewer"]
                 and type(rec["lease"]["runtimeFence"]) is int, "缺指定补审会话租约")
@@ -764,9 +960,9 @@ def progress(s, o, q, runs, db, *, terminal=False):
     actor, b = worker(q, runs, db, s, t["task"], b["status"], o["same"]["owner"])
     reader = o["same"].get("reader", {})
     require(actor["vendor"] == o["reviewer"] and actor["sid"] != reader.get("sid")
-            and actor["workspace"] != reader.get("workspace"), "补审模型或隔离条件不符")
+            and apart(actor["workspace"], reader.get("workspace")), "补审模型或隔离条件不符")
     keys = ("artifact", "reason", "verdict") if b["status"] == "done" else ("artifact", "finding")
-    result = proof(q, db, actor, b, keys, o["same"]["opened"], formal=formal_packet(o))
+    result = proof(q, runs, db, actor, b, keys, o["same"]["opened"], formal=formal_packet(o))
     require(result["artifact"] == scope(o)["artifact"] and (b["status"] != "done"
             or result["verdict"] in ("pass", "fail")), "缺本版有效补审结果")
     if terminal:

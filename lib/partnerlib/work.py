@@ -259,7 +259,8 @@ def _edit(s, o, a):
                 if not a.second_task:
                     raise state.Refused("高风险还要另一家独立审查")
                 cross["second"] = review.examine(s, o, a, runtime, second=True)
-                if any(cross["second"]["reviewer"][k] == cross["reviewer"][k] for k in ("sid", "workspace", "task")):
+                if any(cross["second"]["reviewer"][k] == cross["reviewer"][k] for k in ("sid", "workspace", "task")) \
+                        or not review.apart(cross["second"]["reviewer"]["workspace"], cross["reviewer"]["workspace"]):
                     raise state.Refused("高风险两路审查须独立")
             changes.update(same=None, cross=cross, review_required=True)
             if a.verdict == "fail":
