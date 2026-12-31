@@ -340,9 +340,21 @@ def packet(o):
             + json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
 
 
+# What every formal reviewer is told, word for word. Nothing of the order is in it: the order is the JSON line below it.
+FORMAL_BRIEF = (
+    "先读取并严格执行 AGENTS.md。这是异模型正式审查：独立只读检查，不读作者的分析、结论或其他会话，不改代码、不提交、不推送。"
+    "对照下面 JSON 里的 requirement 和 acceptance，审查当前工作区仓库中 artifact 指向的提交，逐项自己核实，不采信任何自述。"
+    "整轮只给一份结论：最终回复的最后一行单独是一行 JSON，键正好是 artifact、reason、verdict 三个，值都是非空字符串；"
+    "artifact 原样填下面 JSON 里的 artifact，reason 用一句话写明依据，verdict 只能是 pass 或 fail。"
+    "这一行不放进代码块，后面不再写任何内容，之前的回复里不要出现同样结构的 JSON。"
+    "不要向协调者提问，也不要等待回复：这个会话不会再收到消息。无法确认满足 requirement 和 acceptance 就判 fail，并在 reason 里写明缺什么。")
+
+
 def formal_packet(o):
-    return json.dumps(dict(**scope(o), requirement=o["goal"], acceptance=o["acceptance"]),
-                      ensure_ascii=False, separators=(",", ":"))
+    """The whole task text of a formal review, to be sent as it is: the fixed brief, a newline, this version as one
+    JSON line. A review counts only when the task was exactly this string."""
+    return FORMAL_BRIEF + "\n" + json.dumps(dict(**scope(o), requirement=o["goal"], acceptance=o["acceptance"]),
+                                            ensure_ascii=False, separators=(",", ":"))
 
 
 def text_of(event):

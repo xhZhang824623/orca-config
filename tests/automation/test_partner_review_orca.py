@@ -363,6 +363,48 @@ with patch.object(review, "runtime", return_value=q):
           refused(register(reviewer("codex", spec=conclusion + review.TASK_MARK + packet)), PACKET)
           and refused(register(reviewer("codex", opening=conclusion + "\n=== TASK ===\n" + packet)), PACKET))
 
+    # --- R12 the packet brings its own fixed brief; the task is still that one string, to the byte
+    said, _, line = packet.partition("\n")
+    bare = json.loads(line)
+    check("R12 show gives the fixed brief, a newline, and this version as one JSON line",
+          said == review.FORMAL_BRIEF and "\n" not in said and "\n" not in line
+          and set(bare) == {"order_id", "input_rev", "artifact", "digest", "requirement", "acceptance"}
+          and (bare["order_id"], bare["input_rev"], bare["artifact"]) == (oid, 1, artifact)
+          and oid not in said and artifact not in said and packet == review.formal_packet(edit("show")))
+    check("R12 the brief names the output a review is registered by",
+          all(word in said for word in ("AGENTS.md", "异模型正式审查", "只读", "不改代码", "requirement", "acceptance",
+                                        "最后一行", "artifact、reason、verdict", "pass 或 fail", "不要向协调者提问")))
+    check("R12 the old packet, the JSON line alone", refused(register(reviewer("codex", spec=line)), PACKET))
+    check("R12 a brief changed by one character",
+          all(refused(register(reviewer("codex", spec=changed + "\n" + line)), PACKET) for changed in (
+              said.replace("pass 或 fail", "pass 或 fall"), said.replace("只读", "可写"), said[1:], said[:-1],
+              said + " ", said.replace("。", ".", 1))))
+    check("R12 another separator between brief and version",
+          all(refused(register(reviewer("codex", spec=said + gap + line)), PACKET)
+              for gap in ("", " ", "\n\n", "\r\n", "\n ")))
+    check("R12 the brief twice, or after the version",
+          refused(register(reviewer("codex", spec=said + "\n" + packet)), PACKET)
+          and refused(register(reviewer("codex", spec=line + "\n" + said)), PACKET))
+    for fault, wrong in [("order", dict(order_id="or-00000000")), ("version", dict(input_rev=2)),
+                         ("artifact", dict(artifact="45e4b6121c577cd6b5c7ea9fa2eb7b6ddf068aba")),
+                         ("requirement", dict(requirement="别的需求")), ("digest", dict(digest="0" * 64))]:
+        foreign = said + "\n" + json.dumps(dict(bare, **wrong), ensure_ascii=False, separators=(",", ":"))
+        check("R12 brief intact, the JSON is of another " + fault,
+              foreign.startswith(review.FORMAL_BRIEF + "\n") and refused(register(reviewer("codex", spec=foreign)), PACKET))
+    check("R12 the same JSON with its fields in another order",
+          refused(register(reviewer("codex", spec=said + "\n" + json.dumps(
+              dict(reversed(list(bare.items()))), ensure_ascii=False, separators=(",", ":")))), PACKET))
+    done = edit("review", register(reviewer("codex")))
+    check("R12 the new packet as the whole task, result on the last line, registers",
+          done["status"] == "decide" and done["cross"]["verdict"] == "pass"
+          and done["cross"]["reviewer"]["model"] == "gpt-6.3-astra")
+    edit("cancel")
+    before = oid
+    prepare()
+    packet = edit("show")["formal_packet"]
+    check("R12 the brief is the same for every order, the JSON is not",
+          oid != before and packet.partition("\n")[0] == said and packet.partition("\n")[2] != line)
+
     # --- R4 workspace: independent, canonical, and the one Orca gave the dispatch
     (base / "real").mkdir(parents=True)
     (base / "link").symlink_to(base / "real")
