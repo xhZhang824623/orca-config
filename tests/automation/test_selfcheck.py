@@ -116,6 +116,8 @@ check("nowhere to write: says so, still exit 1", code == 1 and "完整输出没�
 home = box("publish", {"test_x.py": "import os\nopen(os.environ['RUNS'], 'a').write('x')\nprint('FAIL the flaky one')\n"})
 shutil.copy(ROOT / "bin/partner", home / "bin/partner")
 shutil.copytree(ROOT / "lib/partnerlib", home / "lib/partnerlib", ignore=shutil.ignore_patterns("__pycache__"))
+(home / "config").mkdir()
+shutil.copy(ROOT / "config/bots.json", home / "config/bots.json")      # partnerlib reads the bot list
 core = tmp / "core"
 subprocess.run(["git", "init", "-q", str(core)], check=True)
 env = dict(os.environ, PARTNER_STATE=str(tmp / "pstate"), PARTNER_NOW="2027-01-15 17:00", PARTNER_FAKE=str(tmp / "fake.jsonl"),

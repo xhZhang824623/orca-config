@@ -1,6 +1,6 @@
 """总管的事项单：每个要求从收到到有结果，一件不混、一件不丢、只报一次
 
-  job take --world W --name 发票 --quote '…' --who me|bg|ds|tele|aiinfra|cuhk|mail|medair [--eta 10m] [--brief TEXT|@FILE]
+  job take --world W --name 发票 --quote '…' --who @WHO@ [--eta 10m] [--brief TEXT|@FILE]
             one line per request, also when one message holds several. bg: a background worker starts right away
   job receipt                      the one short reply for everything taken or changed since the last receipt
   job amend [REF] --quote '…' [--change]    Neal added something (or, with --change, changed his mind) halfway
@@ -23,10 +23,12 @@ import sys
 import time
 from pathlib import Path
 
-from . import state
+from . import roster, state
 
 ROOT = Path(__file__).resolve().parents[2]
-WHO = {"me": "我来办", "bg": "后台在办", "ds": "交给 DigitalSurgery", "tele": "交给 TeleSurgery", "aiinfra": "交给 AIInfra", "cuhk": "交给 CUHK-Assistant", "mail": "交给 Mail-Assistant", "medair": "交给 MedAir-Assistant"}
+# who a request can go to: the front desk itself, a background worker, or any other bot of Neal's (config/bots.json)
+WHO = {"me": "我来办", "bg": "后台在办", **{k: f"交给 {name}" for k, name in roster.hand_over().items()}}
+__doc__ = __doc__.replace("@WHO@", "|".join(WHO))
 OPEN = ("doing", "waiting", "stopping", "checking")
 WORD = {"doing": "在办", "waiting": "等你", "stopping": "正在停", "checking": "有结果了，我在核对",
         "done": "做完了", "notdone": "没做完", "stopped": "停了"}

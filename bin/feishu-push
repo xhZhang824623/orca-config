@@ -7,7 +7,7 @@ so bots call this to reach Neal on his phone. Everything on these cards is Chine
 titles name the thing (not its number), IDs like #15 / !549 / M1-01 only in brackets.
 
 Usage:
-  feishu-push --as assistant|ds|tele|aiinfra|cuhk|medair|mail|juan [--to dm|patrol|<oc_chat_id>] [--title T] (--text MD | --file PATH | stdin)
+  feishu-push --as @KEYS@ [--to dm|patrol|<oc_chat_id>] [--title T] (--text MD | --file PATH | stdin)
 
   Live progress card (one card per task, edited in place on every later call; edits never ring):
   feishu-push --as ds --to dm --task fix-15 --title '视频进度条修复' --state running --eta 16:25 \\
@@ -75,32 +75,15 @@ import uuid
 from pathlib import Path
 
 CLI = "/home/nealzhang/.nvm/versions/node/v20.20.1/bin/lark-cli"
-BOTS = {
-    # lark-cli profile name, display name, chats this bot may post to
-    "assistant": {"profile": "orca-assistant", "name": "Assistant",
-                  "chats": {"dm": "oc_49880fda30810a9e2affd9839fa01431"}},
-    "ds": {"profile": "orca-ds", "name": "DigitalSurgery",
-           "chats": {"dm": "oc_556fd09ba63c9fcf2ce5e2d06eeaf4be",
-                     "patrol": "oc_34ef6dec37e974f82e267cd790037b47"}},
-    "tele": {"profile": "orca-tele", "name": "TeleSurgery",
-             "chats": {"dm": "oc_5c3dca549c1bb54a3b26b0b471b6054d"}},
-    # AIInfra (2026-12-31): company-wide AI infrastructure; DM only, it never posts progress to a group
-    "aiinfra": {"profile": "orca-aiinfra", "name": "AIInfra",
-                "chats": {"dm": "oc_83534349f1662f364a9b5d5c366d9db7"}},
-    "cuhk": {"profile": "orca-cuhk", "name": "CUHK-Assistant",
-             "chats": {"dm": "oc_a6164ca3721bbab08060564a74fdb56e"}},
-    # CUHK-Assistant's second app (MedAir tenant); `medair` is also Neal's user profile there
-    "cuhk-medair": {"profile": "medair", "name": "CUHK-Assistant", "user_profile": "medair",
-                    "chats": {"dm": "oc_f8e31becfb05abe24d7382263dc01d4f"}},
-    "medair": {"profile": "orca-medair", "name": "MedAir-Assistant", "user_profile": "medair",
-               "chats": {"dm": "oc_1b18a125ab62c8176c87d164d368638a"}},
-    "mail": {"profile": "orca-mail", "name": "Mail-Assistant",
-             "chats": {"dm": "ou_c544329b2c951a04769cb13b54ab0180"}},
-    # Juan-Assistant lives in Juan's own Feishu tenant: it shows in Neal's brief (--recent) like every bot, but its
-    # decisions are answered in that tenant, so they get no #n in Neal's brief, and Neal's cards are never sent there
-    "juan": {"profile": "orca-juan", "name": "Juan-Assistant", "other_tenant": True,
-             "chats": {"dm": "oc_a0f92add780f9b8404db72ff4f5eabf9", "family": "oc_74caf309099a4b36d0fdcaac49e00211"}},
-}
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+from partnerlib import roster  # noqa: E402
+
+# Who can push, as which Feishu app, to which chats: config/bots.json (bin/bot-onboard add writes a new bot there).
+# push key -> lark-cli profile name, display name, chats this bot may post to. A bot in someone else's Feishu
+# (other_tenant) shows in Neal's brief (--recent) like every bot, but its decisions are answered in that tenant,
+# so they get no #n in Neal's brief, and Neal's cards are never sent there.
+BOTS = roster.push_bots()
+__doc__ = __doc__.replace("@KEYS@", "|".join(roster.keys()))     # the usage names every bot on the list
 STATE_DIR = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "feishu-push" / "tasks"
 DEMO_STATE_DIR = Path.home() / ".local/state/feishu-push-demo/feishu-push/tasks"  # --demo: bots never look here
 LARK_STATE = Path.home() / ".config/orca/lark-state.json"
@@ -338,9 +321,7 @@ def crew_div(text):
 # ---------------------------------------------------------------- what a bot is really doing
 # Silence looked like a stop on 2026-12-18 (Assistant: 10 minutes of background work, no card update), so open
 # progress cards carry a heartbeat taken from the bot's own Claude log, and "overdue" says whether it still works.
-LOG_DIRS = {"assistant": "assistant", "ds": "digitalsurgery", "tele": "telesurgery", "aiinfra": "aiinfra",
-            "cuhk": "cuhk-assistant", "cuhk-medair": "cuhk-assistant", "medair": "medair-assistant",
-            "mail": "mail-assistant", "juan": "juan-assistant"}
+LOG_DIRS = roster.log_dirs()
 CLAUDE_LOGS = Path.home() / ".claude/projects"
 ALIVE_FRESH = 10 * 60        # activity this recent means the bot is working
 HEARTBEAT_EVERY = 5 * 60     # at most one heartbeat edit per card this often (edits are silent)

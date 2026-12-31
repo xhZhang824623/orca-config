@@ -12,12 +12,11 @@ import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import branch, lease, state
+from . import branch, lease, roster, state
 from .change import allowed, require
 
 BIN = Path(__file__).resolve().parents[2] / "bin"
-FOLDERS = dict(assistant="assistant", ds="digitalsurgery", tele="telesurgery", aiinfra="aiinfra",
-               cuhk="cuhk-assistant", medair="medair-assistant", mail="mail-assistant")
+FOLDERS = roster.folders()      # push key -> home folder of each of Neal's own bots (config/bots.json)
 PROVIDERS = {"codex": "codex", "antigravity": "agy", "claude": "claude"}
 PREFIX = {"codex": "gpt-", "agy": "gemini-", "claude": "claude-"}
 # Real Orca records (checked on this machine 2026-12-31). Each family's own default account folder is its default pool.

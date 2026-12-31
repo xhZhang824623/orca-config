@@ -47,7 +47,10 @@ def sample(folder):
     (tools / "tests/automation").mkdir()
     shutil.copy(ROOT / "tests/automation/test_partner_state.py", tools / "tests/automation")
     (tools / "lib/partnerlib").mkdir(parents=True)
-    shutil.copy(ROOT / "lib/partnerlib/state.py", tools / "lib/partnerlib")
+    for name in ("state.py", "roster.py"):
+        shutil.copy(ROOT / "lib/partnerlib" / name, tools / "lib/partnerlib")
+    (tools / "config").mkdir()
+    shutil.copy(ROOT / "config/bots.json", tools / "config")       # the bot list every tool reads
     from unittest.mock import patch
     with patch.dict(os.environ, PARTNER_STATE=str(tree / ".local/state/partner"),
                     PARTNER_NOW="100", PARTNER_FAKE=str(folder / "fake")):

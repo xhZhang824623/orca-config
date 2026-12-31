@@ -822,6 +822,10 @@ work.mkdir()
 bin_dir = work / "bin"
 bin_dir.mkdir()
 shutil.copy(ROOT / "bin/feishu-push", bin_dir / "feishu-push")
+(work / "lib/partnerlib").mkdir(parents=True)        # the copy reads the bot list like the real one
+shutil.copy(ROOT / "lib/partnerlib/roster.py", work / "lib/partnerlib/roster.py")
+(work / "config").mkdir()
+shutil.copy(ROOT / "config/bots.json", work / "config/bots.json")
 marker = work / "synced"
 (bin_dir / "progress-board").write_text(
     "import os, sys, time\n"

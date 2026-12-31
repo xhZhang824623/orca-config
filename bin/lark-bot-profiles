@@ -16,20 +16,14 @@ import json
 import os
 import subprocess
 import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+from partnerlib import roster  # noqa: E402
 
 CLI = "/home/nealzhang/.nvm/versions/node/v20.20.1/bin/lark-cli"
-# profile name -> Feishu app id (keep in step with BOTS in bin/feishu-push)
-PROFILES = {
-    "orca-assistant": "cli_ab950193c7fa1bf7",  # Assistant
-    "orca-ds": "cli_ab957d04b0b81c16",         # DigitalSurgery
-    "orca-tele": "cli_abaa677b30391c2f",       # TeleSurgery
-    "orca-aiinfra": "cli_abbcae0f49b95bfd",    # AIInfra
-    "orca-cuhk": "cli_abaa043eb6b91c0d",       # CUHK-Assistant, 康诺 tenant
-    "orca-medair": "cli_abaa08e62ff95c1a",     # MedAir-Assistant
-    "medair": "cli_abaa0bfc04391bce",          # CUHK-Assistant, MedAir tenant; also Neal's user login there
-    "orca-mail": "cli_aba8ddf7f5781bcb",       # Mail-Assistant
-    "orca-juan": "cli_aba825e87ff85cdc",       # Juan-Assistant, in Juan's own Feishu
-}
+# profile name -> Feishu app id, from config/bots.json (the same list bin/feishu-push pushes with)
+PROFILES = roster.profiles()
 
 
 def orca_apps():

@@ -38,9 +38,9 @@ _loader.exec_module(fp)
 
 ITEMS_DB = Path.home() / ".config/orca/bot-items.sqlite"
 STATE = fp.STATE_DIR.parent / "needs-you-relayed.json"
-# Orca bot id (prefix) -> feishu-push bot key; bots not listed are never relayed
-BOT_KEYS = {"fa98bdd8": "assistant", "70ca692f": "ds", "f9638f83": "tele", "5556a332": "aiinfra",
-            "1f17475a": "cuhk", "cd7d8fc5": "medair", "dbbe513a": "mail"}
+# Orca bot id (prefix) -> feishu-push bot key, from config/bots.json: Neal's own bots. A bot in someone else's Feishu
+# or not on the list is never relayed
+BOT_KEYS = fp.roster.relay_keys()
 _oa_loader = importlib.machinery.SourceFileLoader("orca_answer", str(HERE / "orca-answer"))
 _oa_spec = importlib.util.spec_from_loader("orca_answer", _oa_loader)
 oa = importlib.util.module_from_spec(_oa_spec)

@@ -18,9 +18,10 @@ import time
 import uuid
 from pathlib import Path
 
+from . import roster
+
 WORLDS = {"company": "公司", "study": "学业", "life": "生活"}
-BOT_WORLD = {"ds": "company", "tele": "company", "aiinfra": "company", "assistant": None, "cuhk": "study", "medair": "study",
-             "mail": "life", "juan": "life"}      # None: the front desk serves every world and must say which
+BOT_WORLD = roster.bot_world()      # push key -> world, from config/bots.json. None: the front desk serves every world and must say which
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS objects (

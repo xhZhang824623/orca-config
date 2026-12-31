@@ -19,13 +19,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 BOTS = Path(os.environ.get("PARTNER_BOTS", Path.home() / ".orca/bots"))
 P = "/home/nealzhang/orca/projects/Orca环境搭建/bin/partner"
-# folder: (push key, world shown in the rules, which extra parts)
-WHO = {"assistant": ("assistant", "<这件事所属的世界：company / study / life>", ["assistant"]),
-       "digitalsurgery": ("ds", "company", []), "telesurgery": ("tele", "company", []),
-       "aiinfra": ("aiinfra", "company", []),
-       "cuhk-assistant": ("cuhk", "study", ["study"]), "medair-assistant": ("medair", "study", ["study"]),
-       "mail-assistant": ("mail", "life", []), "juan-assistant": ("juan", "life", [])}
-OWN = {"juan-assistant"}      # its owner is not Neal: same foundation, but nothing of theirs goes into Neal's orders and overview
+sys.path.insert(0, str(ROOT / "lib"))
+from partnerlib import roster  # noqa: E402
+
+# folder: (push key, world shown in the rules, which extra parts), from config/bots.json
+WHO = roster.rules_who("<这件事所属的世界：company / study / life>")
+OWN = roster.other_owner_folders()      # its owner is not Neal: same foundation, but nothing of theirs goes into Neal's orders and overview
 MARK = re.compile(r"<!-- 伙伴核心：由 templates/partner-rules\.md 生成，勿手改 · (\w{12}) -->\n(.*?)<!-- 伙伴核心结束 -->\n", re.S)
 
 

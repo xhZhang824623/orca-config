@@ -1,0 +1,271 @@
+{
+ "_": [
+  "The one list of bots. Every script that needs to know a bot reads it through lib/partnerlib/roster.py;",
+  "a new bot is added here and nowhere else (bin/bot-onboard add writes the entry). docs/REBUILD.md explains each field.",
+  "bots: folder = ~/.orca/bots/<folder>; key = feishu-push --as <key>, partner --by <key>; name = the name in Orca, to the letter;",
+  "world = company | study | life, null for the front desk (serves every world and must say which); kind = manager | assistant;",
+  "apps = its Feishu apps, the first is its own (app key = bot key); a second app (another tenant) gets its own push key;",
+  "chats = where it may post; other_tenant = its owner is not Neal (never read, never sent Neal's cards);",
+  "memory = where its memory is kept: feishu (company Base) or the Dropbox world folder 个人 / 学业 / 家庭;",
+  "company_project = its 项目 in the company memory Base; workspaces = path fragments of worktrees that are its work.",
+  "exempt: bots Orca has that are deliberately not on the list, each with the reason.",
+  "listing_order: where a script has always listed bots in another order than this file; bots not named follow in file order."
+ ],
+ "bots": [
+  {
+   "folder": "assistant",
+   "key": "assistant",
+   "name": "Assistant",
+   "orca_id": "fa98bdd8-0903-4393-936d-ebddb1f6c66d",
+   "world": null,
+   "kind": "assistant",
+   "apps": [
+    {
+     "key": "assistant",
+     "profile": "orca-assistant",
+     "app_id": "cli_ab950193c7fa1bf7",
+     "chats": {
+      "dm": "oc_49880fda30810a9e2affd9839fa01431"
+     }
+    }
+   ],
+   "rules_extra": [
+    "assistant"
+   ],
+   "board_name": "总助理",
+   "memory": "feishu",
+   "company_project": "CSR 通用"
+  },
+  {
+   "folder": "digitalsurgery",
+   "key": "ds",
+   "name": "DigitalSurgery",
+   "orca_id": "70ca692f-0841-460e-a133-e5d0936b5c31",
+   "world": "company",
+   "kind": "manager",
+   "apps": [
+    {
+     "key": "ds",
+     "profile": "orca-ds",
+     "app_id": "cli_ab957d04b0b81c16",
+     "chats": {
+      "dm": "oc_556fd09ba63c9fcf2ce5e2d06eeaf4be",
+      "patrol": "oc_34ef6dec37e974f82e267cd790037b47"
+     }
+    }
+   ],
+   "board_name": "DS",
+   "memory": "feishu",
+   "company_project": "数字外科",
+   "workspaces": [
+    "sentireecosystem",
+    "digitalsurgery"
+   ]
+  },
+  {
+   "folder": "telesurgery",
+   "key": "tele",
+   "name": "TeleSurgery",
+   "orca_id": "f9638f83-2147-41ef-991a-89ddc37e9c3f",
+   "world": "company",
+   "kind": "manager",
+   "apps": [
+    {
+     "key": "tele",
+     "profile": "orca-tele",
+     "app_id": "cli_abaa677b30391c2f",
+     "chats": {
+      "dm": "oc_5c3dca549c1bb54a3b26b0b471b6054d"
+     }
+    }
+   ],
+   "board_name": "Tele",
+   "memory": "feishu",
+   "company_project": "远程手术",
+   "workspaces": [
+    "telesurgery"
+   ]
+  },
+  {
+   "folder": "aiinfra",
+   "key": "aiinfra",
+   "name": "AIInfra",
+   "orca_id": "5556a332-0a9b-4f82-908f-7973bd6ca31b",
+   "world": "company",
+   "kind": "manager",
+   "note": "2026-12-31: company-wide AI infrastructure; DM only, it never posts progress to a group. No repository yet: only its own folder counts as its workspace; add the repository's path fragment when there is one",
+   "apps": [
+    {
+     "key": "aiinfra",
+     "profile": "orca-aiinfra",
+     "app_id": "cli_abbcae0f49b95bfd",
+     "chats": {
+      "dm": "oc_83534349f1662f364a9b5d5c366d9db7"
+     }
+    }
+   ],
+   "memory": "feishu",
+   "company_project": "AI 新基建",
+   "workspaces": [
+    "bots/aiinfra"
+   ]
+  },
+  {
+   "folder": "cuhk-assistant",
+   "key": "cuhk",
+   "name": "CUHK-Assistant",
+   "orca_id": "1f17475a-0866-47fa-810f-73d68059addc",
+   "world": "study",
+   "kind": "assistant",
+   "note": "one bot, two Feishu apps: `cuhk` in the 康诺 tenant, `cuhk-medair` in the MedAir tenant; the profile `medair` is also Neal's user login there",
+   "apps": [
+    {
+     "key": "cuhk",
+     "profile": "orca-cuhk",
+     "app_id": "cli_abaa043eb6b91c0d",
+     "chats": {
+      "dm": "oc_a6164ca3721bbab08060564a74fdb56e"
+     }
+    },
+    {
+     "key": "cuhk-medair",
+     "profile": "medair",
+     "app_id": "cli_abaa0bfc04391bce",
+     "user_profile": "medair",
+     "chats": {
+      "dm": "oc_f8e31becfb05abe24d7382263dc01d4f"
+     }
+    }
+   ],
+   "rules_extra": [
+    "study"
+   ],
+   "board_name": "港中文助手",
+   "memory": "学业",
+   "workspaces": [
+    "cuhk"
+   ]
+  },
+  {
+   "folder": "medair-assistant",
+   "key": "medair",
+   "name": "MedAir-Assistant",
+   "orca_id": "cd7d8fc5-fab9-4fa1-b47d-aaf7996c9088",
+   "world": "study",
+   "kind": "assistant",
+   "apps": [
+    {
+     "key": "medair",
+     "profile": "orca-medair",
+     "app_id": "cli_abaa08e62ff95c1a",
+     "user_profile": "medair",
+     "chats": {
+      "dm": "oc_1b18a125ab62c8176c87d164d368638a"
+     }
+    }
+   ],
+   "rules_extra": [
+    "study"
+   ],
+   "board_name": "MedAir 助手",
+   "memory": "学业",
+   "workspaces": [
+    "medair"
+   ]
+  },
+  {
+   "folder": "mail-assistant",
+   "key": "mail",
+   "name": "Mail-Assistant",
+   "orca_id": "dbbe513a-ace9-4a25-99d4-eba9927ac976",
+   "world": "life",
+   "kind": "assistant",
+   "apps": [
+    {
+     "key": "mail",
+     "profile": "orca-mail",
+     "app_id": "cli_aba8ddf7f5781bcb",
+     "chats": {
+      "dm": "ou_c544329b2c951a04769cb13b54ab0180"
+     }
+    }
+   ],
+   "board_name": "邮件助手",
+   "memory": "个人",
+   "workspaces": [
+    "mail-assistant"
+   ]
+  },
+  {
+   "folder": "juan-assistant",
+   "key": "juan",
+   "name": "Juan-Assistant",
+   "orca_id": "824d5bbf-500e-462b-9cb8-aa4123c5ddde",
+   "world": "life",
+   "kind": "assistant",
+   "other_tenant": true,
+   "note": "lives in Juan's own Feishu tenant: it shows in Neal's brief (--recent) like every bot, but its decisions are answered in that tenant, so they get no #n in Neal's brief, and Neal's cards are never sent there. Its files are never read by onboarding",
+   "apps": [
+    {
+     "key": "juan",
+     "profile": "orca-juan",
+     "app_id": "cli_aba825e87ff85cdc",
+     "chats": {
+      "dm": "oc_a0f92add780f9b8404db72ff4f5eabf9",
+      "family": "oc_74caf309099a4b36d0fdcaac49e00211"
+     }
+    }
+   ],
+   "memory": "家庭"
+  }
+ ],
+ "exempt": [
+  {
+   "folder": "social-assistant",
+   "name": "Social-Assistant",
+   "orca_id": "c531dc67-1490-41fc-ac7b-2c6dd7ce8bd7",
+   "key": "social",
+   "board_name": "社交助手",
+   "reason": "不是 Neal 的工作助手，没有共用规则；它的飞书应用是自愿开启的（SOCIAL_FEISHU_DM），见 docs/SOCIAL_ASSISTANT.md。Neal 没让动（2026-12-31）"
+  }
+ ],
+ "listing_order": {
+  "profiles": [
+   "orca-assistant",
+   "orca-ds",
+   "orca-tele",
+   "orca-aiinfra",
+   "orca-cuhk",
+   "orca-medair",
+   "medair"
+  ],
+  "partner": [
+   "ds",
+   "tele",
+   "aiinfra",
+   "assistant"
+  ],
+  "company_memory": [
+   "ds",
+   "tele",
+   "aiinfra",
+   "assistant"
+  ],
+  "job": [
+   "ds",
+   "tele",
+   "aiinfra",
+   "cuhk",
+   "mail",
+   "medair"
+  ],
+  "workspaces": [
+   "tele",
+   "ds",
+   "cuhk",
+   "medair",
+   "mail",
+   "aiinfra"
+  ]
+ }
+}

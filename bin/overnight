@@ -18,9 +18,9 @@ import time
 from pathlib import Path
 
 EVENTS = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "partner-events.jsonl"
-NAMES = {"assistant": "Assistant", "ds": "DigitalSurgery", "tele": "TeleSurgery", "aiinfra": "AIInfra",
-         "cuhk": "CUHK-Assistant", "cuhk-medair": "CUHK-Assistant", "medair": "MedAir-Assistant",
-         "mail": "Mail-Assistant", "juan": "Juan-Assistant"}
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+from partnerlib import roster  # noqa: E402
+NAMES = roster.names()      # push key -> the bot's name, from config/bots.json
 # kind -> how a group of them reads; n = count, who = bots involved
 WORDS = {
     "relay-round-failed": lambda n, who: f"接力失败 {n} 次",

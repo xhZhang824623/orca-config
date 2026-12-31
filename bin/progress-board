@@ -55,10 +55,10 @@ BACKOFF = (20, 60, 180)       # the background run retries a temporary failure a
 TEMPFAIL = 75                 # a background edit failed for a temporary reason
 CARD_LIMIT = 28 * 1024        # bytes on the wire, upper bound (see size()); Feishu refuses requests over 30 KB
 BOARD_MAX = 64 * 1024         # a board.json bigger than this is not ours
-# who works on it, in Neal's words; juan is not the Assistant's to report
-NAMES = {"assistant": "总助理", "ds": "DS", "tele": "Tele", "aiinfra": "AIInfra", "cuhk": "港中文助手", "cuhk-medair": "港中文助手",
-         "medair": "MedAir 助手", "mail": "邮件助手", "social": "社交助手"}
-SKIP = {"juan"}
+# who works on it, in Neal's words (board_name in config/bots.json); a bot in someone else's Feishu is not the
+# Assistant's to report
+NAMES = fp.roster.board_names()
+SKIP = fp.roster.board_skip()
 KNOWN_STATES = ("running", "decide", "done", "failed")
 MID = re.compile(r"om_[A-Za-z0-9_-]{1,100}")
 # Feishu error codes of a message edit (im/v1/messages PATCH)

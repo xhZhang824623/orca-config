@@ -34,11 +34,9 @@ MAX_AGE = 60 * 60           # only right after Orca (re)started
 MIN_UP = 3 * 60             # give Orca and its Feishu connections time to come up
 # the window app (it holds the bots' Feishu connections); its background daemon can outlive a desktop crash
 ORCA_PROC = r"/tmp/\.mount_orca-[^ ]+/orca-ide --no-sandbox"
-# worktree path fragment -> bot (first match wins)
-WORKSPACE_BOT = [("telesurgery", "tele"), ("sentireecosystem", "ds"), ("digitalsurgery", "ds"),
-                 ("cuhk", "cuhk"), ("medair", "medair"), ("mail-assistant", "mail"),
-                 # AIInfra has no repository yet: only its own folder counts; add the repository's path when there is one
-                 ("bots/aiinfra", "aiinfra")]
+# worktree path fragment -> bot (first match wins): `workspaces` in config/bots.json. A bot without a repository
+# lists only its own folder; add the repository's path fragment there when it gets one
+WORKSPACE_BOT = fp.roster.workspaces()
 
 
 def uptime():
