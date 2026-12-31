@@ -16,7 +16,7 @@ from . import branch, lease, state
 from .change import allowed, require
 
 BIN = Path(__file__).resolve().parents[2] / "bin"
-FOLDERS = dict(assistant="assistant", ds="digitalsurgery", tele="telesurgery",
+FOLDERS = dict(assistant="assistant", ds="digitalsurgery", tele="telesurgery", aiinfra="aiinfra",
                cuhk="cuhk-assistant", medair="medair-assistant", mail="mail-assistant")
 PROVIDERS = {"codex": "codex", "antigravity": "agy", "claude": "claude"}
 PREFIX = {"codex": "gpt-", "agy": "gemini-", "claude": "claude-"}

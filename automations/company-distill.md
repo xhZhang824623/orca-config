@@ -8,6 +8,7 @@
 |---|---|---|
 | DigitalSurgery | `ds` | `数字外科` |
 | TeleSurgery | `tele` | `远程手术` |
+| AIInfra | `aiinfra` | `AI 新基建` |
 | Assistant | `assistant` | `CSR 通用`（只记 CSR 公司的事；个人、CUHK、家里的事不进这张表） |
 
 ## 步骤

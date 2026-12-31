@@ -7,7 +7,7 @@ so bots call this to reach Neal on his phone. Everything on these cards is Chine
 titles name the thing (not its number), IDs like #15 / !549 / M1-01 only in brackets.
 
 Usage:
-  feishu-push --as assistant|ds|tele|cuhk|medair|mail|juan [--to dm|patrol|<oc_chat_id>] [--title T] (--text MD | --file PATH | stdin)
+  feishu-push --as assistant|ds|tele|aiinfra|cuhk|medair|mail|juan [--to dm|patrol|<oc_chat_id>] [--title T] (--text MD | --file PATH | stdin)
 
   Live progress card (one card per task, edited in place on every later call; edits never ring):
   feishu-push --as ds --to dm --task fix-15 --title '视频进度条修复' --state running --eta 16:25 \\
@@ -84,6 +84,9 @@ BOTS = {
                      "patrol": "oc_34ef6dec37e974f82e267cd790037b47"}},
     "tele": {"profile": "orca-tele", "name": "TeleSurgery",
              "chats": {"dm": "oc_5c3dca549c1bb54a3b26b0b471b6054d"}},
+    # AIInfra (2026-12-31): company-wide AI infrastructure; DM only, it never posts progress to a group
+    "aiinfra": {"profile": "orca-aiinfra", "name": "AIInfra",
+                "chats": {"dm": "oc_83534349f1662f364a9b5d5c366d9db7"}},
     "cuhk": {"profile": "orca-cuhk", "name": "CUHK-Assistant",
              "chats": {"dm": "oc_a6164ca3721bbab08060564a74fdb56e"}},
     # CUHK-Assistant's second app (MedAir tenant); `medair` is also Neal's user profile there
@@ -335,9 +338,9 @@ def crew_div(text):
 # ---------------------------------------------------------------- what a bot is really doing
 # Silence looked like a stop on 2026-12-18 (Assistant: 10 minutes of background work, no card update), so open
 # progress cards carry a heartbeat taken from the bot's own Claude log, and "overdue" says whether it still works.
-LOG_DIRS = {"assistant": "assistant", "ds": "digitalsurgery", "tele": "telesurgery", "cuhk": "cuhk-assistant",
-            "cuhk-medair": "cuhk-assistant", "medair": "medair-assistant", "mail": "mail-assistant",
-            "juan": "juan-assistant"}
+LOG_DIRS = {"assistant": "assistant", "ds": "digitalsurgery", "tele": "telesurgery", "aiinfra": "aiinfra",
+            "cuhk": "cuhk-assistant", "cuhk-medair": "cuhk-assistant", "medair": "medair-assistant",
+            "mail": "mail-assistant", "juan": "juan-assistant"}
 CLAUDE_LOGS = Path.home() / ".claude/projects"
 ALIVE_FRESH = 10 * 60        # activity this recent means the bot is working
 HEARTBEAT_EVERY = 5 * 60     # at most one heartbeat edit per card this often (edits are silent)

@@ -23,6 +23,7 @@ PROFILES = {
     "orca-assistant": "cli_ab950193c7fa1bf7",  # Assistant
     "orca-ds": "cli_ab957d04b0b81c16",         # DigitalSurgery
     "orca-tele": "cli_abaa677b30391c2f",       # TeleSurgery
+    "orca-aiinfra": "cli_abbcae0f49b95bfd",    # AIInfra
     "orca-cuhk": "cli_abaa043eb6b91c0d",       # CUHK-Assistant, 康诺 tenant
     "orca-medair": "cli_abaa08e62ff95c1a",     # MedAir-Assistant
     "medair": "cli_abaa0bfc04391bce",          # CUHK-Assistant, MedAir tenant; also Neal's user login there

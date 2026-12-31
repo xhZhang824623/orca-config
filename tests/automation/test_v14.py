@@ -180,7 +180,7 @@ class Acceptance(unittest.TestCase):
             )
             c.revise(s, x["id"], 1, "trial", "preview")
             c.revise(s, x["id"], 1, "approve", "同意范围")
-        for actor in ("tele", "cuhk", "medair", "ds"):
+        for actor in ("tele", "cuhk", "medair", "ds", "aiinfra"):
             view = c.queue(state.BOT_WORLD[actor], actor)
             self.assertTrue(view)
             self.assertNotIn("PRIVATE", str(view))

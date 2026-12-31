@@ -18,9 +18,9 @@ import time
 from pathlib import Path
 
 EVENTS = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "partner-events.jsonl"
-NAMES = {"assistant": "Assistant", "ds": "DigitalSurgery", "tele": "TeleSurgery", "cuhk": "CUHK-Assistant",
-         "cuhk-medair": "CUHK-Assistant", "medair": "MedAir-Assistant", "mail": "Mail-Assistant",
-         "juan": "Juan-Assistant"}
+NAMES = {"assistant": "Assistant", "ds": "DigitalSurgery", "tele": "TeleSurgery", "aiinfra": "AIInfra",
+         "cuhk": "CUHK-Assistant", "cuhk-medair": "CUHK-Assistant", "medair": "MedAir-Assistant",
+         "mail": "Mail-Assistant", "juan": "Juan-Assistant"}
 # kind -> how a group of them reads; n = count, who = bots involved
 WORDS = {
     "relay-round-failed": lambda n, who: f"接力失败 {n} 次",

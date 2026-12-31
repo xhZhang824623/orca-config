@@ -19,7 +19,7 @@ import uuid
 from pathlib import Path
 
 WORLDS = {"company": "公司", "study": "学业", "life": "生活"}
-BOT_WORLD = {"ds": "company", "tele": "company", "assistant": None, "cuhk": "study", "medair": "study",
+BOT_WORLD = {"ds": "company", "tele": "company", "aiinfra": "company", "assistant": None, "cuhk": "study", "medair": "study",
              "mail": "life", "juan": "life"}      # None: the front desk serves every world and must say which
 
 SCHEMA = """

@@ -13,7 +13,7 @@ Per file, against the last synced version (the history repo's HEAD):
 Nothing is ever deleted on either side: a file missing on one side is copied back from the other and reported.
 Dropbox "conflicted copy" files are reported, never touched.
 
-Company-world memory (Assistant, DigitalSurgery, TeleSurgery) does not go to Dropbox: it goes to Feishu.
+Company-world memory (Assistant, DigitalSurgery, TeleSurgery, AIInfra) does not go to Dropbox: it goes to Feishu.
 
 Usage: partner-memory [sync] [--dry-run] | status
 """
@@ -37,7 +37,7 @@ WORLDS = {
     "学业": ["cuhk-assistant", "medair-assistant"],
     "家庭": ["juan-assistant"],
 }
-COMPANY = ["assistant", "digitalsurgery", "telesurgery"]  # -> Feishu, not Dropbox
+COMPANY = ["assistant", "digitalsurgery", "telesurgery", "aiinfra"]  # -> Feishu, not Dropbox
 CONFLICT_MARKS = ("conflicted copy", "冲突副本", "的冲突副本")
 SECRET = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----|AGE-SECRET-KEY-|\bghp_[A-Za-z0-9]{30,}|\bsk-[A-Za-z0-9_-]{30,}"
                     r"|\bxox[bp]-[A-Za-z0-9-]{20,}|[\"']?app_?secret[\"']?\s*[:=]\s*[\"']?[A-Za-z0-9]{20,}", re.I)

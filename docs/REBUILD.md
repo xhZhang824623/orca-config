@@ -60,6 +60,7 @@ git clone git@github.com:xhZhang824623/orca-config.git ~/orca/projects/Orca环�
 | `orca-assistant` | `cli_ab950193c7fa1bf7` | Assistant 的飞书入口 / `feishu-push --as assistant` |
 | `orca-ds` | `cli_ab957d04b0b81c16` | DigitalSurgery 的飞书入口 / `feishu-push --as ds` |
 | `orca-tele` | `cli_abaa677b30391c2f` | TeleSurgery / `feishu-push --as tele` |
+| `orca-aiinfra` | `cli_abbcae0f49b95bfd` | AIInfra / `feishu-push --as aiinfra`（只有私聊，没有群） |
 | `orca-cuhk` | `cli_abaa043eb6b91c0d` | CUHK-Assistant（康诺租户）/ `feishu-push --as cuhk` |
 | `orca-medair` | `cli_abaa08e62ff95c1a` | MedAir-Assistant / `feishu-push --as medair` |
 | `orca-mail` | `cli_aba8ddf7f5781bcb` | Mail-Assistant / `feishu-push --as mail` |
@@ -67,12 +68,12 @@ git clone git@github.com:xhZhang824623/orca-config.git ~/orca/projects/Orca环�
 | `medair` | `cli_abaa0bfc04391bce` | CUHK-Assistant 的 MedAir 租户应用：Neal 在 MedAir 飞书的用户身份（`--profile medair --as user`），也是 `feishu-push --as cuhk-medair` 的 bot 身份 |
 
 新机上：拷旧 `config.json`，或每个 app 重新 `lark-cli config` + `lark-cli auth login`（用户授权 7 天刷新一次）。
-bot 用的 8 个 profile 不用手抄密钥：Orca 链接好各 bot 的飞书应用后，跑 `bin/lark-bot-profiles`，它从 Orca 加密保存的 `~/.orca/lark/apps.enc` 里取密钥（只在内存里解密，直接喂给 `lark-cli profile add --app-secret-stdin`），缺哪个补哪个。`--dry-run` 只看缺哪些。
+bot 用的 9 个 profile 不用手抄密钥：Orca 链接好各 bot 的飞书应用后，跑 `bin/lark-bot-profiles`，它从 Orca 加密保存的 `~/.orca/lark/apps.enc` 里取密钥（只在内存里解密，直接喂给 `lark-cli profile add --app-secret-stdin`），缺哪个补哪个。`--dry-run` 只看缺哪些。
 核对：`lark-cli auth status` 两个身份都是 ready。
 
 ## 4. 重建 bot
 
-1. 在 Orca 里按原名新建 bot：`assistant`、`digitalsurgery`、`telesurgery`、`cuhk-assistant`、`medair-assistant`、`mail-assistant`、`juan-assistant`（以后新增的也加到这里）。
+1. 在 Orca 里按原名新建 bot：`assistant`、`digitalsurgery`、`telesurgery`、`aiinfra`、`cuhk-assistant`、`medair-assistant`、`mail-assistant`、`juan-assistant`（以后新增的也加到这里）。
    - `juan-assistant` 和其他 bot 一样整套进备份（SOUL、记忆、skill），换机照常恢复；它的飞书应用在 Juan 自己的飞书团队里，由她的账号管理。工作区 `~/Dropbox/Juan`，和 Neal 共用 `~/Dropbox/Family`，临时目录 `~/dev/scratch/juan/`。
 2. `git clone git@github.com:xhZhang824623/orca-backup.git ~/orca/projects/orca-backup`，从它的 `bots/<bot>/` 里的 `SOUL.md`、`MEMORY.md`、`memory/`、`skills/`、`avatar.png` 拷进新建的 `~/.orca/bots/<bot>/`（`skills/` 里指向 orca-config 的链接原样保留）。`CLAUDE.md`、`AGENTS.md`、`bot.json` 由 Orca 生成，不要拷。
    - 每个 bot 的模型、飞书应用（appId 和 bot 名）、通知设置见 orca-backup 的 `orca/bots.json`；模型不用手设，`model-policy.timer` 会自动设。
@@ -113,6 +114,42 @@ crontab：目前只有一条一次性的飞书提醒脚本，与 Orca 无关。
 - GitHub SSH key（push 本仓库）
 - HUB 安装 U 盘：`~/Documents/HUB-安装U盘/private/wifi.xml`（只列名字）
 - 邮箱助手（Mail-Assistant，建好后补）：163 授权码；CUHK / CSE 邮箱的登录方式
+
+## AIInfra（2026-12-31）
+
+公司人工智能新基建项目经理，公司世界（`--world company`）。Orca 实例 `5556a332-0a9b-4f82-908f-7973bd6ca31b`，路径 `~/.orca/bots/aiinfra`，飞书应用「AIInfra」（appId `cli_abbcae0f49b95bfd`，lark-cli profile `orca-aiinfra`），推卡用 `feishu-push --as aiinfra`，只有和 Neal 的私聊，没有群。
+
+- 阶段：只读和汇报。实施、真实数据使用、外发、上线四件事各自要 Neal 另行授权，写在它的 `SOUL.md` 里；`SOUL.md` 以 `templates/project-manager-SOUL.md` 为底，共用规则由 `bin/partner-rules apply --bot aiinfra` 写入。
+- 没有代码仓库。有仓库后要补：`SOUL.md` 的「我负责的范围」（Orca 项目名、repo id、主检出、远程、基线、交付剧本）、本文件第 2 节的项目表、`bin/resume-after-boot` 的 `WORKSPACE_BOT`（现在只认它自己的文件夹 `bots/aiinfra`；仓库的工作区路径片段没加，不加的话重启后那里被打断的 worker 算到 Assistant 名下）。
+- 接手资料在 DigitalSurgery 的 `work/ai-infra-q1/aiinfra-handoff/`，跟着 DigitalSurgery 的备份走。
+- 还没做的（要 Neal 定或动手）：
+  - 飞书多维表格「伙伴记忆（公司）」里，「记忆」表的「项目」「谁写的」和「决定」表的「项目」「谁记的」都是单选，还没有 `AI 新基建` 和 `AIInfra` 两个选项；`company-memory --by aiinfra --project 'AI 新基建'` 第一次写入能不能自动建出选项没有验证过，不行就在表里手动加。
+  - 每晚的「公司记忆沉淀」定时任务只有 DigitalSurgery、TeleSurgery、Assistant 三个；`automations/company-distill.md` 已有 AIInfra 一行，定时任务本身没建。
+  - `skills/multi-agent-collab/` 没有链到它的 `skills/`：授权实施、要派 worker 时再链。
+  - Assistant 的 `SOUL.md` 转交表里还没有 AIInfra（由 Assistant 自己改）。
+  - 没有实发过卡片，只做过 `--dry-run` 预览。
+
+### 新 bot 要接入哪些地方
+
+在 Orca 里建好 bot、接好飞书应用、Neal 在飞书里给它发过一条消息之后，按下面逐项做。`tests/automation/test_bot_wiring.py` 会比对这些名单，漏一处就报。
+
+| 位置 | 加什么 | 哪里查 |
+|---|---|---|
+| `~/.orca/bots/<bot>/SOUL.md` | 按 `templates/project-manager-SOUL.md`（或对应模板）写，保留 `## Never` 一节；先备份旧的 | — |
+| `bin/lark-bot-profiles` 的 `PROFILES`、`bin/partner-secrets` 的 `PROFILES` | `orca-<key>` → appId，然后跑 `bin/lark-bot-profiles`（`--dry-run` 先看缺哪些）建 profile | appId：Orca 的 `~/.orca/lark/apps.enc`（只在内存里解密，按 `botId` 和 `botName` 找；密钥不显示、不落盘），或飞书开放平台 |
+| `bin/feishu-push` 的 `BOTS`、`LOG_DIRS` 和开头的用法说明 | push key、profile、Orca 里的 bot 名（要和 `orca bot list` 一字不差，`model-policy` 和 `needs-you-relay` 按名字找对话）、私聊 chat id；有群才写群 | 私聊 chat id：`~/.config/orca/lark-state.json` 的 `seenPeople`（该 appId 那一行的 `dmChatId`，Neal 给它发过消息才有） |
+| `bin/partner-rules` 的 `WHO` | 文件夹 → (push key, 世界, 附加段)，再 `partner-rules apply --bot <文件夹>` 和 `partner-rules check` | 改之前之后各存一份其他 bot `SOUL.md` 的 sha256 对比 |
+| `lib/partnerlib/state.py` 的 `BOT_WORLD` | push key → 世界；`partner change/branch --by <key>`、`gate`、截止提醒都认它 | 加了之后 `docs/V14.md` 里 `reports.lead` 的 `--to` 名单要跟着加，少一个会被拒 |
+| `lib/partnerlib/review.py` 的 `FOLDERS`、`lib/partnerlib/job.py` 的 `WHO` | 同模型复核找负责人的文件夹；总管 `job take --who <key>` | — |
+| `bin/needs-you-relay` 的 `BOT_KEYS` | Orca bot id 前 8 位 → push key（别的租户的 bot 不加） | `orca bot list` |
+| `bin/progress-board` 的 `NAMES`、`bin/overnight` 的 `NAMES` | 总卡和早报里怎么称呼它 | — |
+| 公司世界：`bin/company-memory` 的 `WHO`、`PROJECTS`，`bin/partner-memory` 的 `COMPANY`，`automations/company-distill.md` 的表 | 记忆进飞书多维表格，不进 Dropbox；表里的单选项要有它的名字和项目 | 个人、学业、家庭世界的 bot 改加进 `bin/partner-memory` 的 `WORLDS` |
+| `bin/resume-after-boot` 的 `WORKSPACE_BOT` | 工作区路径片段 → push key：bot 自己的文件夹，有代码仓库的再加仓库路径（靠前的先匹配） | — |
+| 不用改 | `bin/model-policy`（从 Orca 枚举 bot，push key 按 `feishu-push` 的名字找）、`bin/status-truth`、`bin/day-card`、`bin/feishu-media`、`bin/feishu-send-file`、`bin/partner`（读上面几张表）、`bin/backup-orca` 和 `bin/partner-core`（按文件夹枚举） | — |
+| 本文件 | 第 3 节的 profile 表、第 4 节的 bot 名单、有仓库就加第 2 节的项目表 | 密钥只列名字 |
+| 按需 | Assistant 的 `SOUL.md` 转交表；共享 skill 的链接（第 4 节第 4 步）；Orca 定时任务；`config/feishu-defaults.json`（只由 Neal 改） | — |
+
+验证：`bin/partner-rules check`、`bin/selfcheck`、`bin/feishu-push --as <key> --to dm --title '<标题>' --text '<内容>' --dry-run`（只预览不发）；实发一张测试卡由 Assistant 在 Neal 知道的情况下做。
 
 ## Social-Assistant
 
@@ -423,7 +460,7 @@ Docker 或镜像不可用时使用 bubblewrap，临时家目录，网络隔离�
 - 复用对话时改模型用 Orca 内部接口 `agentSession.setOption`（`bin/orca-answer` 的 `set_option`），下一轮生效。Orca 升级后若失效，`worker-start` 会改为开新 worker。
 - `task-relay` 接力失败时，输出留在 `~/.local/state/task-relay/<名字>-last.err`。
 
-## 中断接手和七个助手的共同规则
+## 中断接手和八个助手的共同规则
 
 在新环境用 `bin/quota-recovery scan` 只读核对原话题、工作区和派工关系。先确认原助手的运行时支持带目标模型的消息，备份 SOUL，执行 `bin/partner-rules apply --dry-run` 核对差异。按批准的版本发布共同规则并检查 `bin/partner-rules check`。
 

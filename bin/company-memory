@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 """Company-world memory of the partner: the Feishu Base 「伙伴记忆（公司）」 (wiki: 我的文档库 / AgentGenerated /
-Private / CSR). Company knowledge stays on company platforms; this is where DigitalSurgery, TeleSurgery and the
+Private / CSR). Company knowledge stays on company platforms; this is where DigitalSurgery, TeleSurgery, AIInfra and the
 Assistant (for CSR matters) keep what they learn, so a new task never needs Neal to re-explain the background.
 
 Two tables:
@@ -8,12 +8,12 @@ Two tables:
   决定  one decision per row: 决定, 项目, 日期, 为什么, 谁定的, 来源, 谁记的, 状态
 Rows are never deleted: an outdated one is marked 已过时 / 已推翻 with the reason.
 
-  company-memory search <关键词>… [--project 数字外科|远程手术|CSR 通用] [--all]
+  company-memory search <关键词>… [--project 数字外科|远程手术|AI 新基建|CSR 通用] [--all]
         before starting anything new: valid memories and decisions that mention any keyword
-  company-memory add --by ds|tele|assistant|neal --kind 关于你|关于事|教训|进行中 --project P --fact "…" [--source "…"]
+  company-memory add --by ds|tele|aiinfra|assistant|neal --kind 关于你|关于事|教训|进行中 --project P --fact "…" [--source "…"]
   company-memory decide --by … --project P --what "…" --why "…" [--who Neal] [--source "…"]
   company-memory outdated <record_id> --why "…" [--table 记忆|决定]
-  company-memory recent [--days 1] [--by ds|tele|assistant|neal]   what was written lately, with who wrote it
+  company-memory recent [--days 1] [--by ds|tele|aiinfra|assistant|neal]   what was written lately, with who wrote it
 Restricted Feishu docs: put only the link in 来源, never their content.
 """
 import argparse
@@ -26,8 +26,9 @@ import time
 BASE = "Q7TlbPvEaa4O1SsKNFIclodsnVe"
 URL = "https://cornerstone.feishu.cn/wiki/DPnhw3iPSiuRbPkmvx7c9aFynbb"
 CLI = "/home/nealzhang/.nvm/versions/node/v20.20.1/bin/lark-cli"
-WHO = {"ds": "DigitalSurgery", "tele": "TeleSurgery", "assistant": "Assistant", "neal": "Neal"}
-PROJECTS = ("数字外科", "远程手术", "CSR 通用")
+WHO = {"ds": "DigitalSurgery", "tele": "TeleSurgery", "aiinfra": "AIInfra", "assistant": "Assistant", "neal": "Neal"}
+# 项目 / 谁写的 / 谁记的 are single-select fields in the Base: a new bot or project needs its option there too
+PROJECTS = ("数字外科", "远程手术", "AI 新基建", "CSR 通用")
 KINDS = ("关于你", "关于事", "教训", "进行中")
 ENV = dict(os.environ, LARKSUITE_CLI_NO_UPDATE_NOTIFIER="1", LARKSUITE_CLI_NO_SKILLS_NOTIFIER="1")
 

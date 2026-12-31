@@ -22,6 +22,7 @@ P = "/home/nealzhang/orca/projects/Orca环境搭建/bin/partner"
 # folder: (push key, world shown in the rules, which extra parts)
 WHO = {"assistant": ("assistant", "<这件事所属的世界：company / study / life>", ["assistant"]),
        "digitalsurgery": ("ds", "company", []), "telesurgery": ("tele", "company", []),
+       "aiinfra": ("aiinfra", "company", []),
        "cuhk-assistant": ("cuhk", "study", ["study"]), "medair-assistant": ("medair", "study", ["study"]),
        "mail-assistant": ("mail", "life", []), "juan-assistant": ("juan", "life", [])}
 OWN = {"juan-assistant"}      # its owner is not Neal: same foundation, but nothing of theirs goes into Neal's orders and overview

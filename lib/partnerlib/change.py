@@ -83,7 +83,7 @@ def record(
     if scope == "personal" and key == "reports.lead":
         require(
             s.world == "life" and value == "conclusion" and set(targets) == set(BOTS),
-            "本人通用格式只允许白名单，需逐一核验本人六个助手",
+            f"本人通用格式只允许白名单，需逐一核验本人 {len(BOTS)} 个助手",
         )
     else:
         require(targets and all(targeted(s.world, t) for t in targets), "不能跨所有者或领域分发")

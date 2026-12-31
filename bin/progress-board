@@ -56,7 +56,7 @@ TEMPFAIL = 75                 # a background edit failed for a temporary reason
 CARD_LIMIT = 28 * 1024        # bytes on the wire, upper bound (see size()); Feishu refuses requests over 30 KB
 BOARD_MAX = 64 * 1024         # a board.json bigger than this is not ours
 # who works on it, in Neal's words; juan is not the Assistant's to report
-NAMES = {"assistant": "总助理", "ds": "DS", "tele": "Tele", "cuhk": "港中文助手", "cuhk-medair": "港中文助手",
+NAMES = {"assistant": "总助理", "ds": "DS", "tele": "Tele", "aiinfra": "AIInfra", "cuhk": "港中文助手", "cuhk-medair": "港中文助手",
          "medair": "MedAir 助手", "mail": "邮件助手", "social": "社交助手"}
 SKIP = {"juan"}
 KNOWN_STATES = ("running", "decide", "done", "failed")

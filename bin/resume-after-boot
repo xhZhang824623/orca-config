@@ -36,7 +36,9 @@ MIN_UP = 3 * 60             # give Orca and its Feishu connections time to come 
 ORCA_PROC = r"/tmp/\.mount_orca-[^ ]+/orca-ide --no-sandbox"
 # worktree path fragment -> bot (first match wins)
 WORKSPACE_BOT = [("telesurgery", "tele"), ("sentireecosystem", "ds"), ("digitalsurgery", "ds"),
-                 ("cuhk", "cuhk"), ("medair", "medair"), ("mail-assistant", "mail")]
+                 ("cuhk", "cuhk"), ("medair", "medair"), ("mail-assistant", "mail"),
+                 # AIInfra has no repository yet: only its own folder counts; add the repository's path when there is one
+                 ("bots/aiinfra", "aiinfra")]
 
 
 def uptime():
